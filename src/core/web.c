@@ -144,8 +144,16 @@ bool web_handle(app_t* app, const http_req_t* req, bool authed, uint32_t now, fx
   }
   if (!strcmp(p, "/api/v1/computers/forget")) {
     if (!authed) return error(fx, req->req_id, 401, "unauthorized"), true;
-    if (!post) return error(fx, req->req_id, 405, "POST {index}"), true;
+    if (!post) return error(fx, req->req_id, 405, "POST {index} or {\"self\": true}"), true;
     int idx = body_int(req, "index", NULL), k = -1, slot = -1;
+    if (idx < 0 && req->token && req->body && strstr(req->body, "\"self\"")) {  // uninstall: the caller's own entry
+      slot = pair_client_for_token(app, req->token);
+      if (slot < 0) return error(fx, req->req_id, 404, "this token isn't a connected computer"), true;
+      LOG_I(TAG, "computer '%s' disconnects itself", app->clients[slot].name);
+      pair_forget(app, slot, fx);
+      reply(fx, req->req_id, 200, "application/json", dup("{\"ok\":true}"));
+      return true;
+    }
     for (int i = 0; i < APP_MAX_CLIENTS && slot < 0; i++)
       if (app->clients[i].used && ++k == idx) slot = i;
     if (slot < 0) return error(fx, req->req_id, 404, "no such computer"), true;

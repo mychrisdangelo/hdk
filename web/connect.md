@@ -1,25 +1,25 @@
 # Connect Claude Code to this Claude Tidbyt
 
-You are Claude Code. The user wants this computer's Claude Code sessions to show up on their Claude Tidbyt (an LED
-display + game controller on their network) so they can watch progress and answer yes/no questions from across the
-room. `TIDBYT` below is the Tidbyt's address (if you fetched this file from a different address, use that one).
-Connecting = Claude Code hooks (plain `curl` commands) in a settings file. Nothing is installed or left running.
+You are Claude Code. The user asked to connect this computer to their Claude Tidbyt (an LED display + game
+controller on their network): every Claude Code session on this computer will show on it, and its yes/no prompts
+can be answered from the controller. `TIDBYT` below is the Tidbyt's address (if you fetched this file from a
+different address, use that one). Connecting = hooks (plain `curl` commands) in `~/.claude/settings.json`.
+Nothing is installed or left running. Don't look for other tools or repos: this is the whole procedure.
 
-1. Download the helper (Python 3 standard library only) to a temporary file and show the user what it is:
-   `curl -s TIDBYT/connect.py -o "${TMPDIR:-/tmp}/tidbyt_connect.py" && head -20 "${TMPDIR:-/tmp}/tidbyt_connect.py"`
-2. Ask the user which sessions to connect:
-   - **every project on this computer** (recommended): `--scope user` (writes `~/.claude/settings.json`)
-   - **only this project**: `--scope local` (writes `.claude/settings.local.json` here)
-3. Dry run (changes nothing, shows the file and the hooks it would add):
-   `python3 "${TMPDIR:-/tmp}/tidbyt_connect.py" --url TIDBYT --scope SCOPE`
-4. With the user's OK, connect. Run it **in the background or with a long timeout** (it waits up to 60 s for the user):
-   `python3 "${TMPDIR:-/tmp}/tidbyt_connect.py" --url TIDBYT --scope SCOPE --yes`
-   It prints a 4-digit code. Tell the user right away: *"The Tidbyt shows CONNECT <this computer>? with code NNNN. If
-   it matches, press ✕ on the controller."* The computer then gets its own token, written straight into the settings
-   file (never printed; don't print or echo it either).
-5. Tell the user: sessions that are already running need `/hooks` typed once; new sessions connect by themselves. The
-   Tidbyt's page `TIDBYT` lists connected computers (Admin), and a computer can be removed there or on the Tidbyt
-   (PS → COMPUTERS).
+1. Run this one command (the user asked for it; their ✕ press on the controller is the approval). It waits up to
+   60 s for the user, so use a long timeout (120 s) or run it in the background and read its output:
+   `curl -s TIDBYT/connect.py | python3 - --url TIDBYT --yes`
+2. As soon as it prints `CODE nnnn`, tell the user in one line: *"The Tidbyt shows CONNECT <this computer>? with
+   code nnnn. If it matches, press ✕ on the controller."*
+3. When it says Connected, tell the user: sessions already open need `/hooks` typed once (this one too); new
+   sessions show up by themselves.
 
-Notes: `python3` missing → on a Mac, `xcode-select --install`. The Tidbyt unreachable → it must be on the same
-network; its address is on its screen (PS → NETWORK). To disconnect later: run the helper with `--remove --yes`.
+Only if the user says they want just this one project: add `--scope local` to the command.
+The script never prints the computer's token; don't print or echo it either.
+
+Problems: `python3` missing → on a Mac, `xcode-select --install`. No Tidbyt at that address → it must be on the
+same network; its address is on its screen (PS → NETWORK). "busy" → another request is waiting on the Tidbyt:
+press ○ there and retry in 10 s.
+
+To disconnect later (removes every Tidbyt hook on this computer, and the computer from the Tidbyt's list):
+`curl -s TIDBYT/connect.py | python3 - --remove --yes`

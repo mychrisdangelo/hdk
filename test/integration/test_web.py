@@ -33,30 +33,46 @@ def test_connect_py_from_the_tidbyt_pairs_and_writes_hooks(sim, tmp_path):  # no
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     (home / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}}))
-    dry = subprocess.run([sys.executable, str(script), "--url", sim.base, "--scope", "user", "--home", str(home),
-                          "--host", "mac-web"], capture_output=True, text=True, timeout=30)
-    assert dry.returncode == 0 and "Dry run" in dry.stdout, dry.stderr
+    # a project already connected on its own (the old per-project way) + an old MCP entry
+    proj = tmp_path / "proj"
+    (proj / ".claude").mkdir(parents=True)
+    old_hook = {"type": "command", "command": "curl -sf -H 'X-Tidbyt-Host: mac-web' http://old/hooks || true"}
+    (proj / ".claude" / "settings.local.json").write_text(json.dumps(
+        {"hooks": {"Stop": [{"hooks": [old_hook]}]}, "permissions": {"allow": ["Read"]}}))
+    (home / ".claude.json").write_text(json.dumps({"projects": {str(proj): {}},
+                                                   "mcpServers": {"tidbyt": {"type": "http", "url": "http://old/mcp"}}}))
+    run = lambda *args, **kw: subprocess.run([sys.executable, str(script), "--url", sim.base, "--home", str(home),
+                                              "--host", "mac-web", *args], capture_output=True, text=True, **kw)
+    dry = run(timeout=30)
+    assert dry.returncode == 0 and "Dry run" in dry.stdout and "would be removed" in dry.stdout, dry.stdout + dry.stderr
+    assert "X-Tidbyt" in (proj / ".claude" / "settings.local.json").read_text()  # dry run touched nothing
     t = press_later(sim, "cross")
-    r = subprocess.run([sys.executable, str(script), "--url", sim.base, "--scope", "user", "--home", str(home),
-                        "--host", "mac-web", "--yes"], capture_output=True, text=True, timeout=90)
+    r = run("--yes", timeout=90)
     t.join()
     assert r.returncode == 0, r.stdout[-600:] + r.stderr[-600:]
     cfg = json.loads((home / ".claude" / "settings.json").read_text())
     assert cfg["permissions"] == {"allow": ["Bash(ls)"]}  # kept
     tok = re.search(r"X-Tidbyt-Token: ([0-9a-f]{32})", json.dumps(cfg)).group(1)
     assert tok not in r.stdout + r.stderr
-    assert not (home / ".claude.json").exists()  # no MCP server any more
+    pj = json.loads((proj / ".claude" / "settings.local.json").read_text())
+    assert "hooks" not in pj and pj["permissions"] == {"allow": ["Read"]}  # duplicate per-project hooks gone
+    assert "tidbyt" not in json.loads((home / ".claude.json").read_text()).get("mcpServers", {})  # old MCP gone
     assert sim.request("GET", "/api/v1/state", token=tok)[0] == 200
     # the generated hook command really reaches the Tidbyt
     cmd = cfg["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
     body = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "web-1", "cwd": "/x/webproj"})
     subprocess.run(["sh", "-c", cmd], input=body, text=True, timeout=10)
     st, home_json = sim.request("GET", "/api/v1/home", token=None)
-    assert any(s["project"] == "webproj" and s["host"] == "mac-web" for s in json.loads(home_json)["sessions"])
-    # remove
-    rm = subprocess.run([sys.executable, str(script), "--scope", "user", "--home", str(home), "--remove", "--yes"],
-                        capture_output=True, text=True, timeout=30)
-    assert rm.returncode == 0 and "X-Tidbyt" not in (home / ".claude" / "settings.json").read_text()
+    home_d = json.loads(home_json)
+    assert any(s["project"] == "webproj" and s["host"] == "mac-web" for s in home_d["sessions"])
+    assert "mac-web" in home_d["computers"]
+    # uninstall: hooks out everywhere, and the Tidbyt forgets this computer (its token stops working)
+    rm = run("--remove", "--yes", timeout=30)
+    assert rm.returncode == 0, rm.stdout + rm.stderr
+    assert "X-Tidbyt" not in (home / ".claude" / "settings.json").read_text()
+    assert "mac-web" not in json.loads(sim.request("GET", "/api/v1/home", token=None)[1])["computers"]
+    if sim.token:  # on the open dev link every token works; on WiFi the removed one must not
+        assert sim.request("GET", "/api/v1/state", token=tok)[0] == 401
 
 
 def test_browser_pairs_then_answers_yes(sim):  # noqa: F811

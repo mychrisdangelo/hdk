@@ -2,7 +2,8 @@
 //   GET  /, /claude, /admin      the page (one static file; home · Claude page · admin)
 //   GET  /api/v1/home            public summary: version, WiFi, sessions (no commands), computers, controller
 //   POST /api/v1/answer          {seq, allow}: YES / NO on a waiting permission prompt      (token)
-//   POST /api/v1/computers/forget {index}: remove an approved computer                     (token)
+//   POST /api/v1/computers/forget {index} | {"self":true}: remove a computer (the page, or the computer
+//                                itself when it uninstalls, with its own token)                (token)
 //   GET  /connect.md, /connect.py  what Claude Code follows / runs to connect a computer (no repo needed)
 // Never from the setup network. Returns true if it handled the request.
 #pragma once

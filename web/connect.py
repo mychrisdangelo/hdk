@@ -2,11 +2,13 @@
 """Connect this computer's Claude Code to a Claude Tidbyt (served by the Tidbyt at /connect.py).
 
 Asks the Tidbyt to pair (you approve with ✕ on its controller), then writes Claude Code hooks (curl commands)
-into a settings file. Standard library only. Never prints the token. Dry run unless --yes.
+into ~/.claude/settings.json (every project) or one project's .claude/settings.local.json. Standard library
+only. Never prints the token. Dry run unless --yes. --remove takes every Tidbyt hook off this computer (all
+settings files) and removes the computer from the Tidbyt's list.
   curl -s http://claude-tidbyt.local/connect.py | python3 - --url http://claude-tidbyt.local --yes
   … | python3 - --remove --yes        (disconnect)
 """
-import argparse, json, os, shlex, shutil, socket, sys, tempfile, time, urllib.error, urllib.request
+import argparse, json, os, re, shlex, shutil, socket, sys, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
 
 STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop"]
@@ -104,38 +106,116 @@ def pair(base, name):
     sys.exit("[tidbyt-connect] timed out waiting for ✕ on the Tidbyt")
 
 
+def tidbyt_files(home, extra=()):
+    """Every Claude Code settings file on this computer that can hold hooks: user scope, plus each project Claude
+    Code knows (~/.claude.json "projects") and any extra project dirs."""
+    files = [home / ".claude" / "settings.json"]
+    try:
+        projects = list((json.loads((home / ".claude.json").read_text()).get("projects") or {}).keys())
+    except (OSError, ValueError, AttributeError):
+        projects = []
+    for d in list(projects) + [str(x) for x in extra]:
+        for name in ("settings.local.json", "settings.json"):
+            f = Path(d) / ".claude" / name
+            if f not in files:
+                files.append(f)
+    return files
+
+
+def load(path):
+    try:
+        return json.loads(path.read_text()) if path.read_text().strip() else {}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        log(f"skipping {path}: {e}")
+        return None
+
+
+def found_tokens_and_urls(cfg):
+    out = []
+    for gs in (cfg.get("hooks") or {}).values():
+        for g in gs:
+            for h in g.get("hooks", []):
+                if is_tidbyt(h):
+                    t = re.search(r"X-Tidbyt-Token: ([0-9a-f]{32})", h.get("command", ""))
+                    u = re.search(r"'?(https?://[^ /']+)/hooks", h.get("command", ""))
+                    if t and u and (u.group(1), t.group(1)) not in out:
+                        out.append((u.group(1), t.group(1)))
+    return out
+
+
+def strip_everywhere(files, yes, keep=None):
+    """Take Tidbyt hooks out of every file except `keep`. Returns [(url, token)] seen in them."""
+    seen = []
+    for f in files:
+        if keep is not None and f == keep:
+            continue
+        cfg = load(f)
+        if not cfg:
+            continue
+        seen += found_tokens_and_urls(cfg)
+        n = strip(cfg)
+        if n:
+            print(f"  {f}: {n} Tidbyt hook(s) {'removed' if yes else 'would be removed'}")
+            if yes:
+                write_json(f, cfg)
+    return seen
+
+
+def drop_old_mcp(home, yes):
+    cj = home / ".claude.json"  # older versions also added an MCP server
+    data = load(cj)
+    try:
+        if data and data["mcpServers"]["tidbyt"]["url"].endswith("/mcp"):
+            print(f"  {cj}: old Tidbyt MCP server {'removed' if yes else 'would be removed'}")
+            if yes:
+                del data["mcpServers"]["tidbyt"]
+                write_json(cj, data)
+    except (KeyError, TypeError, AttributeError):
+        pass
+
+
+def forget_me(url, token):
+    req = urllib.request.Request(url + "/api/v1/computers/forget", data=b'{"self":true}', method="POST",
+                                 headers={"Content-Type": "application/json", "X-Tidbyt-Token": token})
+    try:
+        urllib.request.urlopen(req, timeout=5)
+        log(f"the Tidbyt at {url} forgot this computer")
+    except urllib.error.HTTPError as e:
+        log(f"the Tidbyt at {url} said {e.code} (already removed?)")
+    except OSError as e:
+        log(f"couldn't reach the Tidbyt at {url} ({e}); remove this computer on its Admin page if it's still listed")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--url", default="http://claude-tidbyt.local")
     p.add_argument("--scope", choices=["user", "local"], default="user",
-                   help="user = every project on this computer; local = this project only")
+                   help="user = every project on this computer (default); local = this project only")
     p.add_argument("--dir", default=os.getcwd(), help="project directory for --scope local")
     p.add_argument("--host", default=socket.gethostname().split(".")[0], help="name shown on the Tidbyt")
-    p.add_argument("--yes", action="store_true", help="pair and write (default: dry run)")
-    p.add_argument("--remove", action="store_true", help="remove the Tidbyt hooks from that settings file")
+    p.add_argument("--yes", action="store_true", help="do it (default: dry run)")
+    p.add_argument("--remove", action="store_true", help="disconnect: remove every Tidbyt hook on this computer")
     p.add_argument("--home", default=str(Path.home()), help=argparse.SUPPRESS)  # tests
     a = p.parse_args()
     base = a.url.rstrip("/")
     home = Path(a.home)
-    path = home / ".claude" / "settings.json" if a.scope == "user" else Path(a.dir) / ".claude" / "settings.local.json"
-    cfg = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
-    old = strip(cfg)
+    files = tidbyt_files(home, [a.dir])
+    path = files[0] if a.scope == "user" else Path(a.dir) / ".claude" / "settings.local.json"
 
     if a.remove:
-        print(f"{path}: {old} Tidbyt hook(s) {'removed' if a.yes else 'would be removed'}")
-        if a.yes and old:
-            write_json(path, cfg)
-            log("hooks removed; this computer's sessions stop showing on the Tidbyt")
-        cj = home / ".claude.json"  # older versions also added an MCP server: drop it
-        try:
-            data = json.loads(cj.read_text())
-            if (data.get("mcpServers") or {}).get("tidbyt", {}).get("url", "").endswith("/mcp"):
-                print(f"{cj}: old Tidbyt MCP server {'removed' if a.yes else 'would be removed'}")
-                if a.yes:
-                    del data["mcpServers"]["tidbyt"]
-                    write_json(cj, data)
-        except (OSError, ValueError, AttributeError):
-            pass
+        print("Disconnect this computer from the Tidbyt:")
+        seen = strip_everywhere(files, a.yes)
+        drop_old_mcp(home, a.yes)
+        if not seen:
+            print("  no Tidbyt hooks found")
+        if a.yes:
+            for url, tok in dict(seen).items():  # one call per Tidbyt
+                forget_me(url, tok)
+            print("Done. Running sessions: type /hooks (or restart them).")
+        else:
+            print("Dry run: nothing changed. Add --yes to disconnect.")
         return
 
     try:
@@ -146,22 +226,35 @@ def main():
         sys.exit(f"[tidbyt-connect] {base} is not a Claude Tidbyt that can pair (firmware too old?)")
     log(f"found Claude Tidbyt {health.get('version')} at {base}")
 
-    n_new = sum(len(g["hooks"]) for gs in hooks_config(base, a.host, "x").values() for g in gs)
-    print(f"{path}\n  {'replace ' + str(old) + ' old Tidbyt hook(s), ' if old else ''}add {n_new} Tidbyt hooks "
-          f"(curl to {base}, as '{a.host}', with this computer's own token)\n  everything else in the file is kept"
-          )
+    print(f"Connect '{a.host}' to the Tidbyt at {base}:")
+    print(f"  {path}: Tidbyt hooks ({'every project' if a.scope == 'user' else 'this project'}), everything else kept")
+    # one set of hooks per session: user scope replaces per-project ones (they would report every prompt twice)
+    if a.scope == "user":
+        strip_everywhere(files, False, keep=path)
+    else:
+        u = load(files[0]) or {}
+        if found_tokens_and_urls(u):
+            print(f"  note: {files[0]} already connects every project; this project needs nothing more")
+            return
+    drop_old_mcp(home, False)
     if not a.yes:
-        print("\nDry run: nothing changed. Re-run with --yes to pair and connect.")
+        print("\nDry run: nothing changed. Add --yes to pair and connect.")
         return
 
     token = pair(base, a.host)
     if not get(base + "/api/v1/health", token).get("authed"):
         sys.exit("[tidbyt-connect] the new token was not accepted (removed on the Tidbyt already?)")
+    if a.scope == "user":
+        strip_everywhere(files, True, keep=path)
+    drop_old_mcp(home, True)
+    cfg = load(path) or {}
+    strip(cfg)
     for ev, groups in hooks_config(base, a.host, token).items():
         cfg.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
     write_json(path, cfg)
     log(f"hooks written to {path} (backup: .bak-tidbyt)")
-    print(f"\nConnected '{a.host}' to the Tidbyt. Running sessions: type /hooks once. New sessions connect by themselves.")
+    print(f"\nConnected '{a.host}'. New Claude Code sessions show up on the Tidbyt by themselves; "
+          "sessions already open: type /hooks once.")
 
 
 if __name__ == "__main__":

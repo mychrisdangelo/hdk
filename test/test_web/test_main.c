@@ -80,6 +80,19 @@ static void test_admin_removes_a_computer(void) {
   TEST_ASSERT_EQUAL_INT(401, status_of(send("GET", "/api/v1/state", NULL, NULL, "0123456789abcdef0123456789abcdef", false, false)));
 }
 
+static void test_a_computer_removes_itself_with_its_own_token(void) {
+  snprintf(app.token, sizeof(app.token), "dev");
+  client_t c[2] = {{.used = true, .name = "mac-a", .token = "0123456789abcdef0123456789abcdef", .seq = 1},
+                   {.used = true, .name = "mac-b", .token = "fedcba9876543210fedcba9876543210", .seq = 2}};
+  pair_load(&app, c, 2);
+  const char* self = "{\"self\":true}";
+  TEST_ASSERT_EQUAL_INT(401, status_of(send("POST", "/api/v1/computers/forget", self, NULL, NULL, false, false)));
+  TEST_ASSERT_EQUAL_INT(404, status_of(send("POST", "/api/v1/computers/forget", self, NULL, "dev", false, false)));  // not a computer
+  TEST_ASSERT_EQUAL_INT(200, status_of(send("POST", "/api/v1/computers/forget", self, NULL, "fedcba9876543210fedcba9876543210", false, false)));
+  TEST_ASSERT_EQUAL_INT(1, pair_client_count(&app));
+  TEST_ASSERT_EQUAL_STRING("mac-a", app.clients[0].used ? app.clients[0].name : app.clients[1].name);  // only itself
+}
+
 static void test_connect_md_names_this_tidbyt(void) {
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
   const char* md = body_of(send("GET", "/connect.md", NULL, NULL, NULL, false, false));
@@ -95,6 +108,7 @@ int main(void) {
   RUN_TEST(test_browser_answers_yes_and_no);
   RUN_TEST(test_questions_stay_on_the_controller);
   RUN_TEST(test_admin_removes_a_computer);
+  RUN_TEST(test_a_computer_removes_itself_with_its_own_token);
   RUN_TEST(test_connect_md_names_this_tidbyt);
   return UNITY_END();
 }
