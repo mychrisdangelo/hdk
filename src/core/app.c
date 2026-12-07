@@ -815,7 +815,7 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
 void app_boot_window(app_t* app, uint32_t now, uint32_t ms) {
   app->view = VIEW_BOOT;
   app->boot_until = now + ms;
-  app->boot_ms = ms ? ms : 1;
+  app->boot_window_ms = ms ? ms : 1;
   LOG_I(TAG, "power-on pairing window: %ums (controller search on)", (unsigned)ms);
 }
 

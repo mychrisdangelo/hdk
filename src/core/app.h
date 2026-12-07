@@ -103,7 +103,7 @@ typedef struct {
   char pad_name[32];   // connected controller's name ("" = none); shell keeps it fresh
   uint32_t pair_since; // VIEW_PAIR: when searching started
   uint32_t boot_until; // VIEW_BOOT ends then (or when a controller connects / presses)
-  uint32_t boot_ms;    // the window's length (for the countdown bar)
+  uint32_t boot_window_ms;  // the power-on window's length (for the countdown bar)
   bool forget_armed;   // VIEW_PAIR: △ pressed once; △ again forgets every controller
   uint32_t forgot_at;  // when pairings were last forgotten (screen confirms for a few seconds)
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller

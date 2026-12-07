@@ -340,7 +340,7 @@ static void view_setup(const app_t* app, fb_t* fb, uint32_t now) {
 static void view_boot(const app_t* app, fb_t* fb, uint32_t now) {
   int left = (int)((int32_t)(app->boot_until - now) + 999) / 1000;
   if (left < 0) left = 0;
-  if (left > (int)(app->boot_ms / 1000)) left = (int)(app->boot_ms / 1000);
+  if (left > (int)(app->boot_window_ms / 1000)) left = (int)(app->boot_window_ms / 1000);
   fb_rect(fb, 0, 0, 64, 7, rgb(60, 20, 55));
   glyph_draw(fb, 1, 1, GLYPH_PAD, C_PINK);
   text_draw(fb, 9, 1, "PAIR?", C_WHITE);
@@ -350,7 +350,7 @@ static void view_boot(const app_t* app, fb_t* fb, uint32_t now) {
   text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH: HOLD SYNC", C_WHITE, now);
   text_draw(fb, 0, 17, "OR PRESS PS", C_DIM);
   // shrinking bar = time left
-  int w = (int)((int64_t)(int32_t)(app->boot_until - now) * 64 / (app->boot_ms ? app->boot_ms : 1));
+  int w = (int)((int64_t)(int32_t)(app->boot_until - now) * 64 / (app->boot_window_ms ? app->boot_window_ms : 1));
   if (w < 0) w = 0;
   if (w > 64) w = 64;
   fb_rect(fb, 0, 26, 64, 3, rgb(30, 15, 30));
