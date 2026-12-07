@@ -101,6 +101,25 @@ static void test_unterminated_string_copied_through(void) {
   TEST_ASSERT_EQUAL_size_t(len, json_trim_long_strings(b, len, 1, NULL));
 }
 
+static void test_exit_plan_mode_is_verbatim_up_to_the_cap(void) {
+  char* b = make_doc("plan", 'p', 20000, ",\"tool_name\":\"ExitPlanMode\"");  // a long plan: kept whole
+  size_t len = strlen(b);
+  char* copy = strdup(b);
+  TEST_ASSERT_TRUE(len <= JSONTRIM_VERBATIM_MAX);
+  TEST_ASSERT_TRUE(hook_body_is_verbatim(b, len));
+  TEST_ASSERT_EQUAL_size_t(len, hook_body_compact(b, len, 1024, NULL));
+  TEST_ASSERT_EQUAL_STRING(copy, b);
+  free(b);
+  free(copy);
+  b = make_doc("plan", 'p', JSONTRIM_VERBATIM_MAX + 10, ",\"tool_name\":\"ExitPlanMode\"");  // over: trimmed
+  len = strlen(b);
+  TEST_ASSERT_FALSE(hook_body_is_verbatim(b, len));
+  size_t n = hook_body_compact(b, len, 1024, NULL);
+  TEST_ASSERT_TRUE(n < 1200);
+  TEST_ASSERT_NOT_NULL(strstr(b, "\xe2\x80\xa6[+"));  // the marker the core looks for (hook_t.input_trimmed)
+  free(b);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_short_strings_untouched);
@@ -109,5 +128,6 @@ int main(void) {
   RUN_TEST(test_ask_user_question_is_verbatim);
   RUN_TEST(test_compact_trims_other_hooks);
   RUN_TEST(test_unterminated_string_copied_through);
+  RUN_TEST(test_exit_plan_mode_is_verbatim_up_to_the_cap);
   return UNITY_END();
 }

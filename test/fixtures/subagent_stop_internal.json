@@ -1,0 +1,15 @@
+{
+  "session_id": "abc12345-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-hdk/abc.jsonl",
+  "cwd": "/Users/me/Developer/hdk",
+  "prompt_id": "e18ebfdb-4306-4123-ad86-89b03e1b4c6d",
+  "permission_mode": "default",
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "agent_id": "b0c1d2e3f4a5b6c7",
+  "agent_type": "",
+  "agent_transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-hdk/abc/subagents/agent-b0c1d2e3f4a5b6c7.jsonl",
+  "last_assistant_message": "run the tests",
+  "background_tasks": [],
+  "session_crons": []
+}

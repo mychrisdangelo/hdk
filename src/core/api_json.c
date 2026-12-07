@@ -77,6 +77,15 @@ char* api_state_json(const app_t* app) {
     cJSON_AddStringToObject(o, "focus", s->focus);
     cJSON_AddStringToObject(o, "mode_next", s->mode_next);
     cJSON_AddNumberToObject(o, "bg_tasks", s->bg_tasks);
+    cJSON* bg = cJSON_AddArrayToObject(o, "bg");  // the first few background tasks by name (Stop's background_tasks)
+    for (int b = 0; b < s->n_bg && b < HOOK_MAX_BG; b++) {
+      cJSON* t = cJSON_CreateObject();
+      cJSON_AddStringToObject(t, "type", s->bg[b].type);
+      cJSON_AddStringToObject(t, "label", s->bg[b].label);
+      cJSON_AddItemToArray(bg, t);
+    }
+    cJSON_AddStringToObject(o, "error", s->error);  // last StopFailure label ("RATE LIMIT"), "" after a new turn
+    cJSON_AddBoolToObject(o, "needs_terminal", s->needs_terminal);
     cJSON_AddBoolToObject(o, "focused", i == app->focus_session);
     cJSON_AddItemToArray(ss, o);
   }

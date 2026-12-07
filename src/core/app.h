@@ -19,6 +19,12 @@
 // A working session with no hook for this long may be gone (bridge stopped, WiFi dropped, laptop asleep) or
 // just busy in one long step: the screen says "NO NEWS" instead of pretending it's still spinning.
 #define APP_QUIET_MS 180000u
+// A turn that ended on an API error (StopFailure) shows the error in red on the session for this long.
+#define APP_ERROR_SHOW_MS 60000u
+#define APP_MAX_AGENTS 8          // running subagents tracked by agent_id per session (more still count)
+// /clear ends a session and starts a new one in the same terminal: a SessionStart(source=clear) from the same
+// machine + project this soon after SessionEnd(reason=clear) inherits the focus word and □ wait-for-me.
+#define APP_HANDOFF_MS 10000u
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_FOCUS_MAX 16
@@ -55,7 +61,15 @@ typedef struct {
   sess_status_t status;
   char tool[24];
   char detail[160];     // what it's doing / last message
-  uint16_t subagents;
+  uint16_t subagents;   // running subagents = n_agents + agents_anon (SubagentStart … SubagentStop)
+  uint8_t n_agents;     // tracked by agent_id: a resume / teammate message doesn't count twice, a stop we never
+  uint32_t agent_ids[APP_MAX_AGENTS];  // saw start (internal agents, /btw) doesn't count down. FNV-1a of agent_id
+  uint8_t agents_anon;  // started with no agent_id (older Claude Code) or with the table full
+  char error[20];       // StopFailure: "RATE LIMIT"…, shown in red for APP_ERROR_SHOW_MS after error_ms
+  uint32_t error_ms;
+  bool needs_terminal;  // NEEDS_YOU because the terminal is asking (Notification), not a prompt parked here
+  uint8_t n_bg;         // background tasks by name (first HOOK_MAX_BG of bg_tasks), from Stop / SubagentStop
+  hook_bg_task_t bg[HOOK_MAX_BG];
   char mode[20];        // Claude Code permission mode (last seen)
   int16_t bg_tasks;     // background tasks at last Stop; -1 unknown
   uint32_t turn_ms;     // when the current turn started (UserPromptSubmit), for the elapsed timer
@@ -87,6 +101,7 @@ typedef struct {
   char summary[96];        // Claude's short description ("Run unit tests"); the real command stays in detail
   char* tool_input_json;   // owned
   char* suggestions_json;  // owned, may be NULL
+  bool echo_input;         // allow must carry updatedInput = tool_input_json (ExitPlanMode), which is untrimmed
   int n_questions;
   hook_question_t questions[HOOK_MAX_QUESTIONS];
   uint8_t chosen[HOOK_MAX_QUESTIONS];  // bitmask of options per question
@@ -130,6 +145,12 @@ typedef struct {     // a parent level, saved while you're in a submenu
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
+  struct {              // the session /clear just ended (claude/sessions.c): its successor inherits these
+    bool used;
+    char host[20], project[24], focus[APP_FOCUS_MAX + 1];
+    bool wait_for_me;
+    uint32_t at;
+  } handoff;
   pending_t pending[APP_MAX_PENDING];
   view_t view;
   int focus_session;   // -1 none
@@ -269,3 +290,7 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
 int app_session_count(const app_t* app);
 int app_pending_count(const app_t* app);
 const char* app_status_name(sess_status_t s);
+// StopFailure error type → what the screen says ("rate_limit" → "RATE LIMIT"; unknown → "API ERROR").
+const char* app_api_error_label(const char* error);
+// The session's last turn ended on an API error less than APP_ERROR_SHOW_MS ago (and nothing started since).
+bool app_session_error_showing(const session_t* s, uint32_t now);

@@ -37,6 +37,7 @@ log = logging.getLogger("bridge")
 
 DECIDE_TIMEOUT = 290.0  # < Claude Code hook timeout (300s); device answers {} at 240s first
 OTHER_TIMEOUT = 20.0
+VERBATIM_MAX = 32 * 1024  # ExitPlanMode bodies up to this stay whole (core/jsontrim.h JSONTRIM_VERBATIM_MAX)
 
 
 class Bridge:
@@ -107,7 +108,9 @@ class Bridge:
     # ---------------------------------------------------------------- payload trimming
     def compact(self, body: bytes) -> bytes:
         """Truncate long strings (file contents, diffs, tool output). The device only shows short summaries
-        and replies never need the trimmed fields (allow/deny don't echo input; AskUserQuestion inputs are small)."""
+        and replies never need the trimmed fields, except two tools whose answer echoes the input
+        (core/jsontrim.c does the same on WiFi): AskUserQuestion (always whole) and ExitPlanMode (whole up to
+        VERBATIM_MAX; a bigger plan is trimmed and the device lets the terminal approve it)."""
         limit = self.a.max_field
         if limit <= 0 or len(body) < limit:
             return body
@@ -127,6 +130,12 @@ class Bridge:
 
         if doc.get("tool_name") == "AskUserQuestion":
             return body  # echoed back verbatim in the answer: never alter it
+        if doc.get("tool_name") == "ExitPlanMode":
+            if len(body) <= VERBATIM_MAX:
+                log.info("ExitPlanMode body %d bytes kept whole (echoed as updatedInput)", len(body))
+                return body
+            log.warning("ExitPlanMode body %d bytes > %d: trimmed, the plan is approved in the terminal",
+                        len(body), VERBATIM_MAX)
         out = json.dumps(walk(doc), separators=(",", ":")).encode()
         if len(out) < len(body):
             self.stats["compacted_bytes"] += len(body) - len(out)

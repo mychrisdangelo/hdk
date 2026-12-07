@@ -104,6 +104,9 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
     if (s->stop_requested) text_draw(fb, 7, 0, "STOPPING", (now / 250) % 2 ? C_RED : rgb_dim(C_RED, 50));
     else text_ticker(fb, 7, 0, 57 - ew - 2,
                      s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : s->focus[0] ? s->focus : spinner_word(s->turn_ms), sc, now);
+  } else if (app_session_error_showing(s, now)) {  // the turn ended on an API error (StopFailure)
+    fb_rect(fb, 1, 1, 3, 3, (now / 400) % 2 ? rgb_dim(C_RED, 55) : C_RED);  // ■
+    text_ticker(fb, 7, 0, 57, s->error, C_RED, now);
   } else if (s->stop_outcome == STOP_DONE) {
     fb_rect(fb, 1, 1, 3, 3, C_RED);  // ■
     text_draw(fb, 7, 0, "STOPPED", C_RED);
@@ -156,7 +159,10 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
       fb_px(fb, x + 2, 26, C_DIM);  // the terminal's " · " separator
       x += 5;
     }
-    snprintf(buf, sizeof(buf), "%d SHELL%s", s->bg_tasks, s->bg_tasks == 1 ? "" : "S");
+    // "SHELL" unless a task we know by name is something else (a subagent, a monitor…): then "TASK"
+    bool shells = true;
+    for (int i = 0; i < s->n_bg && i < HOOK_MAX_BG; i++) shells = shells && (!s->bg[i].type[0] || !strcmp(s->bg[i].type, "shell"));
+    snprintf(buf, sizeof(buf), "%d %s%s", s->bg_tasks, shells ? "SHELL" : "TASK", s->bg_tasks == 1 ? "" : "S");
     text_draw(fb, x, 24, buf, C_CYAN);
   }
 

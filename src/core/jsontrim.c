@@ -18,7 +18,11 @@ static const char* find(const char* hay, size_t n, const char* needle) {
   return NULL;
 }
 
-bool hook_body_is_verbatim(const char* buf, size_t len) { return buf && find(buf, len, "\"AskUserQuestion\"") != NULL; }
+bool hook_body_is_verbatim(const char* buf, size_t len) {
+  if (!buf) return false;
+  if (find(buf, len, "\"AskUserQuestion\"")) return true;
+  return len <= JSONTRIM_VERBATIM_MAX && find(buf, len, "\"ExitPlanMode\"") != NULL;
+}
 
 // Longest prefix of the string content s[0..n) that is <= want bytes, ends on an escape boundary and
 // doesn't split a UTF-8 sequence.
@@ -89,9 +93,12 @@ size_t hook_body_compact(char* buf, size_t len, size_t max_field, jsontrim_stats
   if (stats) memset(stats, 0, sizeof(*stats));
   if (!buf || len <= max_field) return len;
   if (hook_body_is_verbatim(buf, len)) {
-    LOG_I(TAG, "AskUserQuestion body (%u bytes) kept verbatim", (unsigned)len);
+    LOG_I(TAG, "AskUserQuestion / ExitPlanMode body (%u bytes) kept verbatim (echoed back in the answer)", (unsigned)len);
     return len;
   }
+  if (find(buf, len, "\"ExitPlanMode\""))
+    LOG_W(TAG, "ExitPlanMode body %u bytes > %u: trimmed, so the plan is answered in the terminal", (unsigned)len,
+          (unsigned)JSONTRIM_VERBATIM_MAX);
   jsontrim_stats_t st;
   size_t n = json_trim_long_strings(buf, len, max_field, &st);
   if (st.strings_trimmed) LOG_I(TAG, "trimmed %u string(s): %u -> %u bytes", (unsigned)st.strings_trimmed, (unsigned)len, (unsigned)n);

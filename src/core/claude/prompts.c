@@ -83,6 +83,9 @@ void prompts_park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kin
   str_copy(p->summary, sizeof(p->summary), h->summary);
   if (h->tool_input_json) p->tool_input_json = strdup(h->tool_input_json);
   if (h->suggestions_json) p->suggestions_json = strdup(h->suggestions_json);
+  // ExitPlanMode: an allow must echo the input (the plan) as updatedInput. sessions.c only parks it untrimmed.
+  p->echo_input = kind == PEND_PERMISSION && hook_tool_needs_input_echo(h->tool_name) && p->tool_input_json &&
+                  !h->input_trimmed;
   p->n_questions = h->n_questions;
   memcpy(p->questions, h->questions, sizeof(p->questions));
   p->created_ms = now;
@@ -128,11 +131,14 @@ perm_button_t app_permission_button(const pending_t* p, int i) {
 
 // YES (or ALWAYS) to a permission prompt. A MODE picked in the PS menu for this session rides along as a setMode
 // update: a hook can change Claude Code's permission mode only inside a permission answer.
+// ExitPlanMode (p->echo_input) also carries the plan back as updatedInput, or Claude Code ignores the allow.
 static char* allow_reply(app_t* app, const pending_t* p, const char* suggestions) {
   session_t* s = p->session >= 0 && app->sessions[p->session].used ? &app->sessions[p->session] : NULL;
-  if (!s || !s->mode_next[0]) return hook_reply_permission_allow(suggestions);
+  const char* echo = p->echo_input ? p->tool_input_json : NULL;
+  if (echo) LOG_I(TAG, "allow #%u (%s) echoes its input as updatedInput", (unsigned)p->seq, p->tool);
+  if (!s || !s->mode_next[0]) return hook_reply_permission_allow_ex(suggestions, NULL, echo);
   LOG_I(TAG, "allow #%u also switches %.8s to mode %s (picked in the menu)", (unsigned)p->seq, s->id, s->mode_next);
-  char* body = hook_reply_permission_allow_mode(suggestions, s->mode_next);
+  char* body = hook_reply_permission_allow_ex(suggestions, s->mode_next, echo);
   s->mode_next[0] = 0;  // sent; the session's next hooks report the mode it really is in
   return body;
 }

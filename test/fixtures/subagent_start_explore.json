@@ -1,0 +1,10 @@
+{
+  "session_id": "abc12345-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-hdk/abc.jsonl",
+  "cwd": "/Users/me/Developer/hdk",
+  "prompt_id": "e18ebfdb-4306-4123-ad86-89b03e1b4c6d",
+  "permission_mode": "default",
+  "hook_event_name": "SubagentStart",
+  "agent_id": "a7f3c2e19b04d5e6",
+  "agent_type": "Explore"
+}

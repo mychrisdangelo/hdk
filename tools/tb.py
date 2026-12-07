@@ -616,8 +616,12 @@ def port_free():
 
 PORT_COMMANDS = {"flash", "monitor", "ip", "backup", "restore"}
 
-STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop"]
-TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
+STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop", "StopFailure"]
+TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"]
+# Status hooks give up connecting after 1 s (an unreachable Tidbyt costs <= 1 s per hook, not 5); decide hooks
+# after 3 s (then -m holds the answer up to 300 s). --connect-timeout includes the .local name lookup.
+STATUS_CONNECT_TIMEOUT, DECIDE_CONNECT_TIMEOUT = 1, 3
+DECIDE_STATUS_MESSAGE = "Waiting on the Tidbyt…"  # Claude Code's spinner text while a decide hook is held
 
 
 def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int = 300) -> dict:
@@ -635,6 +639,7 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
     # stdout is the answer. Tidbyt off / bridge down / HTTP error → curl prints nothing, `|| true` exits 0, and
     # Claude Code carries on silently instead of printing "hook failed: ECONNREFUSED" on every step.
     def h(path: str, timeout: int) -> dict:
+        decide = path.endswith("/decide")
         hdr = ["-H", "Content-Type: application/json", "-H", f"X-Tidbyt-Host: {host}"]
         if isinstance(token, str) and token:  # WiFi: the device token itself (per-machine once pairing lands)
             tok = "-H " + shlex.quote(f"X-Tidbyt-Token: {token}")
@@ -642,9 +647,13 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
             tok = '-H "X-Tidbyt-Token: $TIDBYT_TOKEN"'
         else:
             tok = ""
-        cmd = (f"curl -sf -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} {tok} --data-binary @- "
-               f"{shlex.quote(base + path)} || true").replace("  ", " ")
-        return {"type": "command", "command": cmd, "timeout": timeout + 2}
+        ct = DECIDE_CONNECT_TIMEOUT if decide else STATUS_CONNECT_TIMEOUT
+        cmd = (f"curl -sf --connect-timeout {ct} -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} {tok} "
+               f"--data-binary @- {shlex.quote(base + path)} || true").replace("  ", " ")
+        hook = {"type": "command", "command": cmd, "timeout": timeout + 2}
+        if decide:  # the person at the terminal sees why Claude paused
+            hook["statusMessage"] = DECIDE_STATUS_MESSAGE
+        return hook
 
     hooks: dict = {ev: [{"hooks": [h("/hooks", 5)]}] for ev in STATUS_EVENTS}
     for ev in TOOL_STATUS_EVENTS:
