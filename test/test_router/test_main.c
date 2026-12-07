@@ -1,4 +1,4 @@
-// HTTP API v1 (core/router.c) + the MCP server (core/mcp.c): auth per link, errors for bad input, the status
+// HTTP API v1 (core/router.c): auth per link, errors for bad input, the status
 // page, WiFi setup endpoints. Transport-agnostic: the same router runs behind the sim, USB tether and WiFi.
 #include "../harness.h"
 
@@ -29,7 +29,7 @@ static void test_every_control_endpoint_needs_the_token_on_the_lan(void) {
   static const char* const eps[][3] = {
       {"POST", "/hooks", "{}"},           {"POST", "/hooks/decide", "{}"},    {"POST", "/api/v1/input", "{\"button\":\"cross\"}"},
       {"POST", "/api/v1/focus", "{}"},    {"GET", "/api/v1/state", NULL},     {"GET", "/api/v1/screen.ppm", NULL},
-      {"POST", "/api/v1/reset", ""},      {"POST", "/mcp", "{}"},             {"GET", "/api/v1/wifi", NULL},
+      {"POST", "/api/v1/reset", ""},      {"GET", "/api/v1/wifi", NULL},
   };
   static const char* const bad[] = {NULL, "", "S3CRET", "s3cre", "s3cretX"};  // missing, empty, case, prefix, longer
   for (size_t e = 0; e < sizeof(eps) / sizeof(eps[0]); e++)
@@ -211,13 +211,11 @@ static void test_status_page_is_open_and_shallow(void) {
 
 static void test_status_page_lists_every_endpoint(void) {
   const char* html = status_page();
-  static const char* const eps[] = {"/mcp", "/hooks", "/hooks/decide", "/api/v1/health", "/api/v1/state",
+  static const char* const eps[] = {"/hooks", "/hooks/decide", "/api/v1/health", "/api/v1/state",
                                     "/api/v1/focus", "/api/v1/input", "/api/v1/screen.ppm", "/api/v1/reset",
-                                    "claude mcp add --transport http", "No Claude Code sessions yet."};
+                                    "/api/v1/pair", "No Claude Code sessions yet."};
   for (size_t i = 0; i < sizeof(eps) / sizeof(eps[0]); i++) TEST_ASSERT_NOT_NULL_MESSAGE(strstr(html, eps[i]), eps[i]);
-  TEST_ASSERT_NOT_NULL(strstr(html, "http://claude-tidbyt.local/mcp"));  // default address without WiFi info
-  app_set_network(&app, "up", "192.168.1.42", "");
-  TEST_ASSERT_NOT_NULL(strstr(status_page(), "http://192.168.1.42/mcp"));  // no mDNS name: the IP
+  TEST_ASSERT_NULL(strstr(html, "/mcp"));  // no MCP server any more
 }
 
 // Project, host, focus word and WiFi name come from the network: the page must escape them.
@@ -304,7 +302,7 @@ static void test_setup_network_reaches_only_wifi_setup(void) {
   setup_network_up();
   static const char* const eps[][2] = {
       {"GET", "/api/v1/state"}, {"POST", "/hooks"},        {"POST", "/hooks/decide"}, {"POST", "/api/v1/input"},
-      {"POST", "/mcp"},         {"POST", "/api/v1/reset"}, {"GET", "/api/v1/screen.ppm"},
+      {"POST", "/api/v1/reset"}, {"GET", "/api/v1/screen.ppm"},
       {"GET", "/status"},  // regression: the LAN status page (sessions, hosts) answered on the setup network
   };
   for (size_t i = 0; i < sizeof(eps) / sizeof(eps[0]); i++) {
@@ -377,158 +375,6 @@ static void test_circle_on_the_setup_screen_closes_setup(void) {
   TEST_ASSERT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
 }
 
-// ================================================================ MCP server (POST /mcp, JSON-RPC 2.0)
-
-#define RPC(id, method, params) \
-  "{\"jsonrpc\":\"2.0\",\"id\":" #id ",\"method\":\"" method "\"" params "}"
-
-static void test_mcp_handshake_lists_both_tools(void) {
-  uint32_t id = mcp("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\","
-                    "\"capabilities\":{},\"clientInfo\":{\"name\":\"claude-code\",\"version\":\"2\"}}}", "mac-a");
-  TEST_ASSERT_EQUAL_INT(200, status_of(id));
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"protocolVersion\":\"2025-06-18\""));
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"tools\":{}"));
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"serverInfo\":{\"name\":\"claude-tidbyt\""));
-  id = mcp("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "mac-a");
-  TEST_ASSERT_EQUAL_INT(202, status_of(id));
-  TEST_ASSERT_EQUAL_UINT(0, reply_for(id)->body_len);  // notifications: no body
-  id = mcp(RPC(2, "tools/list", ""), "mac-a");
-  cJSON* j = cJSON_Parse(body_of(id));
-  cJSON* tools = cJSON_GetObjectItem(cJSON_GetObjectItem(j, "result"), "tools");
-  TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(tools));
-  TEST_ASSERT_EQUAL_STRING("status", cJSON_GetObjectItem(cJSON_GetArrayItem(tools, 0), "name")->valuestring);
-  cJSON* sf = cJSON_GetArrayItem(tools, 1);
-  TEST_ASSERT_EQUAL_STRING("set_focus", cJSON_GetObjectItem(sf, "name")->valuestring);
-  cJSON* req = cJSON_GetObjectItem(cJSON_GetObjectItem(sf, "inputSchema"), "required");
-  TEST_ASSERT_EQUAL_STRING("label", cJSON_GetArrayItem(req, 0)->valuestring);
-  TEST_ASSERT_EQUAL_INT(2, cJSON_GetObjectItem(j, "id")->valueint);  // id echoed
-  cJSON_Delete(j);
-}
-
-static void test_mcp_initialize_without_a_version_and_ping(void) {
-  uint32_t id = mcp("{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"initialize\"}", "");
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"protocolVersion\":\"2025-06-18\""));
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"id\":\"abc\""));  // string ids echoed as strings
-  id = mcp(RPC(9, "ping", ""), "");
-  TEST_ASSERT_EQUAL_STRING("{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}", body_of(id));
-}
-
-static void test_mcp_errors_are_json_rpc_errors(void) {
-  static const struct { const char* body; const char* code; } cases[] = {
-      {RPC(5, "nope", ""), "-32601"},
-      {"not json", "-32700"},
-      {"", "-32700"},
-      {"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]", "-32700"},  // batches aren't supported
-      {"{\"jsonrpc\":\"2.0\",\"id\":6}", "-32600"},                         // no method
-      {RPC(7, "tools/call", ",\"params\":{}"), "-32602"},                   // no tool name
-      {RPC(8, "tools/call", ",\"params\":{\"name\":\"rm_rf\"}"), "-32602"},  // unknown tool
-  };
-  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-    uint32_t id = mcp(cases[i].body, "mac-a");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(200, status_of(id), cases[i].body);
-    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(body_of(id), cases[i].code), cases[i].body);
-    TEST_ASSERT_TRUE(is_json(body_of(id)));
-    fx_free(&fx);
-  }
-  uint32_t id = mcp("{\"jsonrpc\":\"2.0\",\"result\":{}}", "mac-a");  // a response from the client: nothing to say
-  TEST_ASSERT_EQUAL_INT(202, status_of(id));
-}
-
-static void test_mcp_needs_post_and_the_token(void) {
-  TEST_ASSERT_EQUAL_INT(405, status_of(request("GET", "/mcp", NULL, NULL)));  // no SSE stream
-  snprintf(app.token, sizeof(app.token), "secret");
-  uint32_t id = mcp(RPC(6, "tools/list", ""), "mac-a");
-  TEST_ASSERT_EQUAL_INT(401, status_of(id));
-  // regression: this message quotes the --header to add, and the quotes weren't escaped → invalid JSON
-  TEST_ASSERT_TRUE(is_json(body_of(id)));
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "X-Tidbyt-Token"));
-  TEST_ASSERT_EQUAL_INT(401, status_of(request("GET", "/mcp", NULL, NULL)));  // auth before method
-  TEST_ASSERT_EQUAL_INT(200, status_of(send("POST", "/mcp", RPC(6, "tools/list", ""), "mac-a", "secret", false, false)));
-}
-
-// A session's PreToolUse for our tool arrives just before the tool call → "this session" is known.
-static void pre_tool_set_focus(const char* sid, const char* host) {
-  hook("/hooks", "PreToolUse", sid, host, "\"tool_name\":\"mcp__tidbyt__set_focus\",\"tool_input\":{\"label\":\"cli\"}");
-}
-#define SET_FOCUS(label) RPC(3, "tools/call", ",\"params\":{\"name\":\"set_focus\",\"arguments\":{\"label\":\"" label "\"}}")
-
-static void test_mcp_set_focus_finds_the_calling_session(void) {
-  post("/hooks", "pre_tool_use_bash", "mac-b");  // another session on another machine, busy with Bash
-  pre_tool_set_focus("sess-mcp-1", "mac-a");
-  uint32_t id = mcp(SET_FOCUS("cli"), "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "now shows CLI for proj @ mac-a"));
-  TEST_ASSERT_NULL(strstr(body_of(id), "isError"));
-  int mine = session_by_id("sess-mcp-1"), other = session_by_id("abc12345-0000-4000-8000-000000000001");
-  TEST_ASSERT_EQUAL_STRING("CLI", app.sessions[mine].focus);
-  TEST_ASSERT_EQUAL_STRING("", app.sessions[other].focus);  // the other session untouched
-  id = mcp(RPC(4, "tools/call", ",\"params\":{\"name\":\"status\",\"arguments\":{}}"), "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "proj @ mac-a"));
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "word CLI"));
-  id = mcp(SET_FOCUS(""), "mac-a");  // empty clears
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "Cleared"));
-  TEST_ASSERT_EQUAL_STRING("", app.sessions[mine].focus);
-}
-
-static void test_mcp_set_focus_prefers_the_same_machine(void) {
-  pre_tool_set_focus("on-a", "mac-a");
-  now += 10;
-  pre_tool_set_focus("on-b", "mac-b");  // more recent, but another machine
-  mcp(SET_FOCUS("mine"), "mac-a");
-  TEST_ASSERT_EQUAL_STRING("MINE", app.sessions[session_by_id("on-a")].focus);
-  TEST_ASSERT_EQUAL_STRING("", app.sessions[session_by_id("on-b")].focus);
-}
-
-// Regression: the calling-session lookup compared the stored (truncated) host to the full header, so a long
-// machine name fell through to "any machine" and could label another computer's session.
-static void test_mcp_set_focus_with_a_long_machine_name(void) {
-  const char* host = "Christophers-MacBook-Pro-2024";
-  pre_tool_set_focus("on-long", host);
-  now += 10;
-  pre_tool_set_focus("on-b", "mac-b");
-  mcp(SET_FOCUS("mine"), host);
-  TEST_ASSERT_EQUAL_STRING("MINE", app.sessions[session_by_id("on-long")].focus);
-  TEST_ASSERT_EQUAL_STRING("", app.sessions[session_by_id("on-b")].focus);
-}
-
-static void test_mcp_set_focus_errors_are_tool_errors(void) {
-  uint32_t id = mcp(SET_FOCUS("cli"), "mac-a");  // no hook from the caller: can't tell who's calling
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"isError\":true"));
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "Couldn't tell which session"));
-  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
-  id = mcp(RPC(3, "tools/call", ",\"params\":{\"name\":\"set_focus\",\"arguments\":{}}"), "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "label is required"));
-  id = mcp(RPC(3, "tools/call", ",\"params\":{\"name\":\"set_focus\",\"arguments\":{\"label\":7}}"), "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"isError\":true"));
-  id = mcp(RPC(3, "tools/call", ",\"params\":{\"name\":\"set_focus\"}"), "mac-a");  // no arguments at all
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"isError\":true"));
-  // explicit session_id: no hook needed
-  id = mcp(RPC(3, "tools/call", ",\"params\":{\"name\":\"set_focus\",\"arguments\":{\"label\":\"x\",\"session_id\":\"given\"}}"), "");
-  TEST_ASSERT_NULL(strstr(body_of(id), "isError"));
-  TEST_ASSERT_EQUAL_STRING("X", app.sessions[session_by_id("given")].focus);
-  TEST_ASSERT_EQUAL_STRING("local", app.sessions[session_by_id("given")].host);
-}
-
-static void test_mcp_status_with_no_sessions_and_a_full_house(void) {
-  uint32_t id = mcp(RPC(1, "tools/call", ",\"params\":{\"name\":\"status\"}"), "");
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "No Claude Code sessions connected"));
-  char sid[16], host[24];
-  for (int i = 0; i < APP_MAX_SESSIONS; i++) {  // longest names everywhere: the text must stay bounded + valid
-    snprintf(sid, sizeof(sid), "s%02d", i);
-    snprintf(host, sizeof(host), "host-%02d-\"quoted\"xxxxxx", i);
-    hook("/hooks", "SessionStart", sid, host, "\"cwd\":\"/x/a-very-long-project-name-xx\"");
-    app_set_focus(&app, host, sid, "SIXTEEN CHARS!!!", now);
-    fx_free(&fx);
-  }
-  hook("/hooks/decide", "PermissionRequest", "s00", "host-00-\"quoted\"xxxxxx", "\"tool_name\":\"Bash\"");
-  id = mcp(RPC(1, "tools/call", ",\"params\":{\"name\":\"status\"}"), "");
-  cJSON* j = cJSON_Parse(body_of(id));
-  TEST_ASSERT_NOT_NULL(j);
-  const char* text = cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(cJSON_GetObjectItem(j, "result"), "content"), 0), "text")->valuestring;
-  TEST_ASSERT_NOT_NULL(strstr(text, "waiting for a button press"));
-  TEST_ASSERT_NOT_NULL(strstr(text, "host-11"));  // every session listed
-  cJSON_Delete(j);
-}
-
 int main(void) {
   UNITY_BEGIN();
   // auth
@@ -558,15 +404,5 @@ int main(void) {
   RUN_TEST(test_wifi_cannot_be_changed_from_the_lan);
   RUN_TEST(test_wifi_join_validates_ssid_and_password);
   RUN_TEST(test_circle_on_the_setup_screen_closes_setup);
-  // MCP
-  RUN_TEST(test_mcp_handshake_lists_both_tools);
-  RUN_TEST(test_mcp_initialize_without_a_version_and_ping);
-  RUN_TEST(test_mcp_errors_are_json_rpc_errors);
-  RUN_TEST(test_mcp_needs_post_and_the_token);
-  RUN_TEST(test_mcp_set_focus_finds_the_calling_session);
-  RUN_TEST(test_mcp_set_focus_prefers_the_same_machine);
-  RUN_TEST(test_mcp_set_focus_with_a_long_machine_name);
-  RUN_TEST(test_mcp_set_focus_errors_are_tool_errors);
-  RUN_TEST(test_mcp_status_with_no_sessions_and_a_full_house);
   return UNITY_END();
 }

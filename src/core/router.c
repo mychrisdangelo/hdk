@@ -1,5 +1,4 @@
 #include "core/router.h"
-#include "core/mcp.h"
 #include "core/pairing.h"
 #include "core/web.h"
 #include "core/setup_page.h"
@@ -45,7 +44,7 @@ static void reply_json(fx_list_t* fx, uint32_t id, int status, char* body) {
 
 static void reply_error(fx_list_t* fx, uint32_t id, int status, const char* msg) {
   char buf[200], esc[160];
-  size_t k = 0;  // JSON-escape: messages may quote things (the MCP 401 quotes the --header to add)
+  size_t k = 0;  // JSON-escape: messages may quote things 
   for (const char* s = msg; *s && k + 2 < sizeof(esc); s++) {
     if (*s == '"' || *s == '\\') esc[k++] = '\\';
     esc[k++] = *s;
@@ -281,8 +280,8 @@ static char* status_page(const app_t* app) {
            "controller. Remove one: PS \u2192 COMPUTERS.</div>");
   // Endpoints: what this Tidbyt serves. The token is never on this page (anyone on the network can open it).
   static const char* const EP[][3] = {
-      {"/", "this page", "open"},
-      {"/mcp", "MCP server (tools: status, set_focus)", "token"},
+      {"/", "home page (Claude, Admin)", "open"},
+      {"/status", "this page", "open"},
       {"/hooks", "Claude Code hooks: session status", "token"},
       {"/hooks/decide", "Claude Code hooks: permissions, questions, wait-for-me", "token"},
       {"/api/v1/health", "version, WiFi, sessions (more with the token)", "open"},
@@ -303,12 +302,7 @@ static char* status_page(const app_t* app) {
     sb_s(&b, EP[i][2]);
     sb_s(&b, "</span></div>");
   }
-  sb_s(&b, "<div class=dim style='margin-top:10px'>Add the MCP server on a Mac (token: <code>.device-token</code> in the "
-           "repo until on-screen pairing lands):</div><code style='display:block;white-space:pre-wrap;margin-top:4px'>"
-           "claude mcp add --transport http --scope user tidbyt http://");
-  sb_esc(&b, addr);
-  sb_s(&b, "/mcp --header \"X-Tidbyt-Token: &lt;token&gt;\"</code>"
-           "<div class=dim style='margin-top:8px'>Token-protected endpoints need the <code>X-Tidbyt-Token</code> header. "
+  sb_s(&b, "<div class=dim style='margin-top:8px'>Token-protected endpoints need the <code>X-Tidbyt-Token</code> header. "
            "WiFi can't be changed from here.</div></div>");
   sb_s(&b, "<p class=dim style='font-size:12px;margin-top:20px'>Read-only overview.</p></body></html>");
   return b.p;
@@ -468,21 +462,6 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
     int st = pair_poll(app, req->path + 13, now, out, sizeof(out), fx);
     reply_json(fx, req->req_id, st, dup_str(out));
     memset(out, 0, sizeof(out));  // may have held the token
-    return;
-  }
-  if (!strcmp(req->path, "/mcp") && !req->setup_link) {  // MCP server (Streamable HTTP, JSON replies, no SSE)
-    if (!authed) {
-      reply_error(fx, req->req_id, 401, "unauthorized: add the MCP server with --header \"X-Tidbyt-Token: …\"");
-      return;
-    }
-    if (!post) {
-      reply_error(fx, req->req_id, 405, "POST JSON-RPC to /mcp (no SSE stream)");
-      return;
-    }
-    int st = 200;
-    char* out = mcp_handle(app, req->host ? req->host : "", req->body, req->body_len, now, &st);
-    if (st == 202) fx_push_reply(fx, req->req_id, 202, "application/json", dup_str(""), 0);
-    else reply_json(fx, req->req_id, st, out);
     return;
   }
   // status page: LAN + USB, no token. Not on the setup network (only WiFi setup answers there; "/" is the setup page).

@@ -3,7 +3,8 @@
 
 Asks the Tidbyt to pair (you approve with ✕ on its controller), then writes Claude Code hooks (curl commands)
 into a settings file. Standard library only. Never prints the token. Dry run unless --yes.
-  python3 connect.py --url http://claude-tidbyt.local --scope user|local [--yes] [--mcp] [--remove]
+  curl -s http://claude-tidbyt.local/connect.py | python3 - --url http://claude-tidbyt.local --yes
+  … | python3 - --remove --yes        (disconnect)
 """
 import argparse, json, os, shlex, shutil, socket, sys, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
@@ -111,7 +112,6 @@ def main():
     p.add_argument("--dir", default=os.getcwd(), help="project directory for --scope local")
     p.add_argument("--host", default=socket.gethostname().split(".")[0], help="name shown on the Tidbyt")
     p.add_argument("--yes", action="store_true", help="pair and write (default: dry run)")
-    p.add_argument("--mcp", action="store_true", help="also add the Tidbyt MCP server for every project")
     p.add_argument("--remove", action="store_true", help="remove the Tidbyt hooks from that settings file")
     p.add_argument("--home", default=str(Path.home()), help=argparse.SUPPRESS)  # tests
     a = p.parse_args()
@@ -125,6 +125,17 @@ def main():
         print(f"{path}: {old} Tidbyt hook(s) {'removed' if a.yes else 'would be removed'}")
         if a.yes and old:
             write_json(path, cfg)
+            log("hooks removed; this computer's sessions stop showing on the Tidbyt")
+        cj = home / ".claude.json"  # older versions also added an MCP server: drop it
+        try:
+            data = json.loads(cj.read_text())
+            if (data.get("mcpServers") or {}).get("tidbyt", {}).get("url", "").endswith("/mcp"):
+                print(f"{cj}: old Tidbyt MCP server {'removed' if a.yes else 'would be removed'}")
+                if a.yes:
+                    del data["mcpServers"]["tidbyt"]
+                    write_json(cj, data)
+        except (OSError, ValueError, AttributeError):
+            pass
         return
 
     try:
@@ -138,7 +149,7 @@ def main():
     n_new = sum(len(g["hooks"]) for gs in hooks_config(base, a.host, "x").values() for g in gs)
     print(f"{path}\n  {'replace ' + str(old) + ' old Tidbyt hook(s), ' if old else ''}add {n_new} Tidbyt hooks "
           f"(curl to {base}, as '{a.host}', with this computer's own token)\n  everything else in the file is kept"
-          + ("\n  + MCP server 'tidbyt' for every project (~/.claude.json)" if a.mcp else ""))
+          )
     if not a.yes:
         print("\nDry run: nothing changed. Re-run with --yes to pair and connect.")
         return
@@ -150,13 +161,6 @@ def main():
         cfg.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
     write_json(path, cfg)
     log(f"hooks written to {path} (backup: .bak-tidbyt)")
-    if a.mcp:
-        cj = home / ".claude.json"
-        data = json.loads(cj.read_text()) if cj.exists() else {}
-        data.setdefault("mcpServers", {})["tidbyt"] = {"type": "http", "url": base + "/mcp",
-                                                         "headers": {"X-Tidbyt-Token": token}}
-        write_json(cj, data)
-        log("MCP server 'tidbyt' added for every project")
     print(f"\nConnected '{a.host}' to the Tidbyt. Running sessions: type /hooks once. New sessions connect by themselves.")
 
 

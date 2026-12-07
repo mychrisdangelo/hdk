@@ -732,7 +732,7 @@ def token_works(url: str, token: str) -> bool:
 
 
 def known_tokens() -> list[str]:
-    """Tokens this Mac already has for a Tidbyt: from Tidbyt hooks / the MCP entry in Claude Code settings,
+    """Tokens this Mac already has for a Tidbyt: from Tidbyt hooks in Claude Code settings,
     then the developer token (.device-token / $TIDBYT_TOKEN). Order = preference."""
     out: list[str] = []
     files = [Path.home() / ".claude" / "settings.json", _settings_path("local", None), _settings_path("project", None)]
@@ -747,13 +747,6 @@ def known_tokens() -> list[str]:
                     t = hook_target(h) if _is_tidbyt_hook(h) else None
                     if t and t[1] and not t[1].startswith("$") and t[1] not in out:
                         out.append(t[1])
-    try:
-        srv = (json.loads((Path.home() / ".claude.json").read_text()).get("mcpServers") or {}).get("tidbyt") or {}
-        t = (srv.get("headers") or {}).get("X-Tidbyt-Token", "")
-        if t and t not in out:
-            out.append(t)
-    except (OSError, ValueError):
-        pass
     dev = device_token()
     if dev and dev not in out:
         out.append(dev)
@@ -797,30 +790,29 @@ def pair(url: str, name: str, timeout: float = 75) -> str:
     return ""
 
 
-def add_mcp(url: str, token: str, yes: bool) -> None:
-    """Add (or update) the Tidbyt MCP server for every project on this Mac: ~/.claude.json mcpServers.tidbyt."""
+def drop_old_mcp(yes: bool) -> None:
+    """The Tidbyt no longer has an MCP server: remove a leftover 'tidbyt' entry (user scope) so Claude Code doesn't
+    report a failed server at startup."""
     path = Path.home() / ".claude.json"
-    data = json.loads(path.read_text()) if path.exists() else {}
-    new = {"type": "http", "url": url.rstrip("/") + "/mcp", "headers": {"X-Tidbyt-Token": token}}
-    old = (data.get("mcpServers") or {}).get("tidbyt")
-    if old == new:
-        print(f"MCP server 'tidbyt': already {new['url']}")
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
         return
-    print(f"MCP server 'tidbyt' (user scope, {path}): {(old or {}).get('url', '(none)')} → {new['url']} (token hidden)")
+    srv = (data.get("mcpServers") or {}).get("tidbyt")
+    if not (isinstance(srv, dict) and srv.get("url", "").endswith("/mcp")):
+        return
+    print(f"old Tidbyt MCP server in {path}: {'removed' if yes else 'would be removed'} (the Tidbyt has none now)")
     if not yes:
-        print("Not written. Re-run with --yes to apply.")
         return
-    data.setdefault("mcpServers", {})["tidbyt"] = new
+    del data["mcpServers"]["tidbyt"]
     import shutil, tempfile
-    if path.exists():
-        shutil.copy2(path, path.with_name(path.name + ".bak-tidbyt"))
+    shutil.copy2(path, path.with_name(path.name + ".bak-tidbyt"))
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".claude.json.")
     with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
-    log.info("MCP server 'tidbyt' written to %s", path)
-    print("MCP: restart Claude Code sessions (or /mcp) to see the tidbyt tools.")
+    log.info("removed the old 'tidbyt' MCP server from %s", path)
 
 
 def discover(url: str, need_token: bool = True) -> dict:
@@ -964,8 +956,7 @@ def cmd_connect(a: argparse.Namespace) -> None:
     log.info("connect scope=%s url=%s host=%s token=%s", a.scope, url, host,
              "literal (hidden)" if isinstance(token, str) else ("$TIDBYT_TOKEN" if token else "none"))
     _apply_settings(path, cfg, a.yes, "connected to the Tidbyt", redact=token if isinstance(token, str) else None)
-    if getattr(a, "mcp", False) and isinstance(token, str) and token:
-        add_mcp(url, token, a.yes)
+    drop_old_mcp(a.yes)
 
 
 def cmd_disconnect(a: argparse.Namespace) -> None:
@@ -982,6 +973,7 @@ def cmd_disconnect(a: argparse.Namespace) -> None:
         print(f"{path}: no Tidbyt hooks")
         return
     _apply_settings(path, cfg, a.yes, f"disconnected ({n} hooks removed)")
+    drop_old_mcp(a.yes)
 
 
 def cmd_where(a: argparse.Namespace) -> None:
@@ -1049,7 +1041,6 @@ def main() -> None:
         c.add_argument("--pin-ip", action="store_true", help="WiFi: write the device's current IP instead of the .local name")
         c.add_argument("--yes", action="store_true", help="write (default: show diff only)")
         c.add_argument("--pair", action="store_true", help="get this computer its own token: approve with ✕ on the Tidbyt")
-        c.add_argument("--mcp", action="store_true", help="also add the Tidbyt MCP server for every project on this Mac")
         c.set_defaults(fn=fn)
     wh = sub.add_parser("where", help="which settings files connect Claude Code to the Tidbyt")
     wh.add_argument("--dir"); wh.set_defaults(fn=cmd_where)

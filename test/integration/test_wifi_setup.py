@@ -53,7 +53,6 @@ def test_setup_network_reaches_nothing_else(setup_sim):
     assert call(setup + "/api/v1/state")[0] == 403
     assert call(setup + "/hooks", "POST", {"hook_event_name": "Stop"})[0] == 403
     assert call(setup + "/api/v1/input", "POST", {"button": "cross"})[0] == 403
-    assert call(setup + "/mcp", "POST", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[0] == 403
     assert call(setup + "/status")[0] == 403  # the LAN status page (sessions, hosts) isn't on the setup network
 
 
@@ -110,6 +109,6 @@ def test_status_page_without_token(setup_sim):
     lan, _ = setup_sim
     st, html = call(lan + "/status")
     assert st == 200 and "Claude Tidbyt" in html and "Claude sessions" in html
-    for ep in ("/mcp", "/hooks/decide", "/api/v1/state", "claude mcp add"):  # endpoints advertised…
+    for ep in ("/hooks/decide", "/api/v1/state", "/api/v1/pair"):  # endpoints advertised…
         assert ep in html, ep
     assert TOKEN not in html  # …but never the token

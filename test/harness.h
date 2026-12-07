@@ -53,7 +53,6 @@ static inline uint32_t request_trusted(const char* method, const char* path, con
 static inline uint32_t req_link(const char* method, const char* path, const char* body, bool setup_link, bool trusted) {
   return send(method, path, body, NULL, NULL, trusted, setup_link);
 }
-static inline uint32_t mcp(const char* body, const char* host) { return send("POST", "/mcp", body, host, NULL, false, false); }
 
 // A minimal hook body: {"hook_event_name": event, "session_id": sid, "cwd": "/x/proj"} + extra JSON members
 // (extra may bring its own "cwd").

@@ -69,19 +69,25 @@ ol{padding-left:22px}ol li{margin:12px 0;color:#d2d2de}
 <section id=p-admin class=hide>
 <div class=kick>Admin</div>
 <h2>Add a computer</h2>
-<div class=card><ol>
-<li>The computer must be on the same network as the Tidbyt (this page opens at <code id=addr1></code> there).</li>
-<li>In a Claude Code session on that computer, paste:
-<pre id=req></pre><button class=acc id=cp>Copy</button></li>
-<li>Claude shows a 4-digit code and the Tidbyt shows <b>CONNECT &lt;COMPUTER&gt;?</b> with the same code. If they match, press <b>✕</b> on the controller.</li>
-<li>Choose <b>every project</b> when Claude asks, so that <b>all</b> Claude Code sessions on that computer connect (or just this project).
-Sessions already running: type <code>/hooks</code> in them once. New sessions connect by themselves.</li>
-</ol><p class="dim small">Several sessions at once? Nothing more to do: each session appears separately; the controller's L1/R1 (or the PS menu) switch between them.</p></div>
+<div class=card>
+<p>On the computer you want to add (same network as the Tidbyt), open <b>Terminal</b> and run:</p>
+<pre id=cmd-add></pre><button class="acc copy" data-for=cmd-add>Copy</button>
+<ol>
+<li>It prints a 4-digit code and the Tidbyt shows <b>CONNECT &lt;COMPUTER&gt;?</b> with the same code. If they match, press <b>✕</b>.</li>
+<li>That's it: every Claude Code session on that computer now shows up here, as many as you run. Sessions that were already open: type <code>/hooks</code> in them once.</li>
+</ol>
+<p class="dim small">Rather not use Terminal? Paste this into Claude Code on that computer instead, and it does the same steps with you:</p>
+<pre id=req></pre><button class=copy data-for=req>Copy</button>
+</div>
+<h2>Remove a computer</h2>
+<div class=card>
+<p>Click <b>Remove</b> below: that computer's sessions stop reaching the Tidbyt at once (also on the Tidbyt: PS → COMPUTERS).
+To also take the hooks out of its Claude Code settings, run this on that computer:</p>
+<pre id=cmd-rm></pre><button class=copy data-for=cmd-rm>Copy</button>
+</div>
 <h2>Computers</h2><div id=admin-computers></div>
 <h2>This Tidbyt</h2><div class=card id=admin-device></div>
-<h2>For developers</h2><div class="card small"><div class=dim>MCP server (tools: status, set_focus), needs a computer token:</div>
-<pre>claude mcp add --transport http --scope user tidbyt http://<span id=addr2></span>/mcp --header "X-Tidbyt-Token: &lt;token&gt;"</pre>
-<div class=dim>API: <code>/api/v1/health</code> · <code>/api/v1/state</code> · <code>/hooks</code> · <code>/hooks/decide</code> · <code>/mcp</code> · <code>/api/v1/pair</code> · <code>/connect.md</code> · <code>/status</code></div></div>
+<h2>For developers</h2><div class="card small"><div class=dim>API: <code>/api/v1/health</code> · <code>/api/v1/state</code> · <code>/hooks</code> · <code>/hooks/decide</code> · <code>/api/v1/pair</code> · <code>/connect.md</code> · <code>/connect.py</code> · <code>/status</code></div></div>
 </section>
 
 </main>
@@ -110,7 +116,9 @@ function route(){
 }
 function draw(){
   if(!home)return;
-  const addr=location.host;$('addr1').textContent=addr;$('addr2').textContent=addr;
+  const addr=location.host,base='http://'+addr;
+  $('cmd-add').textContent='curl -s '+base+'/connect.py | python3 - --url '+base+' --yes';
+  $('cmd-rm').textContent='curl -s '+base+'/connect.py | python3 - --remove --yes';
   $('req').textContent='Connect Claude Code on this computer to my Claude Tidbyt: run  curl -s http://'+addr+'/connect.md  and follow it.';
   $('meta').textContent=home.version+(home.wifi&&home.wifi.ip?' · WiFi '+home.wifi.ip:'');
   list($('home-sessions'),home.sessions.map(sessRow),'No Claude Code sessions yet: connect a computer (Admin).');
@@ -168,10 +176,10 @@ async function answer(seq,allow,card){
   if(r.s!==200)card.append(el('div','dim small','Already answered (on the controller or in the terminal).'));
   tick();
 }
-$('cp').onclick=()=>{const t=$('req').textContent,b=$('cp');
-  const ok=()=>{b.textContent='Copied ✓';setTimeout(()=>b.textContent='Copy',2000)};
+document.querySelectorAll('button.copy').forEach(b=>b.onclick=()=>{const t=$(b.dataset.for).textContent,l=b.textContent;
+  const ok=()=>{b.textContent='Copied ✓';setTimeout(()=>b.textContent=l,2000)};
   if(navigator.clipboard&&isSecureContext)navigator.clipboard.writeText(t).then(ok);
-  else{const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();try{document.execCommand('copy');ok()}catch(e){}a.remove()}};
+  else{const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();try{document.execCommand('copy');ok()}catch(e){}a.remove()}});
 // LED panel: the Tidbyt's real screen once this browser is connected; a pixel spark until then
 const cv=$('led'),cx=cv.getContext('2d');
 function dots(px){cx.fillStyle='#050507';cx.fillRect(0,0,512,256);
