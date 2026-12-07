@@ -552,6 +552,10 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       g = GLYPH_SPARK;
       gc = rgb(80, 220, 255);
       snprintf(label, sizeof(label), app->lander.state == LANDER_PAUSED ? "LANDER (PAUSED %d)" : "LANDER", app->lander.score);
+    } else if (items[i].kind == MENU_APP_DUSTRUN) {
+      g = GLYPH_SPARK;
+      gc = rgb(255, 170, 40);
+      snprintf(label, sizeof(label), app->dustrun.state == DUSTRUN_PAUSED ? "DUSTRUN (PAUSED L%d)" : "DUSTRUN", app->dustrun.lap);
     } else if (items[i].kind == MENU_APP_PADSET) {
       g = GLYPH_PAD;
       gc = C_YELLOW;
@@ -665,6 +669,12 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
     pad_kind_t k = app_pad_kind(app);
     lander_render(&app->lander, fb, now_ms, app_pending_count(app) > 0,
                   (lander_labels_t){.kind = k, .layout = app_face_layout(app, k)});
+    return;
+  }
+  if (app->view == VIEW_DUSTRUN) {
+    pad_kind_t k = app_pad_kind(app);
+    dustrun_render(&app->dustrun, fb, now_ms, app_pending_count(app) > 0,
+                   (dustrun_labels_t){.kind = k, .layout = app_face_layout(app, k)});
     return;
   }
   if (app->view == VIEW_STOP) {

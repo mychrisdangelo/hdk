@@ -634,6 +634,7 @@ const char* app_view_name(view_t v) {
     case VIEW_COMPUTERS: return "computers";
     case VIEW_PADSET: return "controller_settings";
     case VIEW_LANDER: return "lander";
+    case VIEW_DUSTRUN: return "dustrun";
   }
   return "?";
 }
@@ -650,6 +651,7 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PAIR, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_SNAKE, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_LANDER, .session = -1};  // games together; settings stay last
+  if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_DUSTRUN, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_COMPUTERS, .session = -1};
   if (app->net_state[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_INFO_NETWORK, .session = -1};  // ✕ = WiFi setup
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PADSET, .session = -1};
@@ -780,6 +782,12 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
       else if (g->state == LANDER_PLAYING) g->state = LANDER_PAUSED;  // resume where you left it (OPTIONS goes on)
       app->view = VIEW_LANDER;
       LOG_I(TAG, "menu → lander (level %d, score %d, %s)", g->level, g->score, g->state == LANDER_PAUSED ? "paused" : "ready");
+    } else if (it->kind == MENU_APP_DUSTRUN) {
+      dustrun_t* g = &app->dustrun;
+      if (!g->lap || g->state == DUSTRUN_FINISHED || g->state == DUSTRUN_TIMEUP) dustrun_reset(g, g->rng ^ 0x2d57c3a9u ^ app->now_ms);
+      else dustrun_pause(g);  // resume where you left it (OPTIONS / ✕ goes on)
+      app->view = VIEW_DUSTRUN;
+      LOG_I(TAG, "menu → dustrun (lap %d, %s)", g->lap, g->state == DUSTRUN_PAUSED ? "paused" : "title");
     } else if (it->kind == MENU_STOP_SESSION) {
       app->focus_session = it->session;
       app->view = VIEW_STOP;  // STOP CLAUDE?  ✕ stop · ○ back
@@ -966,6 +974,14 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     } else {
       lander_press(&app->lander, b, now);
     }
+  } else if (app->view == VIEW_DUSTRUN) {
+    if (b == BTN_CIRCLE) {  // ○ = back to the menu; the race pauses
+      dustrun_pause(&app->dustrun);
+      LOG_I(TAG, "dustrun → menu (lap %d)", app->dustrun.lap);
+      open_menu(app);
+    } else {
+      dustrun_press(&app->dustrun, b, now);
+    }
   } else if (app->view == VIEW_PADSET) {
     press_padset(app, b, fx);
   } else if (app->view == VIEW_DIAG) {
@@ -1041,6 +1057,10 @@ void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
     app->lander.thrusting = false;
     LOG_I(TAG, "lander paused: left the screen (%s)", app_view_name(app->view));
   }
+  if (app->view != VIEW_DUSTRUN && dustrun_running(&app->dustrun)) {
+    dustrun_pause(&app->dustrun);
+    LOG_I(TAG, "dustrun paused: left the screen (%s)", app_view_name(app->view));
+  }
   if (app->view == VIEW_SNAKE) {
     int r = snake_tick(&app->snake, now);
     if (r > 0) fx_pad(fx, app->lightbar, 30);       // tiny tick when it eats
@@ -1061,6 +1081,28 @@ void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
     if (ev & LANDER_EV_CRASHED) fx_pad(fx, 0xff2030, 350);         // crash: a thud
     else if (ev & LANDER_EV_LANDED) fx_pad(fx, 0x3ddc84, 140);     // landed: a soft bump
     else if (ev & LANDER_EV_THRUST) fx_pad(fx, app->lightbar, 25); // engine lights: a tick
+  }
+  if (app->view == VIEW_DUSTRUN) {
+    // Hold to drive: held roles (through the face layout), the left stick and the analog triggers.
+    // Keyboard / API presses carry no release, so the game pulses them instead (all 0).
+    uint32_t held = 0;
+    int stick = 0, r2 = 0, l2 = 0;
+    if (app->pad.connected) {
+      pad_kind_t k = app_pad_kind(app);
+      held = padmap_to_roles(k, app_face_layout(app, k), app->pad.buttons);
+      stick = app->pad.lx;
+      r2 = app->pad.r2;
+      l2 = app->pad.l2;
+    }
+    dustrun_set_held(&app->dustrun, held, stick, r2, l2, now);
+    int ev = dustrun_tick(&app->dustrun, now);
+    if (ev & (DUSTRUN_EV_CRASH | DUSTRUN_EV_SCENERY)) fx_pad(fx, 0xff2030, 300);   // a hit: a thud
+    else if (ev & DUSTRUN_EV_TIMEUP) fx_pad(fx, 0xff2030, 450);                    // game over: a long buzz
+    else if (ev & DUSTRUN_EV_FINISH) fx_pad(fx, 0x3ddc84, 400);                    // the flag
+    else if (ev & (DUSTRUN_EV_CHECKPOINT | DUSTRUN_EV_LAP)) fx_pad(fx, 0x3ddc84, 120);  // more time
+    else if (ev & DUSTRUN_EV_GO) fx_pad(fx, app->lightbar, 90);
+    else if (ev & DUSTRUN_EV_LIGHT) fx_pad(fx, app->lightbar, 30);
+    else if (ev & DUSTRUN_EV_SAND) fx_pad(fx, app->lightbar, 45);                  // the sand: a grumble
   }
   for (int i = 0; i < APP_MAX_PENDING; i++)
     if (app->pending[i].used && time_reached(now, app->pending[i].deadline_ms))

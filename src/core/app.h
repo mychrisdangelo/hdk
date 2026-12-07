@@ -10,6 +10,7 @@
 #include "core/ui/fb.h"
 #include "core/snake.h"
 #include "core/lander.h"
+#include "core/dustrun.h"
 
 #define APP_MAX_SESSIONS 12
 #define APP_MAX_PENDING 8
@@ -96,15 +97,15 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER: the LANDER game
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games
 
 // One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET, MENU_STOP_SESSION, MENU_APP_LANDER } menu_kind_t;
+typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET, MENU_STOP_SESSION, MENU_APP_LANDER, MENU_APP_DUSTRUN } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // MENU_SESSION: index into sessions
 } menu_item_t;
-#define APP_MENU_MAX (APP_MAX_SESSIONS + 8)  // + controller test, pair, snake, lander, computers, network, controller settings
+#define APP_MENU_MAX (APP_MAX_SESSIONS + 9)  // + controller test, pair, snake, lander, dustrun, computers, network, controller settings
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
@@ -124,6 +125,7 @@ typedef struct {
   int menu_sel_at;     // menu_cursor when menu_sel was taken (-1 none): differs → cursor was set directly
   snake_t snake;       // the SNAKE app (PS menu)
   lander_t lander;     // the LANDER app (PS menu)
+  dustrun_t dustrun;   // the DUSTRUN app (PS menu)
   uint32_t now_ms;     // last time the shell gave us (seeds games)
   char hint[32];       // short on-screen tip until hint_until
   uint32_t hint_until;
