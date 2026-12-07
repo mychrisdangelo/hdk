@@ -14,6 +14,7 @@
 #include <nvs.h>
 #include <esp_random.h>
 #include "core/app.h"
+#include "core/frame.h"
 #include "core/router.h"
 #include <cJSON.h>
 #include "http_wifi.h"
@@ -24,7 +25,7 @@
 
 static const char* TAG = "shell";
 
-#define FRAME_MS 33        // ~30fps is plenty for a 64x32 status display
+// Frames: FRAME_MS grid from core/frame.h (40 fps, rendered at grid time, pushed only when they changed).
 #define STATS_MS 30000     // periodic health log
 #define MAX_INFLIGHT 24    // parked (APP_MAX_PENDING) + requests being answered right now
 
@@ -46,6 +47,9 @@ static QueueHandle_t s_q;
 // display driver gets a copy, so PSRAM's slower access costs nothing visible at 64x32.
 EXT_RAM_BSS_ATTR static app_t s_app;  // owned by the shell task only
 EXT_RAM_BSS_ATTR static fb_t s_fb;
+EXT_RAM_BSS_ATTR static frame_dedupe_t s_shown;  // last frame handed to the panel
+static frame_pacer_t s_pacer;
+static uint32_t s_render_us_max;  // app_render + compare, max since the last health update
 static inflight_t s_inflight[MAX_INFLIGHT];
 static transport_reply_fn s_reply[TRANSPORT_COUNT];
 static uint32_t s_next_req = 1;
@@ -177,7 +181,8 @@ static void run_effects(fx_list_t* fx) {
       ESP_LOGW(TAG, "reply for req %u but its transport request is gone", (unsigned)f->req_id);
       continue;
     }
-    ESP_LOGI(TAG, "reply req %u → %s tag %u: %d (%u bytes)", (unsigned)f->req_id,
+    // Debug level: the transport logs the same answer ("tag N /path → 200 in Xms" / "answered tag N").
+    ESP_LOGD(TAG, "reply req %u → %s tag %u: %d (%u bytes)", (unsigned)f->req_id,
              in->transport == TRANSPORT_USB ? "usb" : "wifi", (unsigned)in->tag, f->status, (unsigned)f->body_len);
     if (s_reply[in->transport]) {
       s_reply[in->transport](in->tag, f->status, f->content_type, f->body, f->body_len);
@@ -269,8 +274,12 @@ static void render(uint32_t t) {
   s_app.pad = pi.state;
   snprintf(s_app.pad_name, sizeof(s_app.pad_name), "%s", pi.state.connected ? pi.name : "");
   s_app.pad_hz = pi.report_hz;
+  int64_t t0 = esp_timer_get_time();
   app_render(&s_app, &s_fb, t);
-  display_draw(s_fb.px, FB_W, FB_H, 3, 0, 1, 2);
+  bool changed = frame_dedupe_changed(&s_shown, &s_fb);
+  uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+  if (us > s_render_us_max) s_render_us_max = us;
+  if (changed) display_push(s_fb.px);  // unchanged frame: skip the ~2 ms pixel write + ~10 ms flip wait
   s_frames++;
 }
 
@@ -283,29 +292,38 @@ static void update_health(void) {
   net_get_info(&ni);
   http_wifi_stats_t hs;
   http_wifi_stats(&hs);
+  display_stats_t ds;
+  display_stats(&ds);
   sync_net();
   snprintf(s_app.health_extra, sizeof(s_app.health_extra),
            "{\"heap_internal\":%u,\"heap_psram\":%u,\"heap_min_internal\":%u,\"pad\":%s,\"battery\":%u,"
            "\"pad_hz\":%u,\"pad_gap_ms\":%u,\"usb_rx\":%u,\"usb_bad\":%u,\"usb_tx\":%u,\"frames\":%u,\"diag\":%s,"
            "\"rssi\":%d,\"wifi_connects\":%u,\"wifi_disconnects\":%u,\"wifi_reason\":%u,"
            "\"http_req\":%u,\"http_parked\":%u,\"http_parked_max\":%u,\"http_hangups\":%u,\"http_413\":%u,"
-           "\"http_busy\":%u,\"http_send_fail\":%u,\"http_trimmed\":%u}",
+           "\"http_busy\":%u,\"http_send_fail\":%u,\"http_trimmed\":%u,"
+           "\"frames_pushed\":%u,\"frames_unchanged\":%u,\"frames_late\":%u,"
+           "\"render_us_max\":%u,\"push_us_max\":%u,\"flip_us_max\":%u,\"panel_hz\":%u,\"stack_free_shell\":%u}",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), pi.state.connected ? "true" : "false",
            pi.state.battery, (unsigned)pi.report_hz, (unsigned)pi.max_gap_ms, (unsigned)ts.rx_requests,
            (unsigned)ts.rx_bad, (unsigned)ts.tx_answers, (unsigned)s_frames, s_app.view == VIEW_DIAG ? "true" : "false",
            ni.state == NET_UP ? ni.rssi : 0, (unsigned)ni.connects, (unsigned)ni.disconnects, ni.last_reason,
            (unsigned)hs.requests, (unsigned)hs.parked_now, (unsigned)hs.parked_max, (unsigned)hs.hangups,
-           (unsigned)hs.too_large, (unsigned)hs.rejected, (unsigned)hs.send_fail, (unsigned)hs.trimmed_bytes);
+           (unsigned)hs.too_large, (unsigned)hs.rejected, (unsigned)hs.send_fail, (unsigned)hs.trimmed_bytes,
+           (unsigned)s_shown.pushed, (unsigned)s_shown.unchanged, (unsigned)s_pacer.skipped,
+           (unsigned)s_render_us_max, (unsigned)ds.draw_us_max, (unsigned)ds.flip_us_max, (unsigned)ds.refresh_hz,
+           (unsigned)uxTaskGetStackHighWaterMark(NULL));
+  s_render_us_max = 0;
 }
 
 static void shell_task(void* arg) {
   (void)arg;
-  uint32_t next_frame = now_ms(), next_health = 0, next_stats = now_ms() + STATS_MS;
-  ESP_LOGI(TAG, "app task running (frame %dms)", FRAME_MS);
+  uint32_t next_health = 0, next_stats = now_ms() + STATS_MS;
+  frame_pacer_init(&s_pacer, now_ms());
+  ESP_LOGI(TAG, "app task running (frame %dms grid, pushes only changed frames)", FRAME_MS);
   for (;;) {
     uint32_t t = now_ms();
-    TickType_t wait = (int32_t)(next_frame - t) > 0 ? pdMS_TO_TICKS(next_frame - t) : 0;
+    TickType_t wait = pdMS_TO_TICKS(frame_pacer_wait_ms(&s_pacer, t));
     shell_ev_t ev;
     if (xQueueReceive(s_q, &ev, wait) == pdTRUE) {
       handle(&ev);
@@ -319,17 +337,15 @@ static void shell_task(void* arg) {
       update_health();
       next_health = t + 1000;
     }
-    if ((int32_t)(t - next_frame) >= 0) {
-      render(t);
-      next_frame += FRAME_MS;
-      if ((int32_t)(t - next_frame) > 0) next_frame = t + FRAME_MS;  // fell behind: don't spiral
-    }
+    uint32_t frame_t;
+    if (frame_pacer_due(&s_pacer, t, &frame_t)) render(frame_t);  // grid time: animation phase never jitters
     if ((int32_t)(t - next_stats) >= 0) {
       pad_info_t pi;
       pad_info(&pi);
-      ESP_LOGI(TAG, "stats: sessions=%d pending=%d frames=%u dropped_events=%u heap_int=%u (min %u) psram=%u "
-               "wifi=%s ip=%s pad=%s %uHz max_gap=%ums",
-               app_session_count(&s_app), app_pending_count(&s_app), (unsigned)s_frames, (unsigned)s_dropped_events,
+      ESP_LOGI(TAG, "stats: sessions=%d pending=%d frames=%u (pushed %u, late %u) dropped_events=%u heap_int=%u "
+               "(min %u) psram=%u wifi=%s ip=%s pad=%s %uHz max_gap=%ums",
+               app_session_count(&s_app), app_pending_count(&s_app), (unsigned)s_frames, (unsigned)s_shown.pushed,
+               (unsigned)s_pacer.skipped, (unsigned)s_dropped_events,
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), s_app.net_state[0] ? s_app.net_state : "n/a",
@@ -376,7 +392,10 @@ int shell_start(const char* token, const char* transport_label) {
   } else {
     ESP_LOGI(TAG, "HUB75 display initialised");
   }
-  if (xTaskCreatePinnedToCore(shell_task, "shell", 8192, NULL, 5, NULL, 1) != pdPASS) {
+  frame_dedupe_reset(&s_shown);
+  // Above httpd (prio 5, also core 1): rendering + the reducer are short; a large hook body being read/trimmed by
+  // httpd must not delay a frame.
+  if (xTaskCreatePinnedToCore(shell_task, "shell", 8192, NULL, 6, NULL, 1) != pdPASS) {
     ESP_LOGE(TAG, "failed to start shell task");
     return 1;
   }

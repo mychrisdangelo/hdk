@@ -20,6 +20,20 @@ void display_draw(const uint8_t *pix, int width, int height, int channels,
 
 void display_clear();
 
+// ---- Frame push with timing. Writes a 64x32 RGB888 frame into the DMA bit-planes and flips the double buffer.
+// The flip waits for the panel scan to wrap (twice, ~1.5 refresh periods), but sleeps instead of spinning (see
+// display.cpp), so other tasks on the core run meanwhile.
+typedef struct {
+  uint32_t pushed;       // frames written + flipped
+  uint32_t draw_us_max;  // pixel write time, max since the last display_stats() call
+  uint32_t flip_us_max;  // flip wait (sleeping, not spinning), max since the last call
+  uint32_t refresh_hz;   // panel scan rate the HUB75 driver settled on
+} display_stats_t;
+
+void display_push(const uint8_t *rgb);
+// Snapshot; resets the *_max fields.
+void display_stats(display_stats_t *out);
+
 #ifdef __cplusplus
 }
 #endif
