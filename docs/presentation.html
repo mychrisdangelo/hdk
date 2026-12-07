@@ -94,7 +94,7 @@
       <tr><td><span class="btn x">✕</span></td><td>press the underlined button · open · choose</td></tr>
       <tr><td><span class="btn o">○</span></td><td><b>Esc</b>: stop Claude · on a prompt "no, and stop"</td></tr>
       <tr><td><span class="btn t">△</span></td><td><b>no</b> (Claude keeps going)</td></tr>
-      <tr><td><span class="btn s">□</span></td><td><b>wait for me</b>: when Claude finishes, pick what's next</td></tr>
+      <tr><td><span class="btn x">✕</span></td><td>on a finished session (green ✕ by DONE): <b>DONE - NEXT?</b>, pick what's next</td></tr>
       <tr><td class="mono">← →</td><td>move the underline · switch sessions</td></tr>
       <tr><td class="mono">L1 R1</td><td>previous / next session</td></tr>
       <tr><td class="mono">R2+✕</td><td>always allow</td></tr>
@@ -332,9 +332,9 @@ tidbyt-docs     plan + these docs</pre>
     { q: "You press △ on a permission prompt. What does the device reply?",
       o: ["{\"continue\": false}", "hookSpecificOutput.decision.behavior = \"deny\" (with a message)", "HTTP 403", "Nothing; it closes the socket"],
       a: 1, why: "Deny with a message tells Claude why. A non-2xx would just be a non-blocking error, and the terminal would ask instead." },
-    { q: "You pressed □ on a session and Claude just finished. You pick RUN THE TESTS. How does Claude get that?",
-      o: ["The Tidbyt types it into the terminal", "The held Stop hook is answered {decision:\"block\", reason:\"…Run the tests…\"}, so Claude doesn't stop and continues with that instruction", "Claude polls the Tidbyt for new prompts", "It starts a new Claude session"],
-      a: 1, why: "A Stop hook that blocks keeps the turn going, with the reason as Claude's next instruction. Without □ the Tidbyt answers {} at once, so nothing waits at your desk." },
+    { q: "Claude just finished and the Tidbyt shows a green ✕ by DONE. You pick RUN THE TESTS. How does Claude get that?",
+      o: ["The Tidbyt types it into the terminal", "A background (asyncRewake) Stop hook was long-polling the Tidbyt; it gets the reply, prints it to stderr and exits 2, which wakes Claude with it", "Claude's Stop hook was held open the whole time, blocking the terminal", "It starts a new Claude session"],
+      a: 1, why: "Claude stops at once (the terminal is free); only the background poll waits. Exit 2 from an asyncRewake hook wakes Claude even when idle. Typing in the terminal releases the poll." },
     { q: "How does /tidbyt-focus know which session to label, with nothing installed on the Mac?",
       o: ["It asks the Tidbyt for the newest session", "Claude Code substitutes ${CLAUDE_SESSION_ID} into the skill, and the URL + token come from the hooks already in settings", "A background agent tracks sessions", "You type the session id"],
       a: 1, why: "Skills get the session id from Claude Code; the device matches sessions by that id on any machine." },
