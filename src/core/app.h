@@ -13,6 +13,7 @@
 #define APP_DEFAULT_DECIDE_TIMEOUT_MS 240000u  // < hook timeout (300s) so we always answer first
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
+#define APP_FOCUS_MAX 16
 typedef enum { SESS_IDLE, SESS_THINKING, SESS_TOOL, SESS_NEEDS_YOU, SESS_DONE } sess_status_t;
 
 typedef struct {
@@ -30,6 +31,7 @@ typedef struct {
   bool stop_requested;  // ○ pressed while working: the session's next hook answers "stop"
   uint8_t stop_outcome; // what happened to the last ○: STOP_NONE / STOP_DONE (Claude stopped) / STOP_TOO_LATE
   bool wait_for_me;     // □ on the session screen: when Claude finishes, hold the turn for a quick reply
+  char focus[APP_FOCUS_MAX + 1];  // the word you chose for this session ("TESTS"); replaces the spinner word
   uint32_t created_ms, updated_ms;
 } session_t;
 
@@ -130,6 +132,10 @@ int app_permission_buttons(const pending_t* p);
 perm_button_t app_permission_button(const pending_t* p, int i);
 // ALWAYS for a file edit is Claude Code's "accept edits for this session" (a setMode suggestion): label it EDITS.
 bool app_always_is_accept_edits(const pending_t* p);
+
+// Set (or clear, with "") the focus word of a session, found by Claude Code session_id on any machine;
+// creates the session if the device hasn't seen it yet. Returns the session index, or -1.
+int app_set_focus(app_t* app, const char* host, const char* session_id, const char* label, uint32_t now);
 
 int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps
 const char* app_view_name(view_t v);

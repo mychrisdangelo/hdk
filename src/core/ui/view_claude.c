@@ -91,16 +91,18 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     int ew = text_width(el);
     text_draw(fb, 64 - ew, 0, el, C_DIM);
     if (s->stop_requested) text_draw(fb, 7, 0, "STOPPING", (now / 250) % 2 ? C_RED : rgb_dim(C_RED, 50));
-    else text_ticker(fb, 7, 0, 57 - ew - 2, s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : spinner_word(s->turn_ms), sc, now);
+    else text_ticker(fb, 7, 0, 57 - ew - 2,
+                     s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : s->focus[0] ? s->focus : spinner_word(s->turn_ms), sc, now);
   } else if (s->stop_outcome == STOP_DONE) {
     fb_rect(fb, 1, 1, 3, 3, C_RED);  // ■
     text_draw(fb, 7, 0, "STOPPED", C_RED);
   } else if (s->status == SESS_DONE) {
     glyph_draw(fb, 0, 0, GLYPH_CHECK, C_GREEN);
-    text_ticker(fb, 7, 0, 57, s->stop_outcome == STOP_TOO_LATE ? "FINISHED FIRST" : "DONE", C_GREEN, now);
+    text_ticker(fb, 7, 0, 57, s->stop_outcome == STOP_TOO_LATE ? "FINISHED FIRST" : s->focus[0] ? s->focus : "DONE", C_GREEN, now);
   } else {
     glyph_draw(fb, 0, 0, GLYPH_CHEVRON, C_DIM);
-    text_draw(fb, 7, 0, "READY", C_DIM);
+    if (s->focus[0]) text_ticker(fb, 7, 0, 57, s->focus, C_WHITE, now);
+    else text_draw(fb, 7, 0, "READY", C_DIM);
   }
 
   // row 1: ⏺ TOOL detail  (or the prompt / Claude's last message)
@@ -280,7 +282,8 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       bool needs = session_needs_you(app, items[i].session);
       g = needs ? GLYPH_BANG : s->status == SESS_DONE ? GLYPH_CHECK : s->status == SESS_IDLE ? GLYPH_CHEVRON : GLYPH_SPARK;
       gc = needs ? C_MAGENTA : s->status == SESS_DONE ? C_GREEN : s->status == SESS_IDLE ? C_DIM : C_ORANGE;
-      snprintf(label, sizeof(label), "%s @ %s", s->project[0] ? s->project : "?", s->host);
+      if (s->focus[0]) snprintf(label, sizeof(label), "%s - %s @ %s", s->focus, s->project[0] ? s->project : "?", s->host);
+      else snprintf(label, sizeof(label), "%s @ %s", s->project[0] ? s->project : "?", s->host);
     }
     glyph_draw(fb, 1, y, g, gc);
     if (sel) text_ticker(fb, 8, y, 55, label, C_WHITE, now);

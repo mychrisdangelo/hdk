@@ -409,6 +409,40 @@ static void test_always_on_a_file_write_switches_to_accept_edits(void) {
   TEST_ASSERT_FALSE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
 }
 
+static uint32_t post_json(const char* path, const char* body, const char* host) {
+  http_req_t r = {.method = "POST", .path = path, .body = body, .body_len = strlen(body), .host = host, .req_id = next_id++};
+  router_handle(&app, &r, now, &fx);
+  return r.req_id;
+}
+
+static void test_focus_word_replaces_spinner_word(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  const char* sid = app.sessions[0].id;
+  char body[160];
+  snprintf(body, sizeof(body), "{\"session_id\":\"%s\",\"label\":\"  windows port  \"}", sid);
+  uint32_t id = post_json("/api/v1/focus", body, "mac-b");  // matched by session id, whatever the host header
+  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
+  TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
+  TEST_ASSERT_EQUAL_STRING("WINDOWS PORT", app.sessions[0].focus);  // upper-cased, trimmed
+  snprintf(body, sizeof(body), "{\"session_id\":\"%s\",\"label\":\"a really long focus label\"}", sid);
+  post_json("/api/v1/focus", body, "mac-a");
+  TEST_ASSERT_EQUAL_INT(APP_FOCUS_MAX, (int)strlen(app.sessions[0].focus));
+  snprintf(body, sizeof(body), "{\"session_id\":\"%s\",\"label\":\"\"}", sid);
+  post_json("/api/v1/focus", body, "mac-a");
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].focus);
+}
+
+static void test_focus_creates_unknown_session_and_rejects_bad_input(void) {
+  uint32_t id = post_json("/api/v1/focus", "{\"session_id\":\"abc-123\",\"label\":\"cli\"}", "mac-z");
+  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
+  TEST_ASSERT_EQUAL_STRING("CLI", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_STRING("mac-z", app.sessions[0].host);
+  id = post_json("/api/v1/focus", "{\"label\":\"x\"}", "mac-z");
+  TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
+  id = post_json("/api/v1/focus", "not json", "mac-z");
+  TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
+}
+
 // ---------------------------------------------------------------- router
 
 static void test_router_auth_and_errors(void) {
@@ -455,6 +489,12 @@ static void test_golden_quick_replies(void) {
   post("/hooks/decide", "permission_request_write", "mac-a");
   press(BTN_RIGHT, 0);  // focus EDITS
   render_golden("claude_permission_edits");
+  press(BTN_TRIANGLE, 0);
+  post("/hooks", "user_prompt_submit", "mac-a");
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  app.focus_session = 0;  // the session that's running Bash
+  app_set_focus(&app, "mac-a", app.sessions[0].id, "tests", now);
+  render_golden("claude_home_focus");
 }
 
 static void test_golden_views(void) {
@@ -511,6 +551,8 @@ int main(void) {
   RUN_TEST(test_thats_all_and_triangle_let_claude_finish);
   RUN_TEST(test_stop_not_held_while_a_prompt_is_open);
   RUN_TEST(test_always_on_a_file_write_switches_to_accept_edits);
+  RUN_TEST(test_focus_word_replaces_spinner_word);
+  RUN_TEST(test_focus_creates_unknown_session_and_rejects_bad_input);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);

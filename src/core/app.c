@@ -249,6 +249,31 @@ static const quick_reply_t QUICK_REPLIES[] = {
 };
 #define N_QUICK_REPLIES ((int)(sizeof(QUICK_REPLIES) / sizeof(QUICK_REPLIES[0])))
 
+int app_set_focus(app_t* app, const char* host, const char* session_id, const char* label, uint32_t now) {
+  if (!session_id || !session_id[0]) return -1;
+  int si = -1;
+  for (int i = 0; i < APP_MAX_SESSIONS && si < 0; i++)  // session ids are UUIDs: unique across machines
+    if (app->sessions[i].used && !strcmp(app->sessions[i].id, session_id)) si = i;
+  if (si < 0) si = get_or_create_session(app, host && host[0] ? host : "local", session_id, now);
+  if (si < 0) return -1;
+  session_t* s = &app->sessions[si];
+  // upper-case (the font has no lower case), trim, keep it short enough to read across the room
+  int n = 0;
+  while (*label == ' ') label++;
+  for (; *label && n < APP_FOCUS_MAX; label++) {
+    char c = *label;
+    if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+    if (c < 32 || c > 126) continue;
+    s->focus[n++] = c;
+  }
+  while (n > 0 && s->focus[n - 1] == ' ') n--;
+  s->focus[n] = 0;
+  s->updated_ms = now;
+  if (n) LOG_I(TAG, "session %s/%.8s focus = '%s'", s->host, s->id, s->focus);
+  else LOG_I(TAG, "session %s/%.8s focus cleared (spinner words again)", s->host, s->id);
+  return si;
+}
+
 int app_quick_replies(const quick_reply_t** out) {
   *out = QUICK_REPLIES;
   return N_QUICK_REPLIES;

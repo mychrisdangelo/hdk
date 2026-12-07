@@ -73,6 +73,7 @@ static char* state_json(const app_t* app) {
     cJSON_AddStringToObject(o, "detail", s->detail);
     cJSON_AddNumberToObject(o, "subagents", s->subagents);
     cJSON_AddStringToObject(o, "mode", s->mode);
+    cJSON_AddStringToObject(o, "focus", s->focus);
     cJSON_AddNumberToObject(o, "bg_tasks", s->bg_tasks);
     cJSON_AddBoolToObject(o, "focused", i == app->focus_session);
     cJSON_AddItemToArray(ss, o);
@@ -129,6 +130,31 @@ static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_lis
   reply_json(fx, req->req_id, 200, dup_str("{\"ok\":true}"));
 }
 
+// POST /api/v1/focus {"session_id": "...", "label": "TESTS"}  — label "" clears it.
+static void handle_focus(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
+  cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+  const cJSON* id = cJSON_GetObjectItemCaseSensitive(root, "session_id");
+  const cJSON* label = cJSON_GetObjectItemCaseSensitive(root, "label");
+  if (!cJSON_IsString(id) || !id->valuestring[0] || !cJSON_IsString(label)) {
+    cJSON_Delete(root);
+    reply_error(fx, req->req_id, 400, "need {session_id, label}");
+    return;
+  }
+  int si = app_set_focus(app, req->host, id->valuestring, label->valuestring, now);
+  cJSON_Delete(root);
+  if (si < 0) {
+    reply_error(fx, req->req_id, 503, "no room for another session");
+    return;
+  }
+  cJSON* out = cJSON_CreateObject();
+  cJSON_AddBoolToObject(out, "ok", true);
+  cJSON_AddStringToObject(out, "focus", app->sessions[si].focus);
+  cJSON_AddStringToObject(out, "project", app->sessions[si].project);
+  char* body = cJSON_PrintUnformatted(out);
+  cJSON_Delete(out);
+  reply_json(fx, req->req_id, 200, body);
+}
+
 static void handle_screen(const app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   fb_t* fb = malloc(sizeof(fb_t));
   uint8_t* out = malloc(FB_BYTES + 32);
@@ -159,6 +185,7 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   if (post && !strcmp(req->path, "/hooks")) handle_hook(app, req, false, now, fx);
   else if (post && !strcmp(req->path, "/hooks/decide")) handle_hook(app, req, true, now, fx);
   else if (post && !strcmp(req->path, "/api/v1/input")) handle_input(app, req, now, fx);
+  else if (post && !strcmp(req->path, "/api/v1/focus")) handle_focus(app, req, now, fx);
   else if (get && !strcmp(req->path, "/api/v1/state")) reply_json(fx, req->req_id, 200, state_json(app));
   else if (post && !strcmp(req->path, "/api/v1/reset")) {
     app_clear(app, fx);
