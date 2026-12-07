@@ -231,18 +231,23 @@ def test_read_view_shows_claudes_narration_from_the_generated_hook(sim, tmp_path
     s = sim.state()["sessions"][0]
     assert s["said_by"] == "claude"
     assert s["said"] == "Merging the reset-button branch; combining both sides - three small overlaps."
-    # your next prompt replaces it; Claude's old words (still last in the transcript) don't come back
+    # your next prompt is kept beside it; Claude's old words stay until it says something new
     up = dict(p, hook_event_name="UserPromptSubmit", prompt="run the tests please")
     up.pop("tool_name"), up.pop("tool_input")
     _run_enriched(cfg["UserPromptSubmit"][0]["hooks"][0], up, dict(os.environ))
-    assert (sim.state()["sessions"][0]["said_by"], sim.state()["sessions"][0]["said"]) == ("you", "run the tests please")
-    _run_enriched(pre, p, dict(os.environ))
-    assert sim.state()["sessions"][0]["said_by"] == "you"
+    s = sim.state()["sessions"][0]
+    assert s["you"] == "run the tests please"
+    assert s["said"] == "Merging the reset-button branch; combining both sides - three small overlaps."
+    said_s = s["said_s"]
+    _run_enriched(pre, p, dict(os.environ))  # the transcript's last text is still the old one: nothing changes
+    s = sim.state()["sessions"][0]
+    assert s["said"].startswith("Merging") and s["said_s"] >= said_s
     tr.write_text(tr.read_text() + json.dumps({"type": "assistant", "isSidechain": False, "message": {
         "role": "assistant", "content": [{"type": "text", "text": "Running the tests now."}]}},
         separators=(",", ":")) + "\n")  # compact, as Claude Code writes its transcript
     _run_enriched(pre, p, dict(os.environ))
-    assert (sim.state()["sessions"][0]["said_by"], sim.state()["sessions"][0]["said"]) == ("claude", "Running the tests now.")
+    s = sim.state()["sessions"][0]
+    assert (s["you"], s["said"], s["said_by"]) == ("run the tests please", "Running the tests now.", "claude")
     # △ = READ, ↑ faster, ○ back
     sim.press("triangle")
     st = sim.state()

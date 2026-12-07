@@ -103,10 +103,13 @@ typedef struct {
   char branch[32];      // git branch (our SessionStart / UserPromptSubmit hook command adds it), "" unknown
   char title[64];       // Claude Code's own AI title for the session (from its transcript), "" unknown
   char cwd[96];         // working directory, for the web page's session details
-  // READ view: the latest thing said in this session, cleaned for the panel font (core/claude/said.c).
-  char said[APP_SAID_MAX];  // Claude's narration / final message, or your prompt
-  uint8_t said_by;          // said_by_t
-  uint32_t said_ms;         // when said last changed (the READ view fades it in and scrolls it from the start)
+  // READ view: the latest exchange in this session, cleaned for the panel font (core/claude/said.c). Both are
+  // kept: your prompt doesn't wipe Claude's last reply (it stays until Claude says something new). app_t is in
+  // PSRAM on the device (shell.c EXT_RAM_BSS_ATTR), so 2 x 256 B x APP_MAX_SESSIONS costs no internal RAM.
+  char you[APP_SAID_MAX];   // your latest prompt
+  uint32_t you_ms;          // when it changed
+  char said[APP_SAID_MAX];  // Claude's latest words: narration between tool calls, or its final message
+  uint32_t said_ms;         // when it changed (READ restarts from the part that changed, sliding it in)
   uint32_t said_key;        // fingerprint of Claude's latest text from any source: PreToolUse keeps repeating the
                             // transcript's last text until Claude writes something new (it may be last turn's)
   char mode_next[20];   // MODE picked in the PS menu, not yet applied: applied at Claude's next read-only tool step

@@ -5,6 +5,7 @@
 #include "core/api_json.h"
 #include "core/app_internal.h"
 #include "core/claude/said.h"
+#include "core/jsontrim.h"
 #include "core/ui/text.h"
 #include "core/util.h"
 
@@ -50,16 +51,17 @@ static void test_key_is_the_same_whichever_way_the_text_came(void) {
   TEST_ASSERT_NOT_EQUAL(said_key(a), said_key(b));
 }
 
-static void test_prompt_then_narration_then_final_message(void) {
+static void test_prompt_and_claudes_words_are_both_kept(void) {
   say("UserPromptSubmit", "\"prompt\":\"merge the branches please\"");
-  TEST_ASSERT_EQUAL(SAID_YOU, sess()->said_by);
-  TEST_ASSERT_EQUAL_STRING("merge the branches please", sess()->said);
+  TEST_ASSERT_EQUAL_STRING("merge the branches please", sess()->you);
+  TEST_ASSERT_EQUAL_UINT32(now, sess()->you_ms);
+  TEST_ASSERT_EQUAL_STRING("", sess()->said);
   // PreToolUse brings the transcript's latest text: last turn's (nothing yet) → shown, it's new to us
   now += 1000;
   say("PreToolUse", "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git merge x\"},"
                     "\"tidbyt_say\":\"Merging the reset-button branch; combining both sides.\"");
-  TEST_ASSERT_EQUAL(SAID_CLAUDE, sess()->said_by);
   TEST_ASSERT_EQUAL_STRING("Merging the reset-button branch; combining both sides.", sess()->said);
+  TEST_ASSERT_EQUAL_STRING("merge the branches please", sess()->you);  // your prompt stays too
   uint32_t at = sess()->said_ms;
   TEST_ASSERT_EQUAL_UINT32(now, at);
   now += 1000;  // the next tool call, nothing new said: the text (and its scroll) stay put
@@ -72,21 +74,42 @@ static void test_prompt_then_narration_then_final_message(void) {
   // the final message
   now += 1000;
   say("Stop", "\"last_assistant_message\":\"All merged. Tests pass \xe2\x80\x94 **ready** to flash.\"");
-  TEST_ASSERT_EQUAL(SAID_CLAUDE, sess()->said_by);
   TEST_ASSERT_EQUAL_STRING("All merged. Tests pass - ready to flash.", sess()->said);
-  // next turn: your prompt; the first tool call still carries the old final message (it's last in the
-  // transcript, as the hook command cleaned it) → ignored, your prompt stays until Claude says something new
+  // next turn: your prompt replaces yours, Claude's last reply stays (the user: "it's just showing 'yes' from me");
+  // the first tool call still carries the old final message (last in the transcript) → nothing changes
   now += 1000;
-  say("UserPromptSubmit", "\"prompt\":\"flash it\"");
+  uint32_t reply_at = sess()->said_ms;
+  say("UserPromptSubmit", "\"prompt\":\"yes\"");
   say("PreToolUse", "\"tool_name\":\"Bash\",\"tidbyt_say\":\"All merged. Tests pass \xe2\x80\x94 **ready** to flash.\"");
-  TEST_ASSERT_EQUAL(SAID_YOU, sess()->said_by);
-  TEST_ASSERT_EQUAL_STRING("flash it", sess()->said);
+  TEST_ASSERT_EQUAL_STRING("yes", sess()->you);
+  TEST_ASSERT_EQUAL_STRING("All merged. Tests pass - ready to flash.", sess()->said);
+  TEST_ASSERT_EQUAL_UINT32(reply_at, sess()->said_ms);
   say("PreToolUse", "\"tool_name\":\"Bash\",\"tidbyt_say\":\"Flashing now.\"");
   TEST_ASSERT_EQUAL_STRING("Flashing now.", sess()->said);
-  // events that carry no words leave it alone
+  TEST_ASSERT_EQUAL_STRING("yes", sess()->you);
+  // events that carry no words leave both alone
   say("PostToolUse", "\"tool_name\":\"Bash\"");
   say("Notification", "\"message\":\"Claude needs your permission\"");
   TEST_ASSERT_EQUAL_STRING("Flashing now.", sess()->said);
+  TEST_ASSERT_EQUAL_STRING("yes", sess()->you);
+}
+
+// The Stop hook's last_assistant_message is often long: the WiFi path (core/jsontrim, as the sim's HTTP shell) and
+// the USB bridge cut long strings to 1024 chars + "…[+N]". READ keeps the first 255 — the start always survives.
+static void test_a_long_final_message_survives_trimming(void) {
+  static char body[12000], msg[8001];
+  for (int i = 0; i < 8000; i++) msg[i] = (char)('a' + i % 26);
+  msg[8000] = 0;
+  memcpy(msg, "Done. ", 6);
+  snprintf(body, sizeof(body), "{\"hook_event_name\":\"Stop\",\"session_id\":\"%s\",\"cwd\":\"/x/proj\","
+           "\"last_assistant_message\":\"%s\"}", SID, msg);
+  size_t n = hook_body_compact(body, strlen(body), JSONTRIM_DEFAULT_MAX_FIELD, NULL);
+  TEST_ASSERT_TRUE(n < 2000);
+  body[n] = 0;
+  post_json("/hooks", body, "mac-a");
+  TEST_ASSERT_EQUAL_UINT(APP_SAID_MAX - 1, strlen(sess()->said));
+  TEST_ASSERT_EQUAL_INT(0, strncmp(sess()->said, "Done. ", 6));
+  TEST_ASSERT_EQUAL_INT(0, strncmp(sess()->said + 6, msg + 6, APP_SAID_MAX - 1 - 6));
 }
 
 static void test_triangle_opens_read_circle_leaves_and_prompts_come_back_to_it(void) {
@@ -159,26 +182,62 @@ static void test_ps_menu_open_big_goes_straight_to_read(void) {
 
 static void test_scroll_holds_then_creeps_up_one_px_and_loops(void) {
   int fade;
-  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(23, 99999, 1, &fade));  // three rows fit: never moves
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(23, 0, false, 99999, 1, &fade));  // three rows fit: never moves
   TEST_ASSERT_EQUAL_INT(100, fade);
   int h = 8 * 8 - 1, range = h - 23;  // eight rows: 40 px to scroll (five rows of 8)
-  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, 0, 1, NULL));
-  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, APP_READ_HOLD_START_MS - 1, 1, NULL));
-  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, APP_READ_HOLD_START_MS + 124, 1, NULL));
-  TEST_ASSERT_EQUAL_INT(1, claude_read_scroll(h, APP_READ_HOLD_START_MS + 125, 1, NULL));  // normal: 8 px/s
-  TEST_ASSERT_EQUAL_INT(8, claude_read_scroll(h, APP_READ_HOLD_START_MS + 1000, 1, NULL));
-  TEST_ASSERT_EQUAL_INT(5, claude_read_scroll(h, APP_READ_HOLD_START_MS + 1000, 0, NULL));   // slow: 5 px/s
-  TEST_ASSERT_EQUAL_INT(20, claude_read_scroll(h, APP_READ_HOLD_START_MS + 1000, 2, NULL));  // fast: 20 px/s
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, 0, false, 0, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, 0, false, APP_READ_HOLD_START_MS - 1, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, 0, false, APP_READ_HOLD_START_MS + 124, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(1, claude_read_scroll(h, 0, false, APP_READ_HOLD_START_MS + 125, 1, NULL));  // 8 px/s
+  TEST_ASSERT_EQUAL_INT(8, claude_read_scroll(h, 0, false, APP_READ_HOLD_START_MS + 1000, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(5, claude_read_scroll(h, 0, false, APP_READ_HOLD_START_MS + 1000, 0, NULL));   // slow 5
+  TEST_ASSERT_EQUAL_INT(20, claude_read_scroll(h, 0, false, APP_READ_HOLD_START_MS + 1000, 2, NULL));  // fast 20
   // the last rows hold at the end, fading out just before the lap restarts
   uint32_t lap = APP_READ_HOLD_START_MS + (uint32_t)range * 125 + APP_READ_HOLD_END_MS;
-  TEST_ASSERT_EQUAL_INT(range, claude_read_scroll(h, lap - APP_READ_HOLD_END_MS, 1, &fade));
+  TEST_ASSERT_EQUAL_INT(range, claude_read_scroll(h, 0, false, lap - APP_READ_HOLD_END_MS, 1, &fade));
   TEST_ASSERT_EQUAL_INT(100, fade);
-  TEST_ASSERT_EQUAL_INT(range, claude_read_scroll(h, lap - 1, 1, &fade));
+  TEST_ASSERT_EQUAL_INT(range, claude_read_scroll(h, 0, false, lap - 1, 1, &fade));
   TEST_ASSERT_TRUE(fade < 5);
-  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, lap, 1, &fade));  // and the first rows fade back in
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, 0, false, lap, 1, &fade));  // and the first rows fade back in
   TEST_ASSERT_EQUAL_INT(0, fade);
-  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, lap + APP_READ_HOLD_START_MS - 1, 1, &fade));
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, 0, false, lap + APP_READ_HOLD_START_MS - 1, 1, &fade));
   TEST_ASSERT_EQUAL_INT(100, fade);
+}
+
+static void test_scroll_stops_on_claudes_first_row_and_can_start_there(void) {
+  int h = 10 * 8 - 1, part = 2 * 8;  // your prompt (one row) + the rule, then Claude's eight rows
+  uint32_t to_part = APP_READ_HOLD_START_MS + 16 * 125;
+  TEST_ASSERT_EQUAL_INT(15, claude_read_scroll(h, part, false, to_part - 1, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(16, claude_read_scroll(h, part, false, to_part, 1, NULL));  // Claude's first row on top
+  TEST_ASSERT_EQUAL_INT(16, claude_read_scroll(h, part, false, to_part + APP_READ_HOLD_START_MS - 1, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(17, claude_read_scroll(h, part, false, to_part + APP_READ_HOLD_START_MS + 125, 1, NULL));
+  // Claude's words changed last: start right there, held, then on (your prompt comes round next lap)
+  TEST_ASSERT_EQUAL_INT(16, claude_read_scroll(h, part, true, 0, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(16, claude_read_scroll(h, part, true, APP_READ_HOLD_START_MS - 1, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(17, claude_read_scroll(h, part, true, APP_READ_HOLD_START_MS + 125, 1, NULL));
+  // a stop at (or past) the end is just the end hold
+  TEST_ASSERT_EQUAL_INT(claude_read_scroll(30, 0, false, 5000, 1, NULL), claude_read_scroll(30, 24, false, 5000, 1, NULL));
+}
+
+static void test_script_is_your_prompt_a_rule_then_claudes_words(void) {
+  read_row_t rows[64];
+  int part = -1;
+  static session_t blank;  // nothing said, nothing doing
+  TEST_ASSERT_EQUAL_INT(0, claude_read_script(&blank, rows, 64, &part));
+  say("UserPromptSubmit", "\"prompt\":\"yes\"");
+  int n = claude_read_script(sess(), rows, 64, &part);
+  TEST_ASSERT_EQUAL_INT(1, n);  // only yours: no rule
+  TEST_ASSERT_EQUAL_INT(0, part);
+  TEST_ASSERT_EQUAL(0, rows[0].part);
+  say("Stop", "\"last_assistant_message\":\"Pushed to main. CI is green.\"");
+  n = claude_read_script(sess(), rows, 64, &part);
+  TEST_ASSERT_EQUAL_INT(1 + 1 + 3, n);  // YES · rule · PUSHED TO / MAIN. CI IS / GREEN.
+  TEST_ASSERT_EQUAL(1, rows[1].part);
+  TEST_ASSERT_EQUAL(2, rows[2].part);
+  TEST_ASSERT_EQUAL_INT(16, part);
+  TEST_ASSERT_EQUAL_INT(0, strncmp(rows[2].text, "Pushed to", rows[2].len));
+  // bounded: never more rows than asked for
+  TEST_ASSERT_TRUE(claude_read_script(sess(), rows, 3, &part) <= 3);
 }
 
 static void test_wrap_breaks_at_spaces_or_hyphens_and_cuts_only_words_too_long(void) {
@@ -241,15 +300,23 @@ static void test_goldens(void) {
   say("PreToolUse", "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git merge feat/reset-presses\"},"
                     "\"tidbyt_say\":\"Merging the reset-button branch; combining both sides of three small overlaps.\"");
   render_at("read_claude_sliding_in", now + APP_READ_SLIDE_MS / 2);
-  render_at("read_claude_start", now + 1000);
+  render_at("read_claude_start", now + 1000);  // Claude's words changed last: they're on top, YOU's above
   render_at("read_claude_scrolling", now + APP_READ_HOLD_START_MS + 125 * 4);  // mid-row: edges dimmed
   {  // the last rows, held at the end of the lap
-    uint16_t st[32];
-    uint8_t ln[32];
-    int h = text_wrap_big(app.sessions[app.focus_session].said, 61, false, st, ln, 32) * 8 - 1;
-    TEST_ASSERT_TRUE(h > 23);
-    render_at("read_claude_end", now + APP_READ_HOLD_START_MS + (uint32_t)(h - 23) * 125 + 1000);
+    read_row_t rows[64];
+    int part, h = claude_read_script(sess(), rows, 64, &part) * 8 - 1;
+    TEST_ASSERT_TRUE(part > 0 && h > part + 23);
+    render_at("read_claude_end", now + APP_READ_HOLD_START_MS + (uint32_t)(h - 23 - part) * 125 + 1000);
+    // the next lap: your prompt on top, then the rule and Claude's first row coming up
+    uint32_t lap = APP_READ_HOLD_START_MS + (uint32_t)(h - 23) * 125 + APP_READ_HOLD_START_MS + APP_READ_HOLD_END_MS;
+    uint32_t skip = APP_READ_HOLD_START_MS + (uint32_t)part * 125;  // it started on Claude's part
+    render_at("read_exchange_you_then_claude", now + lap - skip + 1000);
+    render_at("read_exchange_rule", now + lap - skip + APP_READ_HOLD_START_MS + 125 * 24);  // BRANCH · rule · MERGING
   }
+  // your next prompt ("yes"): Claude's last reply stays below it
+  now += 60000;
+  say("UserPromptSubmit", "\"prompt\":\"yes\"");
+  render_at("read_yes_keeps_the_reply", now + 1000);
   // a second session and a waiting prompt: the header blinks "1!" and says 1/2
   hook("/hooks", "UserPromptSubmit", "other-session", "mac-b", "\"cwd\":\"/x/web\",\"prompt\":\"hi\"");
   hook("/hooks/decide", "PermissionRequest", SID, "mac-a",
@@ -273,8 +340,19 @@ static void test_state_json_has_the_words_and_the_mode(void) {
   cJSON* r = cJSON_Parse(js);
   TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(r, "read_mode")));
   cJSON* s0 = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "sessions"), 0);
-  TEST_ASSERT_EQUAL_STRING("hello there", cJSON_GetObjectItem(s0, "said")->valuestring);
-  TEST_ASSERT_EQUAL_STRING("you", cJSON_GetObjectItem(s0, "said_by")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("hello there", cJSON_GetObjectItem(s0, "you")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("", cJSON_GetObjectItem(s0, "said")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("", cJSON_GetObjectItem(s0, "said_by")->valuestring);
+  TEST_ASSERT_EQUAL_INT(-1, cJSON_GetObjectItem(s0, "said_s")->valueint);
+  cJSON_Delete(r);
+  free(js);
+  say("Stop", "\"last_assistant_message\":\"hi!\"");
+  js = api_state_json(&app);
+  r = cJSON_Parse(js);
+  s0 = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "sessions"), 0);
+  TEST_ASSERT_EQUAL_STRING("hello there", cJSON_GetObjectItem(s0, "you")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("hi!", cJSON_GetObjectItem(s0, "said")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("claude", cJSON_GetObjectItem(s0, "said_by")->valuestring);
   cJSON_Delete(r);
   free(js);
 }
@@ -284,10 +362,13 @@ int main(void) {
   RUN_TEST(test_clean_maps_typography_and_strips_markdown);
   RUN_TEST(test_clean_is_bounded_and_never_splits_a_character);
   RUN_TEST(test_key_is_the_same_whichever_way_the_text_came);
-  RUN_TEST(test_prompt_then_narration_then_final_message);
+  RUN_TEST(test_prompt_and_claudes_words_are_both_kept);
+  RUN_TEST(test_a_long_final_message_survives_trimming);
   RUN_TEST(test_triangle_opens_read_circle_leaves_and_prompts_come_back_to_it);
   RUN_TEST(test_ps_menu_open_big_goes_straight_to_read);
   RUN_TEST(test_scroll_holds_then_creeps_up_one_px_and_loops);
+  RUN_TEST(test_scroll_stops_on_claudes_first_row_and_can_start_there);
+  RUN_TEST(test_script_is_your_prompt_a_rule_then_claudes_words);
   RUN_TEST(test_wrap_breaks_at_spaces_or_hyphens_and_cuts_only_words_too_long);
   RUN_TEST(test_title_is_the_spinner_word_never_the_name);
   RUN_TEST(test_goldens);
