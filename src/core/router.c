@@ -1,6 +1,7 @@
 #include "core/router.h"
 #include "core/mcp.h"
 #include "core/pairing.h"
+#include "core/web.h"
 #include "core/setup_page.h"
 
 #include <cJSON.h>
@@ -485,7 +486,8 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
     return;
   }
   // status page: LAN + USB, no token. Not on the setup network (only WiFi setup answers there; "/" is the setup page).
-  if (get && !req->setup_link && (!strcmp(req->path, "/") || !strcmp(req->path, "/status"))) {
+  if (web_handle(app, req, authed, now, fx)) return;  // browser pages + their endpoints (core/web.c)
+  if (get && !req->setup_link && !strcmp(req->path, "/status")) {  // the older server-built overview
     char* html = status_page(app);
     if (!html) {
       reply_error(fx, req->req_id, 503, "out of memory");

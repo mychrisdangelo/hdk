@@ -30,7 +30,7 @@ def test_connect_pair_approved_on_controller(sim, tmp_path):  # noqa: F811
     assert tok not in r.stdout + r.stderr  # never printed
     st, _ = sim.request("GET", "/api/v1/state", token=tok)
     assert st == 200
-    st, page = sim.request("GET", "/", token=None)
+    st, page = sim.request("GET", "/status", token=None)
     assert b"mac-pair" in page and tok.encode() not in page
 
 

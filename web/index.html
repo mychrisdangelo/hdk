@@ -1,0 +1,148 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Claude Tidbyt</title>
+<style>
+:root{--bg:#111;--card:#1c1c1c;--line:#2a2a2a;--fg:#eee;--dim:#999;--acc:#e8865a;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,system-ui,sans-serif}
+header{display:flex;align-items:center;gap:18px;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header b{color:var(--acc);font-size:18px}nav a{color:var(--dim);text-decoration:none;margin-right:14px;font-weight:600}
+nav a.on{color:var(--fg);border-bottom:2px solid var(--acc);padding-bottom:3px}
+main{max-width:760px;padding:8px 20px 40px}h2{font-size:16px;margin:26px 0 8px}
+.card{background:var(--card);border-radius:10px;padding:12px 14px;margin:8px 0}
+.row{display:flex;align-items:center;gap:10px}.grow{flex:1;min-width:0}.dim{color:var(--dim)}.small{font-size:13px}
+code{font:13px ui-monospace,Menlo,monospace;color:#9cdcfe}pre{white-space:pre-wrap;margin:6px 0;font:13px ui-monospace,Menlo,monospace;color:#9cdcfe}
+button{border:0;border-radius:7px;padding:8px 14px;font-weight:700;cursor:pointer;background:#333;color:var(--fg)}
+button.acc{background:var(--acc);color:#111}button.yes{background:var(--ok);color:#111}button.no{background:var(--bad);color:#111}
+.st{font-size:13px;font-weight:600}.st.needs{color:var(--bad)}.st.tool,.st.thinking{color:var(--acc)}.st.done{color:var(--ok)}.st.idle{color:var(--dim)}
+ol{padding-left:20px}ol li{margin:10px 0}.code{font-size:28px;letter-spacing:6px;color:var(--warn);font-weight:800}
+.hide{display:none}
+</style></head><body>
+<header><b>✷ Claude Tidbyt</b><nav><a href="#/" id=n-home>Home</a><a href="#/claude" id=n-claude>Claude</a><a href="#/admin" id=n-admin>Admin</a></nav><span class="dim small grow" id=meta></span></header>
+<main>
+
+<section id=p-home>
+<p>This Tidbyt is a little display across the room for <b>Claude Code</b>. Each Claude Code session you connect shows up here and on the
+Tidbyt: what it's doing right now, and when it needs you. Answer its yes/no questions from the <b>controller</b> (✕ yes, ○ back) or from the
+<a href="#/claude" style="color:var(--acc)">Claude page</a> in this browser.</p>
+<h2>Sessions</h2><div id=home-sessions></div>
+<h2>Get started</h2>
+<ol>
+<li><b>Connect this browser</b> on the <a href="#/claude" style="color:var(--acc)">Claude page</a>: you press ✕ on the controller to approve it.</li>
+<li><b>Connect a computer</b>: follow the steps on the <a href="#/admin" style="color:var(--acc)">Admin page</a> (one copy-paste into Claude Code).</li>
+<li><b>Work as usual.</b> Every Claude Code session on a connected computer appears here by itself.</li>
+</ol>
+</section>
+
+<section id=p-claude class=hide>
+<div id=claude-pair></div>
+<div id=claude-live class=hide>
+<h2>Waiting for you</h2><div id=claude-prompts></div>
+<h2>Sessions</h2><div id=claude-sessions></div>
+</div>
+</section>
+
+<section id=p-admin class=hide>
+<h2>Add a computer</h2>
+<div class=card><ol>
+<li>The computer must be on the same network as the Tidbyt (this page opens at <code id=addr1></code> there).</li>
+<li>In a Claude Code session on that computer, paste:
+<pre id=req></pre><button class=acc id=cp>Copy</button></li>
+<li>Claude shows a 4-digit code and the Tidbyt shows <b>CONNECT &lt;COMPUTER&gt;?</b> with the same code. If they match, press <b>✕</b> on the controller.</li>
+<li>Choose <b>every project</b> when Claude asks, so that <b>all</b> Claude Code sessions on that computer connect (or just this project).
+Sessions already running: type <code>/hooks</code> in them once. New sessions connect by themselves.</li>
+</ol><p class="dim small">Several sessions at once? Nothing more to do: each session appears separately; the controller's L1/R1 (or the PS menu) switch between them.</p></div>
+<h2>Computers</h2><div id=admin-computers></div>
+<h2>This Tidbyt</h2><div class=card id=admin-device></div>
+<h2>For developers</h2><div class="card small"><div class=dim>MCP server (tools: status, set_focus), needs a computer token:</div>
+<pre>claude mcp add --transport http --scope user tidbyt http://<span id=addr2></span>/mcp --header "X-Tidbyt-Token: &lt;token&gt;"</pre>
+<div class=dim>API: <code>/api/v1/health</code> · <code>/api/v1/state</code> · <code>/hooks</code> · <code>/hooks/decide</code> · <code>/mcp</code> · <code>/api/v1/pair</code> · <code>/connect.md</code></div></div>
+</section>
+
+</main>
+<script>
+const $=id=>document.getElementById(id), K='tidbyt_token';
+let tok=localStorage.getItem(K)||'', home=null, st=null, pairing=null;
+const el=(t,cls,txt)=>{const e=document.createElement(t);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e};
+async function api(path,opt={}){
+  opt.headers=Object.assign({'Content-Type':'application/json'},tok?{'X-Tidbyt-Token':tok}:{});
+  const r=await fetch(path,opt);let b={};try{b=await r.json()}catch(e){}
+  if(r.status===401&&tok){tok='';localStorage.removeItem(K)}  // removed on the Tidbyt: connect again
+  return {s:r.status,b};
+}
+function stName(s){return s.waiting?'needs you':s.status==='tool'?'working':s.status}
+function sessRow(s){
+  const c=el('div','card row');
+  const a=el('div','grow');a.append(el('div',null,(s.focus?s.focus+' · ':'')+s.project),el('div','dim small','@ '+s.host+(s.detail?' — '+s.detail:'')));
+  c.append(a,el('span','st '+(s.waiting?'needs':s.status),stName(s)+(s.waiting>1?' ('+s.waiting+')':'')));return c;
+}
+function list(box,items,empty){box.replaceChildren(...(items.length?items:[el('div','card dim',empty)]))}
+function route(){
+  const p=(location.hash.replace('#/','')||'home');
+  for(const n of['home','claude','admin']){$('p-'+n).classList.toggle('hide',n!==p);$('n-'+n).classList.toggle('on',n===p)}
+  draw();
+}
+function draw(){
+  if(!home)return;
+  const addr=location.host;$('addr1').textContent=addr;$('addr2').textContent=addr;
+  $('req').textContent='Connect Claude Code on this computer to my Claude Tidbyt: run  curl -s http://'+addr+'/connect.md  and follow it.';
+  $('meta').textContent=home.version+(home.wifi&&home.wifi.ip?' · WiFi '+home.wifi.ip:'');
+  list($('home-sessions'),home.sessions.map(sessRow),'No Claude Code sessions yet: connect a computer (Admin).');
+  // Claude page
+  $('claude-live').classList.toggle('hide',!tok);
+  const cp=$('claude-pair');cp.replaceChildren();
+  if(!tok){
+    const c=el('div','card');
+    if(pairing){c.append(el('div',null,'On the Tidbyt: CONNECT '+pairing.name.toUpperCase()+'? — check the code, then press ✕ on the controller.'),el('div','code',pairing.code),el('div','dim small',pairing.note||'Waiting…'))}
+    else{const b=el('button','acc','Connect this browser');b.onclick=startPair;
+      c.append(el('p',null,'To see live sessions and answer Claude\'s yes/no questions here, connect this browser. The Tidbyt will ask you to approve it with ✕ on the controller.'),b)}
+    cp.append(c);
+  }
+  if(tok&&st){
+    const ps=st.pending.map(p=>{
+      const c=el('div','card');const s=st.sessions.find(x=>x.session_id===p.session_id)||{};
+      c.append(el('div','dim small',(s.project||'?')+' @ '+p.host+' — '+(p.kind==='permission'?'wants to use '+p.tool:p.kind==='question'?'is asking a question':'finished; wants a follow-up')),
+               el('pre',null,p.summary||p.detail||''));
+      if(p.kind==='permission'){const r=el('div','row');const y=el('button','yes','Yes'),n=el('button','no','No');
+        y.onclick=()=>answer(p.seq,true,c);n.onclick=()=>answer(p.seq,false,c);r.append(y,n);c.append(r)}
+      else c.append(el('div','dim small','Answer this one on the Tidbyt with the controller.'));
+      return c});
+    list($('claude-prompts'),ps,'Nothing waiting. Questions show up here the moment Claude asks.');
+    list($('claude-sessions'),home.sessions.map(sessRow),'No sessions connected yet.');
+  }
+  // Admin
+  const comps=home.computers.map((n,i)=>{const c=el('div','card row');c.append(el('div','grow',n));
+    if(tok){const b=el('button',null,'Remove');b.onclick=async()=>{if(confirm('Remove '+n+'? Its Claude sessions stop showing until it connects again.')){await api('/api/v1/computers/forget',{method:'POST',body:JSON.stringify({index:i})});tick()}};c.append(b)}
+    return c});
+  list($('admin-computers'),comps,'None yet. Add one above.');
+  const d=$('admin-device');d.replaceChildren(el('div',null,'Firmware '+home.version),el('div','dim small','WiFi: '+(home.wifi&&home.wifi.ip?home.wifi.ip+' on '+home.wifi.ssid:'not connected (USB only)')),
+    el('div','dim small','Controller: '+(home.controller&&home.controller.connected?home.controller.name:'none connected — hold PS + Create (DualSense) or the sync button (Switch) after restarting the Tidbyt')));
+}
+async function tick(){
+  try{const h=await api('/api/v1/home');if(h.s===200)home=h.b;
+    if(tok){const s=await api('/api/v1/state');if(s.s===200)st=s.b}
+  }catch(e){$('meta').textContent='Tidbyt not reachable…'}
+  draw();
+}
+async function startPair(){
+  const name='Browser '+(navigator.platform||'');
+  const r=await api('/api/v1/pair',{method:'POST',body:JSON.stringify({name})});
+  if(r.s!==202){alert(r.b.error||'The Tidbyt is busy: try again in a minute.');return}
+  pairing={name,code:r.b.code,id:r.b.pair_id};draw();
+  for(let i=0;i<70&&pairing;i++){
+    await new Promise(z=>setTimeout(z,1000));
+    const p=await api('/api/v1/pair/'+pairing.id);
+    if(p.b.state==='approved'){tok=p.b.token;localStorage.setItem(K,tok);pairing=null;tick();return}
+    if(p.b.state==='denied'||p.b.state==='expired'||p.s===404){pairing.note='Not approved ('+(p.b.state||'expired')+'). Reload to try again.';draw();pairing=null;return}
+  }
+}
+async function answer(seq,allow,card){
+  card.querySelectorAll('button').forEach(b=>b.disabled=true);
+  const r=await api('/api/v1/answer',{method:'POST',body:JSON.stringify({seq,allow})});
+  if(r.s!==200)card.append(el('div','dim small','Already answered (on the controller or in the terminal).'));
+  tick();
+}
+$('cp').onclick=()=>{const t=$('req').textContent,b=$('cp');
+  const ok=()=>{b.textContent='Copied ✓';setTimeout(()=>b.textContent='Copy',2000)};
+  if(navigator.clipboard&&isSecureContext)navigator.clipboard.writeText(t).then(ok);
+  else{const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();try{document.execCommand('copy');ok()}catch(e){}a.remove()}};
+addEventListener('hashchange',route);route();tick();setInterval(tick,2000);
+</script></body></html>

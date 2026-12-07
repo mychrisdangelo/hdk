@@ -90,9 +90,12 @@ def test_status_page_escapes_hostile_names(sim):
     hook = {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": "/x/<svg onload=alert(1)>",
             "prompt": "secret prompt text"}
     assert sim.request("POST", "/hooks", json.dumps(hook).encode(), host="<b>x</b>&\"'")[0] == 200
-    st, html = sim.request("GET", "/", token=None)
+    st, html = sim.request("GET", "/status", token=None)
     html = html.decode()
     assert st == 200
+    # the browser page builds its rows with textContent from /api/v1/home: valid JSON, no prompt text
+    st, home = sim.request("GET", "/api/v1/home", token=None)
+    assert st == 200 and json.loads(home) and b"secret prompt text" not in home
     assert "<svg" not in html and "&lt;svg onload=alert(1)&gt;" in html
     assert "<b>x" not in html and "&lt;b&gt;x&lt;/b&gt;&amp;&quot;&#39;" in html
     assert "secret prompt text" not in html  # no prompts / commands on the open page

@@ -187,10 +187,10 @@ static void test_state_json_survives_hostile_strings(void) {
   cJSON_Delete(st);
 }
 
-// ================================================================ status page (GET /, no token)
+// ================================================================ status page (GET /status, no token)
 
 static const char* status_page(void) {
-  uint32_t id = send("GET", "/", NULL, NULL, NULL, false, false);
+  uint32_t id = send("GET", "/status", NULL, NULL, NULL, false, false);
   TEST_ASSERT_EQUAL_INT(200, status_of(id));
   TEST_ASSERT_EQUAL_STRING("text/html; charset=utf-8", reply_for(id)->content_type);
   return body_of(id);
