@@ -446,7 +446,7 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(6, n);  // 2 sessions + Controller test + Pair + Snake + Computers
+  TEST_ASSERT_EQUAL_INT(7, n);  // 2 sessions + Controller test + Pair + Snake + Computers + Controller settings
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
@@ -454,8 +454,9 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(MENU_APP_SNAKE, items[4].kind);
   TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[5].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(7, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[6].kind);  // NETWORK last, only on a build with WiFi
+  TEST_ASSERT_EQUAL_INT(8, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[6].kind);  // NETWORK, then Controller settings last
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[7].kind);  // NETWORK last, only on a build with WiFi
   TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
 }
 
@@ -466,8 +467,8 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   menu_item_t items[APP_MENU_MAX];
   app_menu_items(&app, items, APP_MENU_MAX);
   app.menu_cursor = 0;
-  press(BTN_UP, 0);  // wraps to the last row: Computers
-  TEST_ASSERT_EQUAL_INT(5, app.menu_cursor);
+  press(BTN_UP, 0);  // wraps to the last row: Controller settings
+  TEST_ASSERT_EQUAL_INT(6, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);
@@ -482,15 +483,15 @@ static void test_menu_survives_a_session_ending_under_the_cursor(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
   press(BTN_PS, 0);
-  app.menu_cursor = 5;  // Computers, the last row
-  post("/hooks", "session_end", "mac-b");  // 5 rows now: the cursor points past the end
+  app.menu_cursor = 6;  // Controller settings, the last row
+  post("/hooks", "session_end", "mac-b");  // 6 rows now: the cursor points past the end
   fb_t fb;
   app_render(&app, &fb, now);  // must not read past the list
   press(BTN_DOWN, 0);
-  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 5);
-  app.menu_cursor = 5;
-  press(BTN_CROSS, 0);  // clamped to the last row (Computers), not garbage
-  TEST_ASSERT_EQUAL(VIEW_COMPUTERS, app.view);
+  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 6);
+  app.menu_cursor = 6;
+  press(BTN_CROSS, 0);  // clamped to the last row (Controller settings), not garbage
+  TEST_ASSERT_EQUAL(VIEW_PADSET, app.view);
 }
 
 static void test_controller_test_keeps_every_button_but_ps(void) {
@@ -1054,14 +1055,15 @@ static void test_snake_only_moves_while_on_screen(void) {
 
 static void test_network_row_is_info_only(void) {
   menu_item_t items[APP_MENU_MAX];
-  TEST_ASSERT_EQUAL_INT(4, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  TEST_ASSERT_EQUAL_INT(5, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
   app_set_network(&app, "joining", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(5, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL_INT(6, app_menu_items(&app, items, APP_MENU_MAX));
   TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[4].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
   render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
   press(BTN_PS, 0);
-  press(BTN_UP, 0);  // wraps to the last row: network
+  press(BTN_UP, 0);  // wraps to the last row (Controller settings)…
+  press(BTN_UP, 0);  // …then NETWORK
   TEST_ASSERT_EQUAL_INT(4, app.menu_cursor);
   render_golden("claude_menu_network");
   press(BTN_CROSS, 0);  // ✕ on NETWORK = info screen; never touches the radio or the controller

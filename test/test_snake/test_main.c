@@ -198,9 +198,9 @@ static bool lit(const fb_t* fb, int x, int y, rgb_t c) {
 // A prompt waiting while you play: a blinking ! in the score bar (and HI moves left to make room).
 static void test_render_shows_a_blinking_bang_while_a_prompt_waits(void) {
   fb_t a, b, c;
-  snake_render(&g, &a, 300, false);
-  snake_render(&g, &b, 300, true);   // blink on
-  snake_render(&g, &c, 600, true);   // blink off
+  snake_render(&g, &a, 300, false, 'X');
+  snake_render(&g, &b, 300, true, 'X');   // blink on
+  snake_render(&g, &c, 600, true, 'X');   // blink off
   bool bang_on = false, bang_off = false, none = false;
   for (int y = 1; y < 6; y++)
     for (int x = 59; x < 64; x++) {

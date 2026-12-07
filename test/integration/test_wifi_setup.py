@@ -97,7 +97,8 @@ def test_menu_network_is_info_only(setup_sim):
         assert time.time() < end
         time.sleep(0.2)
     call(lan + "/api/v1/input", "POST", {"button": "ps"}, token=TOKEN)
-    call(lan + "/api/v1/input", "POST", {"button": "up"}, token=TOKEN)  # wraps to the last row: NETWORK
+    call(lan + "/api/v1/input", "POST", {"button": "up"}, token=TOKEN)  # wraps to the last row: CONTROLLER SETTINGS
+    call(lan + "/api/v1/input", "POST", {"button": "up"}, token=TOKEN)  # NETWORK
     call(lan + "/api/v1/input", "POST", {"button": "cross"}, token=TOKEN)
     assert json.loads(call(lan + "/api/v1/state", token=TOKEN)[1])["view"] == "network"
     assert json.loads(call(lan + "/api/v1/wifi", token=TOKEN)[1])["state"] == "up"  # radio untouched

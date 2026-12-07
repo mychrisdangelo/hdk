@@ -24,6 +24,19 @@ typedef enum {
   BTN_MUTE = 1u << 17,
 } button_t;
 
+// Which controller is connected. Bluepad32 reports face buttons BY POSITION (bottom = BTN_CROSS, right =
+// BTN_CIRCLE, left = BTN_SQUARE, top = BTN_TRIANGLE) for every brand; core/padmap.h turns those positions into
+// roles (confirm / back / ...) per kind and the user's layout setting, and names them for the screen.
+// 0 = DualSense so a zeroed pad_state_t (sim, tests, nothing ever connected) keeps the PlayStation look.
+typedef enum {
+  PAD_KIND_DUALSENSE = 0,
+  PAD_KIND_DUALSHOCK4,
+  PAD_KIND_SWITCH_PRO,  // Switch Pro Controller (and the Switch Online SNES pad: same parser)
+  PAD_KIND_JOYCON,      // one Joy-Con held sideways (Bluepad32 treats each as its own controller)
+  PAD_KIND_OTHER,       // Xbox, 8BitDo, generic HID...
+  PAD_KIND_COUNT
+} pad_kind_t;
+
 #define PAD_AXIS_MAX 512      // sticks: -512..511 (y down is positive)
 #define PAD_TRIGGER_MAX 1023  // l2/r2: 0..1023
 #define PAD_BATTERY_UNKNOWN 255
@@ -34,4 +47,5 @@ typedef struct {
   int16_t lx, ly, rx, ry;
   uint16_t l2, r2;
   uint8_t battery;  // 0..254, PAD_BATTERY_UNKNOWN
+  uint8_t kind;     // pad_kind_t of the connected (or last connected) controller
 } pad_state_t;

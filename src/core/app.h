@@ -6,6 +6,7 @@
 
 #include "core/hooks.h"
 #include "core/input.h"
+#include "core/padmap.h"
 #include "core/ui/fb.h"
 #include "core/snake.h"
 
@@ -94,15 +95,15 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS } view_t;  // VIEW_BOOT: pairing window at power-on  // VIEW_NET: network info app
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings
 
 // One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK } menu_kind_t;
+typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // MENU_SESSION: index into sessions
 } menu_item_t;
-#define APP_MENU_MAX (APP_MAX_SESSIONS + 5)
+#define APP_MENU_MAX (APP_MAX_SESSIONS + 6)  // + controller test, pair, snake, computers, network, controller settings
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
@@ -135,6 +136,9 @@ typedef struct {
   bool computers_armed;  // VIEW_COMPUTERS: △ once; △ again removes the selected computer
   uint32_t (*rng)(void);  // shell's random source (esp_random / arc4random); NULL = weak fallback (tests)
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
+  // Face-button layout per controller kind (face_layout_t), CONTROLLER SETTINGS app; the shell loads the saved
+  // ones at boot (app_set_face_layout) and saves changes (FX_PAD_LAYOUT). Defaults: padmap_default_layout().
+  uint8_t face_layout[PAD_KIND_COUNT];
   uint32_t pad_hz;     // controller reports/s
   char health_extra[1024];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
   // Network, kept fresh by the shell. net_state "" = this build/sim has no WiFi (no NETWORK row, no IP shown).
@@ -157,7 +161,7 @@ typedef struct {
   } scan[APP_SCAN_MAX];
 } app_t;
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE } fx_kind_t;  // FX_CLIENTS_SAVE: persist app->clients  // FX_BT_FORGET: delete all controller pairings  // FX_BT_PAIR: search for controllers on/off (rumble_ms = 1/0)
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT } fx_kind_t;  // FX_CLIENTS_SAVE: persist app->clients; FX_PAD_LAYOUT: save face layout (pad_kind, face_layout)
 typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
 typedef struct {
   fx_kind_t kind;
@@ -173,6 +177,8 @@ typedef struct {
   // FX_WIFI: op; for WIFI_JOIN, ssid + password in body (malloc'd, NUL-terminated; wiped by fx_free; never log)
   wifi_op_t wifi_op;
   char ssid[33];
+  // FX_PAD_LAYOUT: persist this kind's face layout (shell: NVS on the device)
+  uint8_t pad_kind, face_layout;
 } fx_t;
 
 #define FX_MAX 16
@@ -186,8 +192,18 @@ void app_init(app_t* app, uint32_t now_ms);
 // POST /hooks/decide (decide=true: PermissionRequest / AskUserQuestion are parked).
 void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id, bool decide, uint32_t now_ms,
                  fx_list_t* fx);
-// One button went down; `held` = all buttons held at that moment (for chords).
+// One button went down; `held` = all buttons held at that moment (for chords). Buttons are ROLES
+// (BTN_CROSS = confirm, BTN_CIRCLE = back...): the API / simulator keyboard call this directly.
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now_ms, fx_list_t* fx);
+// A physical controller press: `raw`/`raw_held` by position as pad.c reports them, from a controller of `kind`.
+// Mapped to roles with that kind's face layout (core/padmap.h), then app_on_press. The kind travels with the
+// press (not just app->pad) so that several controllers can later each be bound to a Claude session.
+void app_on_pad_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_held, uint32_t now_ms, fx_list_t* fx);
+// Controller kind the screen labels follow: the connected (or last connected) controller's.
+pad_kind_t app_pad_kind(const app_t* app);
+face_layout_t app_face_layout(const app_t* app, pad_kind_t kind);
+// Shell → app at boot: a saved face layout for a kind (no effect emitted).
+void app_set_face_layout(app_t* app, pad_kind_t kind, face_layout_t layout);
 void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);
 // Power-on pairing window (device only; the Tidbyt has no button, so restarting it = "pair a controller"):
 // searches for `ms`, ending early when a controller connects. show = the PAIR? countdown screen (only for a

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/app.h"
+#include "core/ui/btn.h"
 #include "core/ui/text.h"
 #include "core/ui/view_diag_pad.h"
 
@@ -18,6 +19,18 @@
 #define C_MAGENTA rgb(255, 61, 200)
 #define C_YELLOW rgb(255, 210, 61)
 #define C_RED rgb(255, 90, 106)
+
+// Buttons on screen follow the connected controller (shapes on a DualSense, letters on a Switch pad) and its
+// face layout setting. Views name ROLES (BTN_CROSS = confirm, BTN_CIRCLE = back); core/padmap.h does the rest.
+static void role_btn(const app_t* app, fb_t* fb, int x, int y, button_t role, rgb_t c) {
+  pad_kind_t k = app_pad_kind(app);
+  btn_draw(fb, x, y, k, app_face_layout(app, k), role, c);
+}
+
+static const char* role_name(const app_t* app, button_t role) {
+  pad_kind_t k = app_pad_kind(app);
+  return padmap_button_name(k, app_face_layout(app, k), role);
+}
 
 static int ordinal(const app_t* app, int si, int* total) {
   int k = 0, pos = 0;
@@ -49,7 +62,9 @@ static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
     wc = C_YELLOW;
   } else snprintf(where, sizeof(where), "USB");
   text_ticker(fb, 0, 17, 64, where, wc, now);
-  text_draw(fb, 0, 25, "PS = MENU", C_FAINT);
+  char menu[24];
+  snprintf(menu, sizeof(menu), "%s = MENU", role_name(app, BTN_PS));
+  text_draw(fb, 0, 25, menu, C_FAINT);
 }
 
 // Home menu NETWORK row: "192.168.1.42" (green ⏺, fits 64px) / "WIFI JOINING" / "WIFI OFF".
@@ -190,7 +205,7 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
   }
 
   // □ lit = "wait for me when done" is on for this session
-  if (s->wait_for_me) glyph_draw(fb, 59, 24, GLYPH_SQUARE, C_PINK);
+  if (s->wait_for_me) role_btn(app, fb, 59, 24, BTN_SQUARE, C_PINK);
 
   // "esc to interrupt" → "✕ STOP" while working, when there's room (like the terminal footer). ✕ opens
   // STOP CLAUDE?; ○ is "back" (it said ○ STOP until the grammar changed). Not while it needs you: ✕ opens the prompt.
@@ -200,7 +215,7 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
     else if (s->bg_tasks > 0) room = 8 * 4 < hx - 2;
     if (room) {
-      glyph_draw(fb, hx, 24, GLYPH_CROSS, C_FAINT);
+      role_btn(app, fb, hx, 24, BTN_CROSS, C_FAINT);  // ✕ (confirm) → STOP CLAUDE?
       text_draw(fb, hx + 6, 24, "STOP", C_FAINT);
     }
   }
@@ -284,13 +299,13 @@ static void view_question(const app_t* app, const pending_t* p, fb_t* fb, uint32
     if (cur) text_ticker(fb, x, y, 64 - x, q->options[o], C_WHITE, now);
     else text_draw_clip(fb, x, y, q->options[o], C_DIM, x, 64);
   }
-  glyph_draw(fb, 0, 27, GLYPH_CROSS, C_BLUE);
+  role_btn(app, fb, 0, 27, BTN_CROSS, C_BLUE);
   text_draw(fb, 7, 27, q->multi ? "PICK" : "OK", C_BLUE);
   if (q->multi) {
-    glyph_draw(fb, 26, 27, GLYPH_SQUARE, C_PINK);
+    role_btn(app, fb, 26, 27, BTN_SQUARE, C_PINK);
     text_draw(fb, 33, 27, "SEND", C_PINK);
   }
-  glyph_draw(fb, 59, 27, GLYPH_TRIANGLE, C_FAINT);
+  role_btn(app, fb, 59, 27, BTN_TRIANGLE, C_FAINT);
 }
 
 static bool session_needs_you(const app_t* app, int si) {
@@ -333,7 +348,10 @@ static void view_setup(const app_t* app, fb_t* fb, uint32_t now) {
     text_ticker(fb, 0, 25, 64, line, C_GREEN, now);
   } else {
     // the controller is paused while setup runs (one radio): alternate the address with how to get it back
-    if ((now / 3000) % 3 == 2) text_ticker(fb, 0, 25, 64, "CONTROLLER PAUSED - PS AFTER", C_DIM, now);
+    if ((now / 3000) % 3 == 2) {
+      snprintf(line, sizeof(line), "CONTROLLER PAUSED - %s AFTER", role_name(app, BTN_PS));
+      text_ticker(fb, 0, 25, 64, line, C_DIM, now);
+    }
     else text_draw(fb, 0, 25, app->setup_ip[0] ? app->setup_ip : "192.168.4.1", C_CYAN);
   }
 }
@@ -349,8 +367,10 @@ static void view_boot(const app_t* app, fb_t* fb, uint32_t now) {
   char n[8];
   snprintf(n, sizeof(n), "%d", left);
   text_draw(fb, 63 - text_width(n), 1, n, C_YELLOW);
-  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH: HOLD SYNC", C_WHITE, now);
-  text_draw(fb, 0, 17, "OR PRESS PS", C_DIM);
+  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC", C_WHITE, now);
+  char press[24];
+  snprintf(press, sizeof(press), "OR PRESS %s", role_name(app, BTN_PS));
+  text_draw(fb, 0, 17, press, C_DIM);
   // shrinking bar = time left
   int w = (int)((int64_t)(int32_t)(app->boot_until - now) * 64 / (app->boot_window_ms ? app->boot_window_ms : 1));
   if (w < 0) w = 0;
@@ -374,7 +394,7 @@ static void view_net(const app_t* app, fb_t* fb, uint32_t now) {
     text_ticker(fb, 0, 9, 64, line, C_DIM, now);
     text_ticker(fb, 0, 17, 64, "SET IT FROM THE MAC: TB.PY WIFI", C_FAINT, now);
   }
-  glyph_draw(fb, 0, 25, GLYPH_CIRCLE, C_RED);
+  role_btn(app, fb, 0, 25, BTN_CIRCLE, C_RED);
   text_draw(fb, 7, 25, "BACK", C_FAINT);
 }
 
@@ -384,10 +404,13 @@ static void view_pair(const app_t* app, fb_t* fb, uint32_t now) {
   glyph_draw(fb, 1, 1, GLYPH_PAD, C_PINK);
   text_draw(fb, 9, 1, "PAIRING", C_WHITE);
   if ((now / 500) % 2) fb_rect(fb, 46, 2, 2, 2, C_PINK);  // searching blink
-  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH: HOLD SYNC BUTTON", C_WHITE, now);
+  // Switch Pro: the small button on top by the USB port · Joy-Con: the one on the rail (lights start running)
+  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC BUTTON", C_WHITE, now);
   if (app->forget_armed) {
     fb_rect(fb, 0, 15, 64, 9, rgb(70, 10, 20));
-    text_ticker(fb, 0, 17, 64, "FORGET ALL CONTROLLERS? TRIANGLE AGAIN", C_WHITE, now);
+    char again[48];
+    snprintf(again, sizeof(again), "FORGET ALL CONTROLLERS? %s AGAIN", role_name(app, BTN_TRIANGLE));
+    text_ticker(fb, 0, 17, 64, again, C_WHITE, now);
   } else if (app->forgot_at && now - app->forgot_at < 4000) {
     text_ticker(fb, 0, 17, 64, "ALL CONTROLLERS FORGOTTEN", C_YELLOW, now);
   } else if (app->pad_name[0]) {
@@ -397,9 +420,9 @@ static void view_pair(const app_t* app, fb_t* fb, uint32_t now) {
   } else {
     text_draw(fb, 0, 17, "SEARCHING...", C_DIM);
   }
-  glyph_draw(fb, 0, 25, GLYPH_CIRCLE, C_RED);
+  role_btn(app, fb, 0, 25, BTN_CIRCLE, C_RED);
   text_draw(fb, 7, 25, "DONE", C_FAINT);
-  glyph_draw(fb, 30, 25, GLYPH_TRIANGLE, C_GREEN);
+  role_btn(app, fb, 30, 25, BTN_TRIANGLE, C_GREEN);
   text_draw(fb, 37, 25, "FORGET", C_FAINT);
 }
 
@@ -474,9 +497,9 @@ static void view_stop(const app_t* app, fb_t* fb, uint32_t now) {
     text_ticker(fb, 0, 9, 64, s->focus[0] ? s->focus : who, C_WHITE, now);
     text_ticker(fb, 0, 16, 64, s->detail, C_DIM, now);
   }
-  glyph_draw(fb, 2, 25, GLYPH_CROSS, C_BLUE);
+  role_btn(app, fb, 2, 25, BTN_CROSS, C_BLUE);
   text_draw(fb, 8, 25, "STOP", C_RED);
-  glyph_draw(fb, 34, 25, GLYPH_CIRCLE, C_RED);
+  role_btn(app, fb, 34, 25, BTN_CIRCLE, C_RED);
   text_draw(fb, 40, 25, "BACK", C_DIM);
 }
 
@@ -520,6 +543,10 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       g = GLYPH_SPARK;
       gc = rgb(120, 255, 140);
       snprintf(label, sizeof(label), app->snake.state == SNAKE_PAUSED ? "SNAKE (PAUSED %d)" : "SNAKE", app->snake.score);
+    } else if (items[i].kind == MENU_APP_PADSET) {
+      g = GLYPH_PAD;
+      gc = C_YELLOW;
+      snprintf(label, sizeof(label), "CONTROLLER SETTINGS");
     } else if (items[i].kind == MENU_INFO_NETWORK) {
       g = GLYPH_DOT;
       network_label(app, label, sizeof(label), &gc);
@@ -537,6 +564,32 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
     else text_draw_clip(fb, 8, y, label, C_DIM, 8, 63);
   }
   if (top + rows < n) fb_rect(fb, 62, 31, 2, 1, C_DIM);  // more below
+}
+
+// CONTROLLER SETTINGS: which controller is on, and which face button confirms (saved per controller kind).
+//   ⊞ CONTROLLER             header
+//   SWITCH PRO - PRO CONTROLLER   kind + Bluetooth name (green) · or NOT CONNECTED (dim)
+//   <    NINTENDO    >       the layout; ←/→ (or △) flips it
+//   A YES      B BACK        what the buttons do now, drawn as this controller prints them
+static void view_padset(const app_t* app, fb_t* fb, uint32_t now) {
+  pad_kind_t k = app_pad_kind(app);
+  face_layout_t l = app_face_layout(app, k);
+  fb_rect(fb, 0, 0, 64, 7, rgb(15, 45, 70));
+  glyph_draw(fb, 1, 1, GLYPH_PAD, C_YELLOW);
+  text_draw(fb, 9, 1, "CONTROLLER", C_WHITE);
+  char line[64];
+  if (app->pad.connected && app->pad_name[0]) snprintf(line, sizeof(line), "%s - %s", padmap_kind_name(k), app->pad_name);
+  else if (app->pad.connected) snprintf(line, sizeof(line), "%s", padmap_kind_name(k));
+  else snprintf(line, sizeof(line), "NOT CONNECTED - %s", padmap_kind_name(k));
+  text_ticker(fb, 0, 9, 64, line, app->pad.connected ? C_GREEN : C_DIM, now);
+  const char* name = padmap_layout_name(k, l);
+  text_draw(fb, 0, 17, "<", C_DIM);
+  text_draw(fb, 61, 17, ">", C_DIM);
+  text_draw(fb, (64 - text_width(name)) / 2, 17, name, C_YELLOW);
+  role_btn(app, fb, 0, 25, BTN_CROSS, C_BLUE);
+  text_draw(fb, 7, 25, "YES", C_WHITE);
+  role_btn(app, fb, 32, 25, BTN_CIRCLE, C_RED);
+  text_draw(fb, 39, 25, "BACK", C_DIM);
 }
 
 // DONE · WHAT NEXT?  Claude finished in a session with "wait for me" (□) on. ↑/↓ choose, ✕ send.
@@ -588,8 +641,15 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
     view_pair(app, fb, now_ms);
     return;
   }
+  if (app->view == VIEW_PADSET) {
+    view_padset(app, fb, now_ms);
+    return;
+  }
   if (app->view == VIEW_SNAKE) {
-    snake_render(&app->snake, fb, now_ms, app_pending_count(app) > 0);
+    pad_kind_t k = app_pad_kind(app);
+    char yes = padmap_face_letter(k, app_face_layout(app, k), BTN_CROSS);
+    if (!yes) yes = padmap_role_position(app_face_layout(app, k), BTN_CROSS) == BTN_CIRCLE ? 'O' : 'X';
+    snake_render(&app->snake, fb, now_ms, app_pending_count(app) > 0, yes);
     return;
   }
   if (app->view == VIEW_STOP) {

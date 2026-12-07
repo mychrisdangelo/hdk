@@ -26,4 +26,5 @@ int shell_start(const char* token, const char* transport_label);
 bool shell_post_request(transport_id_t t, uint32_t tag, const shell_req_t* req);
 bool shell_post_closed(transport_id_t t, uint32_t tag);
 bool shell_post_reset(transport_id_t t);
-bool shell_post_press(uint32_t button, uint32_t held);
+// A physical press (by position) from a controller of `kind` (pad_kind_t); the core maps it to a role.
+bool shell_post_press(uint32_t button, uint32_t held, uint8_t kind);

@@ -27,4 +27,5 @@ void snake_reset(snake_t* g, uint32_t seed);
 bool snake_press(snake_t* g, button_t b, uint32_t now);  // true if the press was used
 // Advances the game; returns +1 ate, -1 died, 0 otherwise (caller turns these into rumble).
 int snake_tick(snake_t* g, uint32_t now);
-void snake_render(const snake_t* g, fb_t* fb, uint32_t now, bool prompt_waiting);
+// confirm = the letter of the confirm button on the connected controller ('X' for the cross, 'A' on a Switch pad).
+void snake_render(const snake_t* g, fb_t* fb, uint32_t now, bool prompt_waiting, char confirm);

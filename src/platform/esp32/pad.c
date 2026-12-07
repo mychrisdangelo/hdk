@@ -1,4 +1,6 @@
-// DualSense via Bluepad32 custom platform. Callbacks run on the BTstack run-loop thread.
+// Controllers via Bluepad32 custom platform (DualSense, DualShock 4, Switch Pro, Joy-Con, ...). Callbacks run on
+// the BTstack run-loop thread. Buttons are reported BY POSITION (Bluepad32 already puts Nintendo's B/A/Y/X in the
+// bottom/right/left/top spots); the core maps positions to roles per controller kind (core/padmap.h).
 #include "pad.h"
 
 #include <btstack_run_loop.h>
@@ -6,9 +8,11 @@
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <nvs.h>
+#include <stdio.h>
 #include <string.h>
 #include <uni.h>
 
+#include "core/padmap.h"
 #include "shell.h"
 
 static const char* TAG = "pad";
@@ -26,6 +30,18 @@ static uint16_t s_rumble_ms;
 static volatile bool s_fb_scheduled;
 static volatile bool s_bt_ready;  // BTstack run loop exists (set in on_init, called from uni_init)
 static btstack_context_callback_registration_t s_fb_reg;
+
+// Bluepad32's controller type → our kind (labels, mapping and the per-kind face layout setting).
+static pad_kind_t kind_of(const uni_hid_device_t* d) {
+  switch (d->controller_type) {
+    case CONTROLLER_TYPE_PS5Controller: return PAD_KIND_DUALSENSE;
+    case CONTROLLER_TYPE_PS4Controller: return PAD_KIND_DUALSHOCK4;
+    case CONTROLLER_TYPE_SwitchProController: return PAD_KIND_SWITCH_PRO;  // also the Switch Online SNES pad
+    case CONTROLLER_TYPE_SwitchJoyConLeft:
+    case CONTROLLER_TYPE_SwitchJoyConRight: return PAD_KIND_JOYCON;
+    default: return PAD_KIND_OTHER;
+  }
+}
 
 static uint32_t to_core(const uni_gamepad_t* gp) {
   uint32_t b = 0;
@@ -59,8 +75,19 @@ static void apply_feedback(void* ctx) {
   s_rumble_ms = 0;
   taskEXIT_CRITICAL(&s_mux);
   if (!s_dev) return;
-  if (s_dev->report_parser.set_lightbar_color) s_dev->report_parser.set_lightbar_color(s_dev, r, g, b);
+  static uint8_t s_leds = 0xff;  // last player-LED pattern sent (Switch: each change is a subcommand)
+  if (s_dev->report_parser.set_lightbar_color) {
+    s_dev->report_parser.set_lightbar_color(s_dev, r, g, b);
+  } else if (s_dev->report_parser.set_player_leds) {  // no lightbar (Switch): the colour as player LEDs
+    uint8_t leds = padmap_player_leds(((uint32_t)r << 16) | ((uint32_t)g << 8) | b);
+    if (leds != s_leds) {
+      s_dev->report_parser.set_player_leds(s_dev, leds);
+      ESP_LOGI(TAG, "no lightbar: player LEDs 0x%x for #%02x%02x%02x", leds, r, g, b);
+      s_leds = leds;
+    }
+  }
   if (ms && s_dev->report_parser.play_dual_rumble) s_dev->report_parser.play_dual_rumble(s_dev, 0, ms, 160, 60);
+  else if (ms) ESP_LOGD(TAG, "'%s' has no rumble; skipped %ums", s_dev->name, ms);
   ESP_LOGD(TAG, "feedback applied #%02x%02x%02x rumble %ums", r, g, b, ms);
 }
 
@@ -179,6 +206,33 @@ void pad_forget_all(void) {
   btstack_run_loop_execute_on_main_thread(&s_forget_reg);
 }
 
+// Face layout per controller kind (CONTROLLER SETTINGS), in NVS "ctpad" as lay_<kind id> = 0 bottom / 1 right.
+int pad_layout_load(int kind) {
+  char key[16];
+  snprintf(key, sizeof(key), "lay_%s", padmap_kind_id((pad_kind_t)kind));
+  nvs_handle_t h;
+  uint8_t v = 0xff;
+  if (nvs_open("ctpad", NVS_READONLY, &h) == ESP_OK) {
+    nvs_get_u8(h, key, &v);
+    nvs_close(h);
+  }
+  return v <= 1 ? v : -1;
+}
+
+void pad_layout_save(int kind, int layout) {
+  char key[16];
+  snprintf(key, sizeof(key), "lay_%s", padmap_kind_id((pad_kind_t)kind));
+  nvs_handle_t h;
+  esp_err_t err = nvs_open("ctpad", NVS_READWRITE, &h);
+  if (err == ESP_OK) {
+    err = nvs_set_u8(h, key, (uint8_t)layout);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+  }
+  if (err == ESP_OK) ESP_LOGI(TAG, "saved %s = %d", key, layout);
+  else ESP_LOGE(TAG, "saving %s failed: %s", key, esp_err_to_name(err));
+}
+
 void pad_set_search(bool on) {
   if (on) uni_bt_start_scanning_and_autoconnect_safe();
   else uni_bt_stop_scanning_safe();
@@ -193,6 +247,7 @@ static void on_init_complete(void) {
   uni_bt_start_scanning_and_autoconnect_unsafe();
   ESP_LOGI(TAG, "searching (power-on window%s) — DualSense: hold PS + Create; Switch: hold sync",
            paired_once() ? "" : "; never paired: keeps searching");
+  // Switch 2 controllers (BLE, new protocol) have no parser in the vendored Bluepad32 4.2.0: they won't pair.
 }
 
 static uni_error_t on_discovered(bd_addr_t addr, const char* name, uint16_t cod, uint8_t rssi) {
@@ -211,8 +266,10 @@ static void on_disconnected(uni_hid_device_t* d) {
   if (d == s_dev) s_dev = NULL;
   s_prev_buttons = 0;
   taskENTER_CRITICAL(&s_mux);
+  uint8_t kind = s_info.state.kind;  // keep the last kind: labels stay "HOME = MENU" while a Switch pad sleeps
   memset(&s_info.state, 0, sizeof(s_info.state));
   s_info.state.battery = PAD_BATTERY_UNKNOWN;
+  s_info.state.kind = kind;
   taskEXIT_CRITICAL(&s_mux);
 }
 
@@ -223,10 +280,15 @@ static uni_error_t on_ready(uni_hid_device_t* d) {
   }
   s_dev = d;
   s_prev_buttons = 0;
-  ESP_LOGI(TAG, "READY '%s'", d->name);
+  pad_kind_t kind = kind_of(d);
+  ESP_LOGI(TAG, "READY '%s' type=0x%02x (%s) vid=0x%04x pid=0x%04x lightbar=%s rumble=%s player_leds=%s", d->name,
+           (unsigned)d->controller_type, padmap_kind_id(kind), uni_hid_device_get_vendor_id(d),
+           uni_hid_device_get_product_id(d), d->report_parser.set_lightbar_color ? "yes" : "no",
+           d->report_parser.play_dual_rumble ? "yes" : "no", d->report_parser.set_player_leds ? "yes" : "no");
   mark_paired();
   taskENTER_CRITICAL(&s_mux);
   s_info.state.connected = true;
+  s_info.state.kind = (uint8_t)kind;
   strncpy(s_info.name, d->name, sizeof(s_info.name) - 1);
   s_rumble_ms = 150;  // hello rumble
   taskEXIT_CRITICAL(&s_mux);
@@ -275,7 +337,7 @@ static void on_controller_data(uni_hid_device_t* d, uni_controller_t* ctl) {
     down &= ~bit;
     s_info.presses++;
     ESP_LOGI(TAG, "press 0x%05x (held 0x%05x)", (unsigned)bit, (unsigned)buttons);
-    shell_post_press(bit, buttons);
+    shell_post_press(bit, buttons, s_info.state.kind);
   }
 }
 

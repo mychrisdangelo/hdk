@@ -1,7 +1,7 @@
 // Claude Tidbyt simulator: the real core (router + reducer + views) behind a POSIX HTTP server.
 //
 //   python3 tools/tb.py sim [--port 8064] [--listen 127.0.0.1] [--token T] [--timeout-ms N] [--term] [--record DIR]
-//                           [--tether [--tether-noise]] [--wifi]
+//                           [--tether [--tether-noise]] [--wifi] [--pad KIND]
 //
 // Auth mirrors the device: HTTP is an untrusted network link (with --token, everything but a minimal health needs
 // X-Tidbyt-Token); the tether pty is trusted like the USB cable. --wifi also pretends WiFi is up (NETWORK row,
@@ -14,6 +14,11 @@
 // --term draws the 64x32 screen in this terminal (half-block truecolor) and reads the keyboard as the
 // controller: arrows=d-pad  x/space/enter=✕  o=○  t=△  s=□  q/e=L1/R1  a=R2+✕ (always)  p=PS.
 // Without --term it runs headless (logs to stderr) and is driven via HTTP (/api/v1/input).
+//
+// --pad KIND pretends a controller of that kind is connected (dualsense, dualshock4, switch_pro, joycon, other):
+// screen labels follow it (A/B/X/Y on Switch pads) and the keyboard acts as that controller BY POSITION
+// (x = bottom face button, o = right...), mapped through its face layout like a real pad. In --term, k cycles it.
+// /api/v1/input presses stay roles ("cross" = confirm) whatever the controller.
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -33,6 +38,7 @@
 #include "core/frame.h"
 #include "core/jsontrim.h"
 #include "core/log.h"
+#include "core/padmap.h"
 #include "core/router.h"
 #include "core/tether.h"
 
@@ -200,7 +206,15 @@ static void run_effects(fx_list_t* fx) {
   for (int i = 0; i < fx->n; i++) {
     fx_t* f = &fx->v[i];
     if (f->kind == FX_PAD) {
-      LOG_I(TAG, "pad: lightbar #%02x%02x%02x rumble=%ums", f->r, f->g, f->b, f->rumble_ms);
+      pad_kind_t k = app_pad_kind(&app);
+      if (padmap_has_lightbar(k)) LOG_I(TAG, "pad: lightbar #%02x%02x%02x rumble=%ums", f->r, f->g, f->b, f->rumble_ms);
+      else LOG_I(TAG, "pad: %s has no lightbar: player LEDs 0x%x rumble=%ums", padmap_kind_id(k),
+                 padmap_player_leds(((uint32_t)f->r << 16) | ((uint32_t)f->g << 8) | f->b), f->rumble_ms);
+      continue;
+    }
+    if (f->kind == FX_PAD_LAYOUT) {  // the device saves this to NVS; the sim keeps it for this run only
+      LOG_I(TAG, "pad: face layout for %s = %s (not persisted in the sim)", padmap_kind_id((pad_kind_t)f->pad_kind),
+            padmap_layout_name((pad_kind_t)f->pad_kind, (face_layout_t)f->face_layout));
       continue;
     }
     if (f->kind == FX_WIFI) {
@@ -505,6 +519,14 @@ static void tether_noise_tick(uint32_t t) {
 // Same pacing as the device (core/frame.h): frames on the FRAME_MS grid, rendered at grid time, and the terminal
 // is only rewritten when the frame changed.
 static frame_dedupe_t term_shown;
+static void sim_set_pad(pad_kind_t k) {
+  app.pad.kind = (uint8_t)k;
+  app.pad.connected = true;
+  app.pad.battery = PAD_BATTERY_UNKNOWN;
+  snprintf(app.pad_name, sizeof(app.pad_name), "SIM %s", padmap_kind_name(k));
+  LOG_I(TAG, "pad: pretending a %s is connected (layout %s)", padmap_kind_id(k),
+        padmap_layout_name(k, app_face_layout(&app, k)));
+}
 
 static void draw_term(uint32_t t) {
   static fb_t fb;
@@ -526,7 +548,7 @@ static void draw_term(uint32_t t) {
     o += (size_t)snprintf(out + o, sizeof(out) - o, "\x1b[0m\r\n");
   }
   o += (size_t)snprintf(out + o, sizeof(out) - o,
-                        "\x1b[0m\x1b[2m arrows  x=✕ o=○ t=△ s=□  q/e=L1/R1  a=R2+✕  p=PS c=Create  ^C quit  "
+                        "\x1b[0m\x1b[2m arrows  x=✕ o=○ t=△ s=□  q/e=L1/R1  a=R2+✕  p=PS c=Create  k=pad  ^C quit  "
                         "| %d sessions %d waiting \x1b[0m\x1b[K",
                         app_session_count(&app), app_pending_count(&app));
   write_all(STDOUT_FILENO, out, o);
@@ -551,11 +573,14 @@ static void on_key(void) {
       case 'a': b = BTN_CROSS; held = BTN_R2; break;
       case 'p': b = BTN_PS; break;
       case 'c': b = BTN_CREATE; break;
+      case 'k':  // next controller kind (labels + mapping)
+        sim_set_pad((pad_kind_t)((app.pad.kind + 1) % PAD_KIND_COUNT));
+        return;
       default: break;
     }
   if (!b) return;
   fx_list_t fx = {.n = 0};
-  app_on_press(&app, b, held | b, now_ms(), &fx);
+  app_on_pad_press(&app, app_pad_kind(&app), b, held | b, now_ms(), &fx);  // keys = a controller, by position
   app.held = 0;
   run_effects(&fx);
 }
@@ -570,6 +595,7 @@ int main(int argc, char** argv) {
   const char* token = getenv("TIDBYT_TOKEN");
   long timeout_ms = 0;
   bool wifi = false, setup = false;
+  int pad_kind = -1;
   int setup_port = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
@@ -583,8 +609,14 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--wifi")) wifi = true;
     else if (!strcmp(argv[i], "--setup")) setup = true;            // boot with no WiFi saved: setup network on
     else if (!strcmp(argv[i], "--setup-port") && i + 1 < argc) setup_port = atoi(argv[++i]);
-    else {
-      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N]\n", argv[0]);
+    else if (!strcmp(argv[i], "--pad") && i + 1 < argc) {
+      pad_kind = padmap_kind_from_id(argv[++i]);
+      if (pad_kind < 0) {
+        fprintf(stderr, "--pad: unknown kind '%s' (dualsense dualshock4 switch_pro joycon other)\n", argv[i]);
+        return 2;
+      }
+    } else {
+      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--pad KIND]\n", argv[0]);
       return 2;
     }
   }
@@ -613,6 +645,7 @@ int main(int argc, char** argv) {
   snprintf(app.transport, sizeof(app.transport), "sim");
   if (token && *token) snprintf(app.token, sizeof(app.token), "%s", token);
   if (timeout_ms > 0) app.decide_timeout_ms = (uint32_t)timeout_ms;
+  if (pad_kind >= 0) sim_set_pad((pad_kind_t)pad_kind);
   if (wifi) {
     snprintf(app.transport, sizeof(app.transport), "wifi");
     app_set_network(&app, "up", "127.0.0.1", "claude-tidbyt.local");
