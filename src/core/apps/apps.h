@@ -33,7 +33,7 @@ typedef struct {
   void (*render)(const app_t* app, fb_t* fb, uint32_t now);
 } app_def_t;
 
-extern const app_def_t APP_CONTROLLER_TEST, APP_PAIR_CONTROLLER, APP_SNAKE, APP_LANDER, APP_DUSTRUN, APP_COMPUTERS, APP_NETWORK,
+extern const app_def_t APP_CONTROLLER_TEST, APP_PAIR_CONTROLLER, APP_SNAKE, APP_LANDER, APP_DUSTRUN, APP_SAVER, APP_COMPUTERS, APP_NETWORK,
     APP_CONTROLLER_SETTINGS, APP_WIFI_SETUP;
 
 int apps_count(void);

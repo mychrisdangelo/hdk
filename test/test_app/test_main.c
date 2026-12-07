@@ -451,7 +451,7 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(9, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Computers + Controller settings
+  TEST_ASSERT_EQUAL_INT(10, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Screensaver + Computers + Controller settings
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
@@ -459,11 +459,12 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(MENU_APP_SNAKE, items[4].kind);
   TEST_ASSERT_EQUAL(MENU_APP_LANDER, items[5].kind);  // the games sit together
   TEST_ASSERT_EQUAL(MENU_APP_DUSTRUN, items[6].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[7].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_SAVER, items[7].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[8].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(10, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[8].kind);  // NETWORK, then Controller settings last
-  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[9].kind);  // NETWORK last, only on a build with WiFi
+  TEST_ASSERT_EQUAL_INT(11, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[9].kind);  // NETWORK, then Controller settings last
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[10].kind);  // NETWORK last, only on a build with WiFi
   TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
 }
 
@@ -475,7 +476,7 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   app_menu_items(&app, items, APP_MENU_MAX);
   app.menu_cursor = 0;
   press(BTN_UP, 0);  // wraps to the last row: Controller settings
-  TEST_ASSERT_EQUAL_INT(8, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(9, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);  // its submenu
