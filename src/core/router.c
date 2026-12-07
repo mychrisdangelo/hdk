@@ -98,6 +98,10 @@ static char* state_json(const app_t* app) {
     menu_item_t items[APP_MENU_MAX];
     int n = app_menu_items(app, items, APP_MENU_MAX);
     if (n > 0) cJSON_AddStringToObject(root, "menu_row", menu_row_id(&items[app_menu_resolve(app, items, n)]));
+    char path[APP_MENU_DEPTH + 1][32];  // where in the menu stack: ["home", "session:hdk", "mode"]
+    int d = app_menu_path(app, path, APP_MENU_DEPTH + 1);
+    cJSON* mp = cJSON_AddArrayToObject(root, "menu_path");
+    for (int i = 0; i < d; i++) cJSON_AddItemToArray(mp, cJSON_CreateString(path[i]));
   }
   {  // the controller the screen labels follow, and what its face buttons do (CONTROLLER SETTINGS)
     pad_kind_t k = app_pad_kind(app);
@@ -126,6 +130,7 @@ static char* state_json(const app_t* app) {
     cJSON_AddNumberToObject(o, "subagents", s->subagents);
     cJSON_AddStringToObject(o, "mode", s->mode);
     cJSON_AddStringToObject(o, "focus", s->focus);
+    cJSON_AddStringToObject(o, "mode_next", s->mode_next);
     cJSON_AddNumberToObject(o, "bg_tasks", s->bg_tasks);
     cJSON_AddBoolToObject(o, "focused", i == app->focus_session);
     cJSON_AddItemToArray(ss, o);

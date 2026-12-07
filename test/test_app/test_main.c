@@ -473,7 +473,10 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   TEST_ASSERT_EQUAL_INT(6, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
-  press(BTN_CROSS, 0);
+  press(BTN_CROSS, 0);  // its submenu
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+  press(BTN_CROSS, 0);  // OPEN
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
   TEST_ASSERT_EQUAL_INT(items[1].session, app.focus_session);
   press(BTN_CIRCLE, 0);  // ○ on a session → menu, at that session
@@ -513,6 +516,179 @@ static void test_menu_survives_a_session_ending_under_the_cursor(void) {
   TEST_ASSERT_EQUAL(VIEW_PADSET, app.view);
 }
 
+// ================================================================ the menu stack (HOME → session → MODE / WORD)
+
+// HOME lists every session (one row each) then the apps; there is no STOP row at the top any more.
+static void test_home_menu_has_no_stop_row_only_sessions_and_apps(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");  // working
+  post("/hooks", "session_start", "mac-b");
+  press(BTN_PS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  for (int i = 0; i < n; i++) TEST_ASSERT_NOT_EQUAL(MENU_SESSION_STOP, items[i].kind);
+  TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
+  TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
+}
+
+// STOP is in the session's submenu only while it works; an idle session offers OPEN · MODE · WORD.
+static void test_session_submenu_rows_follow_the_session(void) {
+  post("/hooks", "session_start", "mac-a");
+  open_session_menu();
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(3, n);
+  TEST_ASSERT_EQUAL(MENU_SESSION_OPEN, items[0].kind);
+  TEST_ASSERT_EQUAL(MENU_SESSION_MODE, items[1].kind);
+  TEST_ASSERT_EQUAL(MENU_SESSION_WORD, items[2].kind);
+  render_golden("claude_session_menu_idle");
+  post("/hooks", "user_prompt_submit", "mac-a");  // starts working while the submenu is open: STOP appears
+  n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(4, n);
+  TEST_ASSERT_EQUAL(MENU_SESSION_STOP, items[1].kind);
+  TEST_ASSERT_EQUAL(MENU_SESSION_OPEN, items[app_menu_resolve(&app, items, n)].kind);  // still on OPEN
+}
+
+// ○ climbs one level at a time; each level keeps its own selection.
+static void test_circle_climbs_the_menu_one_level_at_a_time(void) {
+  post("/hooks", "session_start", "mac-a");
+  post("/hooks", "session_start", "mac-b");
+  press(BTN_PS, 0);
+  press(BTN_DOWN, 0);  // second session
+  int home_cursor = app.menu_cursor;
+  press(BTN_CROSS, 0);  // its submenu
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+  press(BTN_DOWN, 0);  // MODE
+  press(BTN_CROSS, 0);  // the MODE picker
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_MODE, app.menu_level);
+  TEST_ASSERT_EQUAL_INT(2, app.menu_depth);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL(MENU_SESSION_MODE, items[app_menu_resolve(&app, items, n)].kind);  // remembered
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_HOME, app.menu_level);
+  TEST_ASSERT_EQUAL_INT(home_cursor, app.menu_cursor);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  press(BTN_PS, 0);  // PS anywhere in the menu: back to the top
+  TEST_ASSERT_EQUAL_INT(0, app.menu_depth);
+}
+
+// ○ on HOME goes back to the app PS was pressed in.
+static void test_circle_on_home_returns_to_the_app_you_came_from(void) {
+  open_app(MENU_APP_SNAKE);
+  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);
+  press(BTN_PS, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);
+  open_app(MENU_APP_PAIR);
+  fx_free(&fx);
+  press(BTN_PS, 0);  // leaving PAIR CONTROLLER turns the search off…
+  TEST_ASSERT_EQUAL_INT(0, last_fx(FX_BT_PAIR)->rumble_ms);
+  press(BTN_CIRCLE, 0);  // …and coming back turns it on again
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
+  TEST_ASSERT_EQUAL_INT(1, last_fx(FX_BT_PAIR)->rumble_ms);
+}
+
+// MODE: the pick waits for the session's next YES, then rides on it as a setMode update.
+static void test_mode_pick_rides_on_the_next_yes(void) {
+  post("/hooks", "session_start", "mac-a");  // mode "default"
+  open_session_menu();
+  menu_select(MENU_SESSION_MODE, -1);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_MODE, app.menu_level);
+  render_golden("claude_mode_menu");
+  menu_select(MENU_MODE_PICK, -1);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(3, n);
+  app.menu_cursor = 2;  // PLAN
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);  // back up to the session
+  TEST_ASSERT_EQUAL_STRING("plan", app.sessions[0].mode_next);
+  render_golden("claude_session_menu_mode_next");
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CROSS, 0);  // YES
+  const char* body = body_of(id);
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+  TEST_ASSERT_NOT_NULL(strstr(body, "\"setMode\""));
+  TEST_ASSERT_NOT_NULL(strstr(body, "\"plan\""));
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].mode_next);  // sent once
+  id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_NULL(strstr(body_of(id), "setMode"));
+}
+
+// Picking the mode it's already in cancels a pending change; NO never carries it.
+static void test_mode_pick_current_cancels_and_no_does_not_send_it(void) {
+  post("/hooks", "session_start", "mac-a");
+  snprintf(app.sessions[0].mode_next, sizeof(app.sessions[0].mode_next), "acceptEdits");
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_TRIANGLE, 0);  // NO
+  TEST_ASSERT_NULL(strstr(body_of(id), "setMode"));
+  TEST_ASSERT_EQUAL_STRING("acceptEdits", app.sessions[0].mode_next);  // still waiting for a YES
+  open_session_menu();
+  menu_select(MENU_SESSION_MODE, -1);
+  press(BTN_CROSS, 0);
+  app.menu_cursor = 0;  // DEFAULT = what it is now
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].mode_next);
+}
+
+// WORD: pick the big word for the session (or none) from a list.
+static void test_word_pick_sets_and_clears_the_focus_word(void) {
+  post("/hooks", "session_start", "mac-a");
+  open_session_menu();
+  menu_select(MENU_SESSION_WORD, -1);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_WORD, app.menu_level);
+  press(BTN_DOWN, 0);  // TESTS
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("TESTS", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+  press(BTN_CROSS, 0);  // the cursor stayed on WORD
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_WORD, app.menu_level);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(1, items[app_menu_resolve(&app, items, n)].arg);  // opens on the current word
+  app.menu_cursor = 0;  // NO WORD
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].focus);
+}
+
+// A session ending while you're in its submenu: the menu falls back to HOME, never a stale slot.
+static void test_session_ending_under_its_submenu_falls_back_to_home(void) {
+  post("/hooks", "session_start", "mac-a");
+  open_session_menu();
+  menu_select(MENU_SESSION_MODE, -1);
+  press(BTN_CROSS, 0);
+  post("/hooks", "session_end", "mac-a");
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_HOME, app.menu_level);
+  TEST_ASSERT_EQUAL_INT(0, app.menu_depth);
+  fb_t fb;
+  app_render(&app, &fb, now);
+  press(BTN_CROSS, 0);  // whatever is first on HOME now: never the gone session
+  TEST_ASSERT_TRUE(app.view != VIEW_HOME || app.focus_session < 0);
+}
+
+// /api/v1/state says where you are: menu_row + menu_path.
+static void test_state_reports_menu_path_and_row(void) {
+  post("/hooks", "session_start", "mac-a");
+  post("/hooks", "user_prompt_submit", "mac-a");
+  open_session_menu();
+  menu_select(MENU_SESSION_STOP, -1);
+  uint32_t id = request_trusted("GET", "/api/v1/state", NULL);
+  cJSON* r = parse(reply_for(id));
+  TEST_ASSERT_EQUAL_STRING("stop", cJSON_GetObjectItem(r, "menu_row")->valuestring);
+  cJSON* path = cJSON_GetObjectItem(r, "menu_path");
+  TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(path));
+  TEST_ASSERT_EQUAL_STRING("home", cJSON_GetArrayItem(path, 0)->valuestring);
+  TEST_ASSERT_EQUAL_STRING("session:hdk", cJSON_GetArrayItem(path, 1)->valuestring);
+  cJSON_Delete(r);
+}
+
 static void test_controller_test_keeps_every_button_but_ps(void) {
   press(BTN_CREATE, 0);  // Create toggles it too
   TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
@@ -544,7 +720,9 @@ static void test_ps_backs_out_of_a_prompt_and_cross_reopens_it(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   TEST_ASSERT_NULL(reply_for(id));
   TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
-  press(BTN_CROSS, 0);  // the session (marked !) → its prompt
+  press(BTN_CROSS, 0);  // the session (marked !) → its submenu, on OPEN
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  press(BTN_CROSS, 0);  // OPEN → its prompt
   TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
   press(BTN_CROSS, 0);  // allow
   TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
@@ -579,9 +757,16 @@ static void test_cross_stop_screen_then_cross_stops_at_the_next_hook(void) {
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
   TEST_ASSERT_EQUAL_STRING("PS = MENU", app.hint);
   press(BTN_PS, 0);
-  render_golden("claude_menu_with_stop");  // STOP <PROJECT> under the sessions
+  render_golden("claude_menu_working");  // HOME: the working session is just a row; stopping is in its submenu
   press(BTN_CIRCLE, 0);
-  open_stop();  // PS menu → STOP HDK → STOP CLAUDE?
+  open_session_menu();
+  render_golden("claude_session_menu_working");  // OPEN · STOP CLAUDE · MODE
+  press(BTN_CIRCLE, 0);  // ○ = up one level
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_HOME, app.menu_level);
+  press(BTN_CIRCLE, 0);  // ○ on HOME = back to where PS was pressed
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  open_stop();  // PS → HDK → STOP CLAUDE → STOP CLAUDE?
   TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
   render_golden("claude_stop_confirm");
   press(BTN_CROSS, 0);  // confirm
@@ -1188,6 +1373,15 @@ int main(void) {
   RUN_TEST(test_menu_cursor_moves_wraps_and_remembers_the_session);
   RUN_TEST(test_menu_selection_follows_its_item_when_rows_move);
   RUN_TEST(test_menu_survives_a_session_ending_under_the_cursor);
+  RUN_TEST(test_home_menu_has_no_stop_row_only_sessions_and_apps);
+  RUN_TEST(test_session_submenu_rows_follow_the_session);
+  RUN_TEST(test_circle_climbs_the_menu_one_level_at_a_time);
+  RUN_TEST(test_circle_on_home_returns_to_the_app_you_came_from);
+  RUN_TEST(test_mode_pick_rides_on_the_next_yes);
+  RUN_TEST(test_mode_pick_current_cancels_and_no_does_not_send_it);
+  RUN_TEST(test_word_pick_sets_and_clears_the_focus_word);
+  RUN_TEST(test_session_ending_under_its_submenu_falls_back_to_home);
+  RUN_TEST(test_state_reports_menu_path_and_row);
   RUN_TEST(test_controller_test_keeps_every_button_but_ps);
   RUN_TEST(test_unused_buttons_do_nothing_anywhere);
   RUN_TEST(test_ps_backs_out_of_a_prompt_and_cross_reopens_it);

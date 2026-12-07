@@ -62,7 +62,7 @@ void app_wifi_setup(app_t* app, bool on, fx_list_t* fx) {
   LOG_I(TAG, "WiFi setup %s requested", on ? "ON" : "OFF");
   fx_wifi(fx, on ? WIFI_SETUP_ON : WIFI_SETUP_OFF, NULL, NULL);
   if (on) app->view = VIEW_SETUP;
-  else if (app->view == VIEW_SETUP) app->view = VIEW_MENU;
+  else if (app->view == VIEW_SETUP) menu_open(app);
 }
 
 void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t* fx) {
@@ -156,7 +156,7 @@ static void setup_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_
   if (strcmp(app->join_state, "joining")) app_wifi_setup(app, false, fx);
   else {
     LOG_I(TAG, "leaving the setup screen mid-join; setup closes when the join finishes");
-    app->view = VIEW_MENU;
+    menu_open(app);
   }
 }
 

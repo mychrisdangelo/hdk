@@ -208,6 +208,10 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     LOG_I(TAG, "session %.8s mode %s -> %s", s->id, s->mode[0] ? s->mode : "?", h->permission_mode);
     str_copy(s->mode, sizeof(s->mode), h->permission_mode);
   }
+  if (s->mode_next[0] && !strcmp(s->mode, s->mode_next)) {  // switched some other way (shift+tab): nothing to send
+    LOG_I(TAG, "session %.8s is already in %s: menu mode change dropped", s->id, s->mode);
+    s->mode_next[0] = 0;
+  }
   if (h->background_tasks >= 0) s->bg_tasks = (int16_t)h->background_tasks;
   switch (h->kind) {
     case HOOK_SESSION_START:

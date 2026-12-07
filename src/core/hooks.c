@@ -169,6 +169,28 @@ char* hook_reply_permission_allow(const char* suggestions_json) {
   return print_and_free(root);
 }
 
+char* hook_reply_permission_allow_mode(const char* suggestions_json, const char* mode) {
+  if (!mode || !mode[0]) return hook_reply_permission_allow(suggestions_json);
+  cJSON* root = cJSON_CreateObject();
+  cJSON* d = cJSON_AddObjectToObject(hso(root, "PermissionRequest"), "decision");
+  cJSON_AddStringToObject(d, "behavior", "allow");
+  cJSON* ups = suggestions_json ? cJSON_Parse(suggestions_json) : NULL;
+  if (suggestions_json && !cJSON_IsArray(ups)) {
+    LOG_W(TAG, "could not re-parse permission_suggestions; allow + mode only");
+    cJSON_Delete(ups);
+    ups = NULL;
+  }
+  if (!ups) ups = cJSON_CreateArray();
+  cJSON* m = cJSON_CreateObject();  // PermissionUpdate: switch this session's permission mode
+  cJSON_AddStringToObject(m, "type", "setMode");
+  cJSON_AddStringToObject(m, "mode", mode);
+  cJSON_AddStringToObject(m, "destination", "session");
+  cJSON_AddItemToArray(ups, m);
+  cJSON_AddItemToObject(d, "updatedPermissions", ups);
+  LOG_I(TAG, "allow + setMode %s (session)", mode);
+  return print_and_free(root);
+}
+
 char* hook_reply_permission_deny(const char* message, bool interrupt) {
   cJSON* root = cJSON_CreateObject();
   cJSON* d = cJSON_AddObjectToObject(hso(root, "PermissionRequest"), "decision");
