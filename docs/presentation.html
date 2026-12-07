@@ -120,7 +120,7 @@
   <h2>Joining takes one line</h2>
   <div class="cols">
     <ol class="big">
-      <li>Paste the Admin page's line into Terminal<br><span class="dim" style="font-size:18px">(or tell any Claude Code <i>"connect to my Tidbyt"</i>)</span></li>
+      <li>Paste the home page's line into Terminal<br><span class="dim" style="font-size:18px">(or tell any Claude Code <i>"connect to my Tidbyt"</i>)</span></li>
       <li>The Tidbyt shows <code>CONNECT MACBOOK? CODE 4821</code>; same code in Terminal → <span class="x">✕</span></li>
       <li>Hooks written. New sessions just show up.</li>
     </ol>
@@ -133,9 +133,9 @@
   <h2>The Tidbyt has a home page</h2>
   <div class="cols">
     <table>
-      <tr><td class="mono">Home</td><td>what it is, and a live mirror of the LED screen</td></tr>
-      <tr><td class="mono">Claude</td><td>"Connect this browser" → <span class="x">✕</span> on the controller → live sessions, <b>YES / NO</b> buttons for waiting prompts</td></tr>
-      <tr><td class="mono">Admin</td><td>the one-line connect / disconnect, the computers list (Remove), device info</td></tr>
+      <tr><td class="mono">Top</td><td>which Tidbyt (TIDBYT XXXX), its mode (WiFi / USB only), a live LED mirror</td></tr>
+      <tr><td class="mono">1–4</td><td>computers + their sessions · add (with a dry run) · remove · check</td></tr>
+      <tr><td class="mono">Below</td><td>"Connect this browser" → <span class="x">✕</span> → <b>YES / NO</b> for waiting prompts</td></tr>
     </table>
     <div>
       <p class="big"><code>http://claude-tidbyt.local/</code></p>
@@ -242,7 +242,7 @@
   <div class="kicker">deep dive · 5</div>
   <h2>Pairing: see the screen, hold the controller</h2>
   <div id="pair-seq"></div>
-  <p class="dim">Computers and browsers pair the same way. Each gets its own token (max 8, in NVS). Remove one from PS → COMPUTERS, the Admin page, or <code>connect.py --remove</code>.</p>
+  <p class="dim">Computers and browsers pair the same way. Each gets its own token (max 8, in NVS). Remove one from PS → COMPUTERS, the home page, or <code>connect.py --remove</code>.</p>
 </section>
 
 <section class="slide">

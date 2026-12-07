@@ -65,19 +65,19 @@ char* status_page_html(const app_t* app) {
            "code{color:#9cdcfe}</style></head><body><h1>&#10040; Claude Tidbyt</h1><div class=dim>");
   snprintf(tmp, sizeof(tmp), "v%s &middot; showing <b>%s</b> &middot; ", APP_VERSION, app_view_name(app->view));
   sb_s(&b, tmp);
+  sb_esc(&b, app->unit_name);
+  sb_s(&b, " &middot; <b>");
+  char title[24], detail[128];
+  app_net_mode_text(app, " \xc2\xb7 ", title, sizeof(title), detail, sizeof(detail));
+  sb_esc(&b, title);
+  sb_s(&b, "</b> &middot; ");
+  sb_esc(&b, detail);  // the SSID comes from the network: escaped
   if (app->net_ip[0]) {
-    sb_s(&b, "WiFi <code>");
+    sb_s(&b, " &middot; <code>");
     sb_esc(&b, app->net_ip);
     sb_s(&b, "</code>");
-    if (app->wifi_ssid[0]) {
-      sb_s(&b, " on ");
-      sb_esc(&b, app->wifi_ssid);
-    }
-  } else {
-    sb_s(&b, "WiFi ");
-    sb_esc(&b, app->net_state[0] ? app->net_state : "off");
   }
-  sb_s(&b, " &middot; USB link</div><h2 style='font-size:15px;margin:18px 0 6px'>Claude sessions</h2>");
+  sb_s(&b, "</div><h2 style='font-size:15px;margin:18px 0 6px'>Claude sessions</h2>");
   int shown = 0;
   for (int i = 0; i < APP_MAX_SESSIONS; i++) {
     const session_t* s = &app->sessions[i];

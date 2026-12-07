@@ -25,6 +25,10 @@ static const char* TAG = "wifi";
 #define BACKOFF_MAX_MS 30000
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static int radio_on(void);
+static void radio_off(void);
+static void mdns_unique_addrs(void);
+static bool s_radio;  // the radio is initialised (see radio_on)
 static net_info_t s_info;          // guarded by s_mux
 static esp_timer_handle_t s_retry;
 static uint32_t s_backoff_ms = BACKOFF_MIN_MS;
@@ -37,6 +41,10 @@ static char s_join_pass[65];
 static int s_join_fails;
 static bool s_have_creds;           // a network to (re)connect to
 static char s_saved_pass[65];       // current network's password (RAM only, never logged)
+static bool s_enabled = true;       // WIFI ON/OFF (NVS "off"); off = radio stays off
+static char s_unit[8];              // "2374"
+static char s_unique[32];           // "claude-tidbyt-2374"
+static bool s_friendly_lost;        // another unit holds claude-tidbyt.local (this radio session)
 
 #define NVS_NS "ctwifi"
 
@@ -68,6 +76,10 @@ void net_get_info(net_info_t* out) {
   taskENTER_CRITICAL(&s_mux);
   *out = s_info;
   taskEXIT_CRITICAL(&s_mux);
+  snprintf(out->unit, sizeof(out->unit), "%s", s_unit);
+  snprintf(out->mdns_host, sizeof(out->mdns_host), "%s", s_unique);
+  out->friendly = out->mdns && !s_friendly_lost;
+  out->friendly_taken = s_friendly_lost;
   if (out->state == NET_UP) {
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) out->rssi = ap.rssi;
@@ -133,14 +145,55 @@ static bool load_creds(char* ssid, size_t sn, char* pass, size_t pn) {
   return ok;
 }
 
+static void nvs_flag(const char* key, uint8_t v) {
+  nvs_handle_t h;
+  esp_err_t e = nvs_open(NVS_NS, NVS_READWRITE, &h);
+  if (e == ESP_OK) {
+    e = nvs_set_u8(h, key, v);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+  }
+  if (e == ESP_OK) ESP_LOGI(TAG, "saved %s=%u", key, v);
+  else ESP_LOGE(TAG, "saving %s=%u FAILED: %s", key, v, esp_err_to_name(e));
+}
+
+static uint8_t nvs_flag_get(const char* key) {
+  nvs_handle_t h;
+  uint8_t v = 0;
+  if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_get_u8(h, key, &v) != ESP_OK) v = 0;
+    nvs_close(h);
+  }
+  return v;
+}
+
+void net_unit_id(char* out, size_t n) {
+  if (!s_unit[0]) {
+    uint8_t mac[6] = {0};
+    esp_err_t e = esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    if (e != ESP_OK) ESP_LOGE(TAG, "read MAC: %s (unit id 0000)", esp_err_to_name(e));
+    snprintf(s_unit, sizeof(s_unit), "%02X%02X", mac[4], mac[5]);
+    snprintf(s_unique, sizeof(s_unique), "%s-%02x%02x", NET_HOSTNAME, mac[4], mac[5]);
+    ESP_LOGI(TAG, "this unit: TIDBYT %s (mDNS %s.local)", s_unit, s_unique);
+  }
+  snprintf(out, n, "%s", s_unit);
+}
+
 static void join_ok(void) {
   ESP_LOGI(TAG, "join '%s' OK", s_info.join_ssid);
   save_creds(s_info.join_ssid, s_join_pass);
   snprintf(s_saved_pass, sizeof(s_saved_pass), "%s", s_join_pass);
   memset(s_join_pass, 0, sizeof(s_join_pass));
   s_have_creds = true;
+  if (!s_enabled || nvs_flag_get("nobaked")) {  // a network that works = WiFi on (and a real network saved)
+    ESP_LOGI(TAG, "join OK: WiFi setting ON");
+    s_enabled = true;
+    nvs_flag("off", 0);
+    nvs_flag("nobaked", 0);
+  }
   taskENTER_CRITICAL(&s_mux);
   snprintf(s_info.saved_ssid, sizeof(s_info.saved_ssid), "%s", s_info.join_ssid);
+  s_info.enabled = true;
   taskEXIT_CRITICAL(&s_mux);
   set_join("ok");
   esp_timer_stop(s_close);
@@ -199,10 +252,32 @@ static void close_cb(void* arg) {
   net_setup(false);
 }
 
+// The unique name is a delegated mDNS host: it answers with the addresses we give it (v4 + the v6 link-local,
+// so a Mac's AAAA query gets an answer too and .local lookups stay fast). Called whenever an address arrives.
+static void mdns_unique_addrs(void) {
+  if (!s_info.mdns || s_friendly_lost) return;  // lost the friendly name: the unique one is the real hostname
+  static mdns_ip_addr_t a4, a6;  // static: this runs on the small sys_evt task; mdns copies the list
+  memset(&a4, 0, sizeof(a4));
+  memset(&a6, 0, sizeof(a6));
+  esp_netif_ip_info_t ii;
+  if (esp_netif_get_ip_info(s_sta, &ii) != ESP_OK || !ii.ip.addr) return;
+  a4.addr.type = ESP_IPADDR_TYPE_V4;
+  a4.addr.u_addr.ip4 = ii.ip;
+  esp_ip6_addr_t ll;
+  if (esp_netif_get_ip6_linklocal(s_sta, &ll) == ESP_OK) {
+    a6.addr.type = ESP_IPADDR_TYPE_V6;
+    a6.addr.u_addr.ip6 = ll;
+    a4.next = &a6;
+  }
+  esp_err_t e = mdns_delegate_hostname_set_address(s_unique, &a4);
+  if (e == ESP_OK) ESP_LOGI(TAG, "mDNS: %s.local -> " IPSTR "%s", s_unique, IP2STR(&ii.ip), a4.next ? " + ipv6" : "");
+  else ESP_LOGW(TAG, "mDNS: %s.local addresses: %s", s_unique, esp_err_to_name(e));
+}
+
 static void on_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
   (void)arg;
   if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-    if (s_have_creds) {
+    if (s_have_creds && s_enabled) {
       ESP_LOGI(TAG, "station started; connecting");
       set_state(NET_JOINING, "");
       esp_wifi_connect();
@@ -236,7 +311,7 @@ static void on_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
       ESP_LOGW(TAG, "join '%s' try %d: reason %d (%s)", s_info.join_ssid, s_join_fails, e->reason, reason_name(e->reason));
       return;
     }
-    if (!s_have_creds) return;
+    if (!s_have_creds || !s_enabled) return;
     set_state(NET_JOINING, "");
     ESP_LOGW(TAG, "disconnected: reason %d (%s), rssi %d; retry in %ums", e->reason, reason_name(e->reason), e->rssi,
              (unsigned)s_backoff_ms);
@@ -254,6 +329,7 @@ static void on_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
     s_info.retry_ms = 0;
     taskEXIT_CRITICAL(&s_mux);
     set_state(NET_UP, ip);
+    mdns_unique_addrs();
     if (!strcmp(s_info.join_state, "joining")) join_ok();
     wifi_ap_record_t ap = {0};
     esp_wifi_sta_get_ap_info(&ap);
@@ -268,6 +344,7 @@ static void on_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
   } else if (base == IP_EVENT && id == IP_EVENT_GOT_IP6) {
     ip_event_got_ip6_t* e = data;
     ESP_LOGI(TAG, "got ipv6: " IPV6STR, IPV62STR(e->ip6_info.ip));
+    mdns_unique_addrs();
   } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
     ESP_LOGW(TAG, "lost ip");
     set_state(NET_JOINING, "");
@@ -280,10 +357,18 @@ static void start_mdns(void) {
     ESP_LOGE(TAG, "mdns_init: %s", esp_err_to_name(e));
     return;
   }
-  mdns_hostname_set(NET_HOSTNAME);
-  mdns_instance_name_set("Claude Tidbyt");
-  mdns_txt_item_t txt[] = {{"api", "v1"}, {"version", APP_VERSION}, {"hooks", "/hooks"}};
-  e = mdns_service_add("Claude Tidbyt", NET_SERVICE, "_tcp", 80, txt, sizeof(txt) / sizeof(txt[0]));
+  s_friendly_lost = false;  // try for claude-tidbyt.local again each time the radio comes up
+  char unit[8];
+  net_unit_id(unit, sizeof(unit));
+  e = mdns_hostname_set(NET_HOSTNAME);
+  if (e != ESP_OK) ESP_LOGE(TAG, "mdns_hostname_set: %s", esp_err_to_name(e));
+  e = mdns_delegate_hostname_add(s_unique, NULL);  // addresses follow in mdns_unique_addrs()
+  if (e != ESP_OK) ESP_LOGE(TAG, "mDNS: adding %s.local failed: %s", s_unique, esp_err_to_name(e));
+  static char instance[32];
+  snprintf(instance, sizeof(instance), "Claude Tidbyt %s", unit);  // unique: no instance-name conflicts either
+  mdns_instance_name_set(instance);
+  mdns_txt_item_t txt[] = {{"api", "v1"}, {"version", APP_VERSION}, {"hooks", "/hooks"}, {"unit", unit}};
+  e = mdns_service_add(instance, NET_SERVICE, "_tcp", 80, txt, sizeof(txt) / sizeof(txt[0]));
   if (e != ESP_OK) {
     ESP_LOGE(TAG, "mdns_service_add: %s", esp_err_to_name(e));
     return;
@@ -291,11 +376,11 @@ static void start_mdns(void) {
   taskENTER_CRITICAL(&s_mux);
   s_info.mdns = true;
   taskEXIT_CRITICAL(&s_mux);
-  ESP_LOGI(TAG, "mDNS: %s.local + %s._tcp port 80", NET_HOSTNAME, NET_SERVICE);
+  ESP_LOGI(TAG, "mDNS: %s.local (own name) + %s.local (friendly, if no other Tidbyt has it) + %s._tcp port 80",
+           s_unique, NET_HOSTNAME, NET_SERVICE);
+  mdns_unique_addrs();
 }
 
-static int radio_on(void);
-static void radio_off(void);
 
 void net_get_scan(net_scan_t* out) {
   taskENTER_CRITICAL(&s_mux);
@@ -382,7 +467,7 @@ void net_setup(bool on) {
     s_info.setup_ssid[0] = s_info.setup_pass[0] = s_info.setup_ip[0] = 0;
     taskEXIT_CRITICAL(&s_mux);
     ESP_LOGI(TAG, "setup network OFF (%s)", esp_err_to_name(e));
-    if (!s_have_creds) radio_off();  // nothing to be on: give the RAM back to Bluetooth
+    if (!s_have_creds || !s_enabled) radio_off();  // nothing to be on: give the RAM back to Bluetooth
   }
 }
 
@@ -405,7 +490,6 @@ void net_join(const char* ssid, const char* password) {
 
 // The radio costs ~60KB of internal RAM (shared with Bluetooth + display), so it only runs when there's a
 // network to be on, or while the WiFi setup app is open. USB works either way.
-static bool s_radio;
 
 static int radio_on(void) {
   if (s_radio) return 0;
@@ -417,7 +501,7 @@ static int radio_on(void) {
   }
   esp_wifi_set_storage(WIFI_STORAGE_RAM);  // our own NVS keys, not the driver's
   esp_wifi_set_mode(WIFI_MODE_STA);
-  if (s_have_creds) sta_config(s_info.saved_ssid, s_saved_pass);
+  if (s_have_creds && s_enabled) sta_config(s_info.saved_ssid, s_saved_pass);
   if ((err = esp_wifi_start()) != ESP_OK) {
     ESP_LOGE(TAG, "esp_wifi_start: %s", esp_err_to_name(err));
     esp_wifi_deinit();
@@ -444,7 +528,8 @@ static void radio_off(void) {
   s_info.ip[0] = 0;
   taskEXIT_CRITICAL(&s_mux);
   set_state(NET_OFF, "");
-  ESP_LOGI(TAG, "radio OFF: no WiFi network saved; USB only (internal RAM free %u)",
+  ESP_LOGI(TAG, "radio OFF (%s): USB only (internal RAM free %u)",
+           !s_enabled ? "WiFi switched off" : "no WiFi network saved",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
@@ -463,7 +548,9 @@ int net_start(const char* baked_ssid, const char* baked_password) {
   }
   s_sta = esp_netif_create_default_wifi_sta();
   s_ap = esp_netif_create_default_wifi_ap();
-  esp_netif_set_hostname(s_sta, NET_HOSTNAME);
+  char unit[8];
+  net_unit_id(unit, sizeof(unit));
+  esp_netif_set_hostname(s_sta, s_unique);  // DHCP: the router lists each unit under its own name
   const esp_timer_create_args_t ta = {.callback = retry_cb, .name = "wifi_retry"};
   CHECK("retry timer", esp_timer_create(&ta, &s_retry));
   const esp_timer_create_args_t tc = {.callback = close_cb, .name = "wifi_setup_close"};
@@ -474,7 +561,10 @@ int net_start(const char* baked_ssid, const char* baked_password) {
 
   char ssid[33] = "";
   const char* src = "none";
+  s_enabled = !nvs_flag_get("off");
+  bool nobaked = nvs_flag_get("nobaked");
   if (load_creds(ssid, sizeof(ssid), s_saved_pass, sizeof(s_saved_pass))) src = "saved (setup page)";
+  else if (nobaked && baked_ssid && baked_ssid[0]) src = "none (FORGET WIFI: the .env network is ignored)";
   else if (baked_ssid && baked_ssid[0]) {
     snprintf(ssid, sizeof(ssid), "%s", baked_ssid);
     snprintf(s_saved_pass, sizeof(s_saved_pass), "%s", baked_password ? baked_password : "");
@@ -484,10 +574,88 @@ int net_start(const char* baked_ssid, const char* baked_password) {
   snprintf(s_info.saved_ssid, sizeof(s_info.saved_ssid), "%s", ssid);
   ESP_LOGI(TAG, "WiFi network: %s%s%s (source: %s)", s_have_creds ? "'" : "", s_have_creds ? ssid : "none",
            s_have_creds ? "'" : "", src);
+  taskENTER_CRITICAL(&s_mux);
+  s_info.enabled = s_enabled;
+  taskEXIT_CRITICAL(&s_mux);
+  if (!s_enabled) {
+    set_state(NET_OFF, "");
+    ESP_LOGI(TAG, "WiFi is switched OFF on the Tidbyt (PS → NETWORK → WIFI ON): radio stays off, USB only");
+    return 0;
+  }
   if (!s_have_creds) {
     set_state(NET_OFF, "");
-    ESP_LOGI(TAG, "radio stays OFF until a network is set up (menu → NETWORK → ✕); USB works");
+    ESP_LOGI(TAG, "radio stays OFF until a network is set up (PS → NETWORK → SET UP WIFI, or tb.py wifi); USB works");
     return 0;
   }
   return radio_on();
+}
+
+void net_enable(bool on) {
+  ESP_LOGI(TAG, "WIFI %s (from the Tidbyt's NETWORK menu)", on ? "ON" : "OFF");
+  s_enabled = on;
+  nvs_flag("off", on ? 0 : 1);
+  taskENTER_CRITICAL(&s_mux);
+  s_info.enabled = on;
+  taskEXIT_CRITICAL(&s_mux);
+  if (!on) {
+    if (s_info.setup) net_setup(false);  // radio_off follows from it
+    radio_off();
+    return;
+  }
+  if (!s_have_creds) {
+    ESP_LOGI(TAG, "WiFi on, but no network saved: set one up (NETWORK → SET UP WIFI, or tb.py wifi)");
+    return;
+  }
+  if (s_radio) {  // the setup network kept the radio on: join the saved network now
+    sta_config(s_info.saved_ssid, s_saved_pass);
+    set_state(NET_JOINING, "");
+    esp_err_t e = esp_wifi_connect();
+    if (e != ESP_OK) ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(e));
+    return;
+  }
+  if (radio_on()) ESP_LOGE(TAG, "WIFI ON: radio failed to start");
+}
+
+void net_forget(void) {
+  ESP_LOGI(TAG, "FORGET WIFI '%s' (from the Tidbyt's NETWORK menu; password never logged)", s_info.saved_ssid);
+  nvs_handle_t h;
+  esp_err_t e = nvs_open(NVS_NS, NVS_READWRITE, &h);
+  if (e == ESP_OK) {
+    nvs_erase_key(h, "ssid");
+    nvs_erase_key(h, "pass");
+    e = nvs_commit(h);
+    nvs_close(h);
+  }
+  if (e == ESP_OK) ESP_LOGI(TAG, "saved network erased from NVS");
+  else ESP_LOGE(TAG, "erasing the saved network FAILED: %s", esp_err_to_name(e));
+  nvs_flag("nobaked", 1);  // don't fall back to the .env network at the next boot
+  s_have_creds = false;
+  memset(s_saved_pass, 0, sizeof(s_saved_pass));
+  esp_timer_stop(s_retry);
+  taskENTER_CRITICAL(&s_mux);
+  s_info.saved_ssid[0] = 0;
+  taskEXIT_CRITICAL(&s_mux);
+  if (s_radio && !s_info.setup) {
+    esp_wifi_disconnect();
+    radio_off();
+  } else if (s_radio) {
+    esp_wifi_disconnect();
+    sta_config("", "");
+    set_state(NET_OFF, "");
+  }
+}
+
+void net_poll(void) {
+  if (!s_info.mdns || s_friendly_lost) return;
+  static char host[65];  // static: shell task stack is tight
+  if (mdns_hostname_get(host) != ESP_OK) return;
+  if (!strcmp(host, NET_HOSTNAME)) return;
+  // The responder lost the probe for claude-tidbyt.local and renamed itself (claude-tidbyt-2, …): another Tidbyt
+  // has the friendly name. Answer only our own unique name, as the real hostname (no confusing "-2" name).
+  ESP_LOGW(TAG, "mDNS: another Tidbyt answers %s.local (we were renamed '%s'): this unit is %s.local only",
+           NET_HOSTNAME, host, s_unique);
+  s_friendly_lost = true;
+  mdns_delegate_hostname_remove(s_unique);
+  esp_err_t e = mdns_hostname_set(s_unique);
+  if (e != ESP_OK) ESP_LOGE(TAG, "mdns_hostname_set(%s): %s", s_unique, esp_err_to_name(e));
 }

@@ -23,7 +23,11 @@ def test_health_without_token_is_minimal(net):
     assert status == 200 and body["ok"] and body["authed"] is False
     assert "sessions" not in body and "ip" not in body and "device" not in body
     full = json.loads(net.request("GET", "/api/v1/health")[1])
-    assert full["authed"] is True and full["wifi"] == "up" and full["ip"] and full["mdns"] == "claude-tidbyt.local"
+    assert full["authed"] is True and full["wifi"] == "up" and full["ip"] and full["mode"] == "wifi"
+    # each unit answers its own name; claude-tidbyt.local only while no other Tidbyt has it
+    assert full["mdns"].startswith("claude-tidbyt-") and full["mdns"].endswith(".local") and full["unit"].startswith("TIDBYT ")
+    assert full["mdns_alias"] in ("claude-tidbyt.local", "")
+    assert body["unit"] == full["unit"]  # the unit's name is public: tells two Tidbyts apart before pairing
 
 
 def test_unauthenticated_hooks_are_refused_at_once_and_never_shown(net):

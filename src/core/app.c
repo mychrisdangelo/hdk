@@ -67,6 +67,8 @@ void app_init(app_t* app, uint32_t now_ms) {
   app->decide_timeout_ms = APP_DEFAULT_DECIDE_TIMEOUT_MS;
   app->boot_ms = now_ms;
   str_copy(app->transport, sizeof(app->transport), "sim");
+  app->wifi_enabled = true;  // the device's default until the shell reports the saved setting
+  str_copy(app->unit_name, sizeof(app->unit_name), "TIDBYT");
   for (int k = 0; k < PAD_KIND_COUNT; k++) app->face_layout[k] = (uint8_t)padmap_default_layout((pad_kind_t)k);
   LOG_I(TAG, "app init (max %d sessions, %d pending, %d menu apps)", APP_MAX_SESSIONS, APP_MAX_PENDING, apps_count());
   app->menu_sel_at = -1;

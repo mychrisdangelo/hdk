@@ -1,6 +1,9 @@
-// NETWORK (info: how this Tidbyt is reachable) and WIFI SETUP (§4c, parked: the Tidbyt's own setup network).
-// Owns the network fields of app_t; the shell keeps them fresh with app_set_network / app_set_setup / app_set_scan.
-// Changing WiFi happens from the Mac (tb.py wifi over USB) or the setup page, never from the LAN.
+// NETWORK (how this Tidbyt is reachable + WIFI ON/OFF, SET UP WIFI, FORGET WIFI) and WIFI SETUP (§4c: the Tidbyt's
+// own setup network). Owns the network + unit fields of app_t; the shell keeps them fresh with app_set_network /
+// app_set_setup / app_set_scan / app_set_net_alias / app_set_wifi_enabled, and app_set_unit at boot.
+// WiFi changes happen on the Tidbyt (this menu), from the Mac over USB (tb.py wifi) or on the setup network —
+// never from the LAN.
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -62,7 +65,7 @@ void app_wifi_setup(app_t* app, bool on, fx_list_t* fx) {
   LOG_I(TAG, "WiFi setup %s requested", on ? "ON" : "OFF");
   fx_wifi(fx, on ? WIFI_SETUP_ON : WIFI_SETUP_OFF, NULL, NULL);
   if (on) app->view = VIEW_SETUP;
-  else if (app->view == VIEW_SETUP) menu_open(app);
+  else if (app->view == VIEW_SETUP) menu_open_network(app, MENU_NET_SETUP);  // back where SET UP WIFI was
 }
 
 void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t* fx) {
@@ -72,59 +75,227 @@ void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t
   fx_wifi(fx, WIFI_JOIN, ssid, password ? password : "");
 }
 
-// ---------------------------------------------------------------- NETWORK (menu row + info screen)
+// ---------------------------------------------------------------- unit identity + connection mode
 
-static bool in_menu(const app_t* app) { return app->net_state[0] != 0; }  // "" = this build/sim has no WiFi
+void app_set_unit(app_t* app, const char* id) {
+  str_copy(app->unit_id, sizeof(app->unit_id), id ? id : "");
+  if (app->unit_id[0]) snprintf(app->unit_name, sizeof(app->unit_name), "TIDBYT %s", app->unit_id);
+  else str_copy(app->unit_name, sizeof(app->unit_name), "TIDBYT");
+  LOG_I(TAG, "this unit: %s", app->unit_name);
+}
 
-// Home menu NETWORK row: "192.168.1.42" (green ⏺, fits 64px) / "WIFI JOINING" / "WIFI OFF".
-static void row(const app_t* app, char* out, size_t n, glyph_t* g, rgb_t* c) {
-  *g = GLYPH_DOT;
-  if (!strcmp(app->net_state, "setup")) {
-    snprintf(out, n, "WIFI SETUP ON");
-    *c = C_YELLOW;
-  } else if (app->net_ip[0]) {
-    snprintf(out, n, "%s", app->net_ip);
-    *c = C_GREEN;
-  } else if (!strcmp(app->net_state, "joining")) {
-    snprintf(out, n, "WIFI JOINING");
-    *c = C_AMBER;
-  } else {
-    snprintf(out, n, "WIFI OFF");
-    *c = C_DIM;
+void app_set_net_alias(app_t* app, const char* alias, bool taken) {
+  if (!alias) alias = "";
+  if (strcmp(app->net_alias, alias) || app->net_alias_taken != taken)
+    LOG_I(TAG, "friendly name: %s",
+          alias[0] ? alias : taken ? "taken by another Tidbyt (this one answers only its own name)" : "-");
+  str_copy(app->net_alias, sizeof(app->net_alias), alias);
+  app->net_alias_taken = taken;
+}
+
+void app_set_wifi_enabled(app_t* app, bool on) {
+  if (app->wifi_enabled != on) LOG_I(TAG, "WiFi setting: %s", on ? "ON" : "OFF (USB only)");
+  app->wifi_enabled = on;
+}
+
+void app_wifi_enable(app_t* app, bool on, fx_list_t* fx) {
+  LOG_I(TAG, "WIFI %s chosen on the Tidbyt%s", on ? "ON" : "OFF",
+        on ? "" : ": USB only from now on (saved), radio free for Bluetooth");
+  app->wifi_enabled = on;
+  fx_wifi(fx, on ? WIFI_ON : WIFI_OFF, NULL, NULL);
+  fx_pad(fx, app->lightbar, 60);
+}
+
+void app_wifi_forget(app_t* app, fx_list_t* fx) {
+  LOG_I(TAG, "FORGET WIFI '%s' chosen on the Tidbyt: USB only until it is set up again", app->wifi_ssid);
+  app->wifi_ssid[0] = 0;  // the shell confirms it through app_set_setup
+  fx_wifi(fx, WIFI_FORGET, NULL, NULL);
+  fx_pad(fx, app->lightbar, 60);
+}
+
+net_mode_t app_net_mode(const app_t* app) {
+  if (!app->net_state[0]) return NET_MODE_NONE;
+  if (!strcmp(app->net_state, "setup")) return NET_MODE_SETUP;
+  if (!strcmp(app->net_state, "up") || !strcmp(app->net_state, "joining")) return NET_MODE_WIFI;
+  return NET_MODE_USB;
+}
+
+const char* app_net_mode_id(net_mode_t m) {
+  switch (m) {
+    case NET_MODE_WIFI: return "wifi";
+    case NET_MODE_USB: return "usb";
+    case NET_MODE_SETUP: return "setup";
+    default: return "none";
   }
 }
 
+void app_net_mode_text(const app_t* app, const char* sep, char* title, size_t tn, char* detail, size_t dn) {
+  switch (app_net_mode(app)) {
+    case NET_MODE_WIFI:
+      snprintf(title, tn, "WiFi");
+      if (app->net_ip[0]) snprintf(detail, dn, "%s%sopen to computers on this network", app->wifi_ssid, sep);
+      else snprintf(detail, dn, "%s%sconnecting...", app->wifi_ssid[0] ? app->wifi_ssid : "WiFi", sep);
+      break;
+    case NET_MODE_USB:
+      snprintf(title, tn, "USB only");
+      snprintf(detail, dn, "this Mac (bridge)%sfor debugging%s%s", sep, sep,
+               !app->wifi_enabled ? "WiFi is off" : app->wifi_ssid[0] ? "WiFi not connected" : "no WiFi set up");
+      break;
+    case NET_MODE_SETUP:
+      snprintf(title, tn, "Setting up WiFi");
+      if (app->setup_ssid[0]) snprintf(detail, dn, "join %s%spassword on the Tidbyt", app->setup_ssid, sep);
+      else snprintf(detail, dn, "starting the setup network...");
+      break;
+    default:
+      snprintf(title, tn, "Simulator");
+      snprintf(detail, dn, "direct HTTP%sno WiFi in this build", sep);
+      break;
+  }
+}
+
+static rgb_t mode_colour(const app_t* app) {
+  switch (app_net_mode(app)) {
+    case NET_MODE_WIFI: return app->net_ip[0] ? C_GREEN : C_AMBER;
+    case NET_MODE_USB: return C_AMBER;
+    case NET_MODE_SETUP: return C_YELLOW;
+    default: return C_DIM;
+  }
+}
+
+// ---------------------------------------------------------------- NETWORK (menu row → NETWORK level → details)
+
+static bool in_menu(const app_t* app) { return app->net_state[0] != 0; }  // "" = this build/sim has no WiFi
+
+// Home menu NETWORK row: the mode in a word or two ("WIFI HOMENET" / "USB ONLY - WIFI OFF" / "WIFI SETUP ON").
+static void row(const app_t* app, char* out, size_t n, glyph_t* g, rgb_t* c) {
+  *g = GLYPH_DOT;
+  *c = mode_colour(app);
+  switch (app_net_mode(app)) {
+    case NET_MODE_SETUP: snprintf(out, n, "WIFI SETUP ON"); break;
+    case NET_MODE_WIFI:
+      if (app->net_ip[0]) snprintf(out, n, "WIFI %s", app->wifi_ssid[0] ? app->wifi_ssid : app->net_ip);
+      else snprintf(out, n, "WIFI CONNECTING");
+      break;
+    default:
+      snprintf(out, n, "USB ONLY - %s", !app->wifi_enabled ? "WIFI OFF" : app->wifi_ssid[0] ? "NO WIFI" : "NO WIFI SET UP");
+      break;
+  }
+  for (char* p = out; *p; p++) *p = (char)toupper((unsigned char)*p);
+}
+
+// ✕ on NETWORK: its own menu level (status · WIFI ON/OFF · SET UP WIFI · FORGET WIFI). Never touches the radio.
 static void open(app_t* app, uint32_t now, fx_list_t* fx) {
   (void)now;
   (void)fx;
-  // Info only. The phone setup network is parked (§4a): it pauses the controller and phones can't join it
-  // reliably; WiFi comes from the Mac over USB (tb.py wifi).
-  LOG_I(TAG, "menu → NETWORK info (wifi=%s ip=%s)", app->net_state, app->net_ip[0] ? app->net_ip : "-");
-  app->view = VIEW_NET;
+  LOG_I(TAG, "menu → NETWORK (mode %s, wifi=%s ip=%s)", app_net_mode_id(app_net_mode(app)), app->net_state,
+        app->net_ip[0] ? app->net_ip : "-");
+  menu_open_network(app, MENU_NET_STATUS);
+}
+
+int network_menu_items(const app_t* app, menu_item_t* out, int max) {
+  int n = 0;
+#define ADD(k) \
+  if (n < max) out[n++] = (menu_item_t){.kind = (k), .session = -1}
+  if (app->menu_level == MENU_LEVEL_FORGET) {
+    ADD(MENU_FORGET_NO);
+    ADD(MENU_FORGET_YES);
+    return n;
+  }
+  const bool saved = app->wifi_ssid[0] != 0;
+  ADD(MENU_NET_STATUS);
+  if (saved || !app->wifi_enabled) ADD(MENU_NET_WIFI);  // nothing saved and on: SET UP WIFI is the way
+  ADD(MENU_NET_SETUP);
+  if (saved) ADD(MENU_NET_FORGET);
+#undef ADD
+  return n;
+}
+
+void network_row_look(const app_t* app, const menu_item_t* it, char* label, size_t n, glyph_t* g, rgb_t* c) {
+  *g = GLYPH_DOT;
+  *c = C_DIM;
+  char title[24], detail[96];
+  switch (it->kind) {
+    case MENU_NET_STATUS:
+      app_net_mode_text(app, " - ", title, sizeof(title), detail, sizeof(detail));
+      snprintf(label, n, "%s - %s", title, detail);
+      *c = mode_colour(app);
+      break;
+    case MENU_NET_WIFI:
+      *g = app->wifi_enabled ? GLYPH_CHECK : GLYPH_DOT;
+      *c = app->wifi_enabled ? C_GREEN : C_FAINT;
+      snprintf(label, n, app->wifi_enabled ? "WIFI ON" : "WIFI OFF - USB ONLY");
+      break;
+    case MENU_NET_SETUP:
+      *g = GLYPH_CHEVRON;
+      *c = C_BLUE;
+      snprintf(label, n, app->wifi_ssid[0] ? "CHANGE WIFI" : "SET UP WIFI");
+      break;
+    case MENU_NET_FORGET:
+      *c = C_RED;
+      snprintf(label, n, "FORGET WIFI");
+      break;
+    case MENU_FORGET_NO:
+      *g = GLYPH_CHEVRON;
+      *c = C_GREEN;
+      snprintf(label, n, "NO - KEEP IT");
+      break;
+    case MENU_FORGET_YES:
+      *c = C_RED;
+      snprintf(label, n, "YES - FORGET %s", app->wifi_ssid);
+      break;
+    default: label[0] = 0; break;
+  }
+}
+
+void network_choose(app_t* app, const menu_item_t* it, uint32_t now, fx_list_t* fx) {
+  (void)now;
+  switch (it->kind) {
+    case MENU_NET_STATUS:
+      LOG_I(TAG, "NETWORK → details");
+      app->view = VIEW_NET;
+      break;
+    case MENU_NET_WIFI: app_wifi_enable(app, !app->wifi_enabled, fx); break;
+    case MENU_NET_SETUP: app_wifi_setup(app, true, fx); break;
+    case MENU_NET_FORGET: menu_push_forget(app); break;
+    case MENU_FORGET_NO:
+      LOG_I(TAG, "FORGET WIFI? no: kept '%s'", app->wifi_ssid);
+      menu_pop(app);
+      break;
+    case MENU_FORGET_YES:
+      app_wifi_forget(app, fx);
+      menu_pop(app);
+      break;
+    default: break;
+  }
 }
 
 static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
   (void)held;
   (void)now;
   (void)fx;
-  if (b == BTN_CIRCLE) menu_open(app);
+  if (b == BTN_CIRCLE) menu_open_network(app, MENU_NET_STATUS);  // back to the NETWORK level
 }
 
-// NETWORK: how this Tidbyt is reachable. Changing WiFi happens from the Mac: tb.py wifi (over USB).
+// NETWORK details: which Tidbyt, how it's reached, its name on the network.
+//   TIDBYT 2374                         header (this unit)
+//   WIFI HOMENET                        mode (green; amber USB ONLY / connecting; yellow SETTING UP WIFI)
+//   192.168.1.42 CLAUDE-TIDBYT-2374...  what computers use (scrolls); USB: THIS MAC (BRIDGE) - FOR DEBUGGING
+//   ○ BACK
 static void render(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(15, 45, 70));
-  glyph_draw(fb, 1, 1, GLYPH_DOT, C_BLUE);
-  text_draw(fb, 8, 1, "NETWORK", C_WHITE);
-  char line[96];
-  if (app->net_ip[0]) {
-    snprintf(line, sizeof(line), "WIFI %s", app->wifi_ssid[0] ? app->wifi_ssid : "");
-    text_ticker(fb, 0, 9, 64, line, C_GREEN, now);
-    text_ticker(fb, 0, 17, 64, app->net_ip, C_CYAN, now);
-  } else {
-    snprintf(line, sizeof(line), "WIFI %s", !strcmp(app->net_state, "joining") ? "JOINING..." : "OFF - USB ONLY");
-    text_ticker(fb, 0, 9, 64, line, C_DIM, now);
-    text_ticker(fb, 0, 17, 64, "SET IT FROM THE MAC: TB.PY WIFI", C_FAINT, now);
-  }
+  glyph_draw(fb, 1, 1, GLYPH_DOT, mode_colour(app));
+  text_draw(fb, 8, 1, app->unit_name, C_WHITE);
+  char title[24], detail[96], line[160];
+  app_net_mode_text(app, " - ", title, sizeof(title), detail, sizeof(detail));
+  net_mode_t m = app_net_mode(app);
+  if (m == NET_MODE_WIFI) snprintf(line, sizeof(line), "%s %s", title, app->wifi_ssid);
+  else snprintf(line, sizeof(line), "%s", title);
+  text_ticker(fb, 0, 9, 64, line, mode_colour(app), now);
+  if (m == NET_MODE_WIFI && app->net_ip[0])
+    snprintf(line, sizeof(line), "%s %s%s%s - OPEN TO COMPUTERS ON THIS NETWORK", app->net_ip, app->net_host,
+             app->net_alias[0] ? " + " : "", app->net_alias);
+  else snprintf(line, sizeof(line), "%s", detail);
+  text_ticker(fb, 0, 17, 64, line, m == NET_MODE_WIFI ? C_CYAN : C_DIM, now);
   ui_role_btn(app, fb, 0, 25, BTN_CIRCLE, C_RED);
   text_draw(fb, 7, 25, "BACK", C_FAINT);
 }

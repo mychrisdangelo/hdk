@@ -32,6 +32,10 @@ static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
   rgb_t wc = C_BLUE;
   if (app->net_ip[0]) snprintf(where, sizeof(where), "%s  %s", app->net_ip, app->net_host);  // IP first: fits unscrolled
   else if (!strcmp(app->net_state, "joining")) snprintf(where, sizeof(where), "USB - WIFI JOINING...");
+  else if (!strcmp(app->net_state, "off")) {
+    snprintf(where, sizeof(where), "USB ONLY - %s", app->wifi_enabled ? "NO WIFI" : "WIFI OFF");
+    wc = C_AMBER;
+  }
   else if (!strcmp(app->net_state, "setup")) {
     snprintf(where, sizeof(where), "USB - WIFI SETUP ON");
     wc = C_YELLOW;
@@ -39,7 +43,10 @@ static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
   text_ticker(fb, 0, 17, 64, where, wc, now);
   char menu[24];
   snprintf(menu, sizeof(menu), "%s = MENU", ui_role_name(app, BTN_PS));
-  text_draw(fb, 0, 25, menu, C_FAINT);
+  int mw = text_draw(fb, 0, 25, menu, C_FAINT);
+  // which Tidbyt this is (two on one network), right-aligned when it fits beside the menu hint
+  if (app->unit_id[0] && mw + 4 + text_width(app->unit_id) <= 64)
+    text_draw(fb, 64 - text_width(app->unit_id), 25, app->unit_id, C_DIM);
 }
 
 // Claude Code's permission mode, as its terminal footer shows it ("⏵⏵ auto mode on", "⏸ plan mode on").

@@ -87,18 +87,20 @@ void overlay_tick(app_t* app, uint32_t now) {
   }
 }
 
-// CONNECT <COMPUTER>?  A computer asked to use this Tidbyt; the code matches the one it shows. ✕ yes · ○ no.
+// CONNECT <COMPUTER>?  (header: TIDBYT 2374 when the unit is known) A computer asked to use this Tidbyt; the code matches the one it shows. ✕ yes · ○ no.
 static void view_connect(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(20, 50, 90));
-  text_draw(fb, 1, 1, "CONNECT?", C_WHITE);
+  // With a known unit the header names THIS Tidbyt (two on one network: you see which one is asking).
+  text_draw(fb, 1, 1, app->unit_id[0] ? app->unit_name : "CONNECT?", C_WHITE);
   int left = (int)((int32_t)(app->pair.deadline - now) + 999) / 1000;
   if (left < 0) left = 0;
   if (left > (int)(APP_PAIR_TTL_MS / 1000)) left = (int)(APP_PAIR_TTL_MS / 1000);
   char n[8];
   snprintf(n, sizeof(n), "%d", left);
   text_draw(fb, 63 - text_width(n), 1, n, C_DIM);
-  char name[32];
-  snprintf(name, sizeof(name), "%s", app->pair.name);
+  char name[40];
+  if (app->unit_id[0]) snprintf(name, sizeof(name), "CONNECT %s?", app->pair.name);
+  else snprintf(name, sizeof(name), "%s", app->pair.name);
   for (char* c = name; *c; c++) *c = (char)toupper((unsigned char)*c);
   text_ticker(fb, 0, 9, 64, name, C_WHITE, now);
   text_draw(fb, 0, 17, "CODE", C_DIM);

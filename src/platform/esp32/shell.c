@@ -96,8 +96,10 @@ static bool s_pair_open;  // PAIR CONTROLLER app is open
 static void sync_net(void) {
   net_info_t ni;
   net_get_info(&ni);
-  char host[32] = "";
-  if (ni.mdns) snprintf(host, sizeof(host), "%s.local", NET_HOSTNAME);
+  char host[48] = "";  // this unit's own name: claude-tidbyt-2374.local (what other computers should use)
+  if (ni.mdns) snprintf(host, sizeof(host), "%s.local", ni.mdns_host);
+  app_set_net_alias(&s_app, ni.friendly ? NET_HOSTNAME ".local" : "", ni.friendly_taken);
+  app_set_wifi_enabled(&s_app, ni.enabled);
   app_set_setup(&s_app, ni.setup_ssid, ni.setup_pass, ni.setup_ip, ni.saved_ssid, ni.join_state, ni.join_ssid);
   static net_scan_t sc;
   net_get_scan(&sc);
@@ -204,11 +206,18 @@ static void run_effects(fx_list_t* fx) {
       sync_net();
       continue;
     }
-    if (f->kind == FX_WIFI) {  // §4c: setup network on/off, or try a network (password in body, never logged)
-      ESP_LOGI(TAG, "wifi op %s%s%s", f->wifi_op == WIFI_SETUP_ON ? "setup on" : f->wifi_op == WIFI_SETUP_OFF ? "setup off" : "join ",
-               f->wifi_op == WIFI_JOIN ? f->ssid : "", "");
-      if (f->wifi_op == WIFI_JOIN) net_join(f->ssid, f->body ? f->body : "");
-      else net_setup(f->wifi_op == WIFI_SETUP_ON);
+    if (f->kind == FX_WIFI) {  // §4c setup network / join (password in body, never logged); NETWORK menu ON/OFF/FORGET
+      static const char* const OPS[] = {"setup on", "setup off", "join", "wifi on", "wifi off", "forget"};
+      ESP_LOGI(TAG, "wifi op %s%s%s", (unsigned)f->wifi_op < 6 ? OPS[f->wifi_op] : "?", f->wifi_op == WIFI_JOIN ? " " : "",
+               f->wifi_op == WIFI_JOIN ? f->ssid : "");
+      switch (f->wifi_op) {
+        case WIFI_JOIN: net_join(f->ssid, f->body ? f->body : ""); break;
+        case WIFI_SETUP_ON: net_setup(true); break;
+        case WIFI_SETUP_OFF: net_setup(false); break;
+        case WIFI_ON: net_enable(true); break;
+        case WIFI_OFF: net_enable(false); break;
+        case WIFI_FORGET: net_forget(); break;
+      }
       sync_net();
       continue;
     }
@@ -335,6 +344,7 @@ static void update_health(void) {
   http_wifi_stats(&hs);
   display_stats_t ds;
   display_stats(&ds);
+  net_poll();  // lost claude-tidbyt.local to another Tidbyt? (mDNS)
   sync_net();
   snprintf(s_app.health_extra, sizeof(s_app.health_extra),
            "{\"heap_internal\":%u,\"heap_psram\":%u,\"heap_min_internal\":%u,\"pad\":%s,\"battery\":%u,"
@@ -409,6 +419,11 @@ int shell_start(const char* token, const char* transport_label) {
   cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
   cJSON_InitHooks(&hooks);
   app_init(&s_app, now_ms());
+  {
+    char unit[8];
+    net_unit_id(unit, sizeof(unit));  // MAC → "2374": TIDBYT 2374 on screens, health and the page
+    app_set_unit(&s_app, unit);
+  }
   s_app.rng = esp_random;  // hardware RNG (true random while the radio is on) for pairing tokens
   clients_load();
   for (int k = 0; k < PAD_KIND_COUNT; k++) {  // CONTROLLER SETTINGS: saved face layouts per controller kind

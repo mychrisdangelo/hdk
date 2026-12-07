@@ -195,6 +195,7 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   LOG_I(TAG, "req %u %s %s (%u bytes) host=%s%s", (unsigned)req->req_id, req->method, req->path,
         (unsigned)req->body_len, req->host ? req->host : "-", req->trusted ? " [trusted link]" : "");
   const bool authed = auth_request_ok(app, req);
+  if (authed && req->token) pair_touch(app, req->token, now);  // "last seen" per computer
   if (get && !strcmp(req->path, "/api/v1/health")) {
     reply_json(fx, req->req_id, 200, api_health_json(app, now, authed && !req->setup_link));
     return;

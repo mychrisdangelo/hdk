@@ -97,6 +97,7 @@ int pair_poll(app_t* app, const char* id, uint32_t now, char* out, size_t n, fx_
     snprintf(c->name, sizeof(c->name), "%s", p->name);
     memcpy(c->token, p->token, sizeof(c->token));
     c->seq = ++app->client_seq;
+    app->client_seen[slot] = 0;
     fx_clients_save(fx);
     snprintf(out, n, "{\"state\":\"approved\",\"token\":\"%s\",\"name\":\"%s\"}", p->token, p->name);
     LOG_I(TAG, "'%s' connected (computer %d of %d; token handed over, not logged)", p->name, pair_client_count(app),
@@ -162,6 +163,7 @@ void pair_forget(app_t* app, int idx, fx_list_t* fx) {
   LOG_I(TAG, "removed computer '%s' (its token stops working now)", app->clients[idx].name);
   prompts_poll_release_host(app, app->clients[idx].name, "computer removed", fx);
   memset(&app->clients[idx], 0, sizeof(app->clients[idx]));
+  app->client_seen[idx] = 0;
   fx_clients_save(fx);
 }
 
@@ -175,4 +177,11 @@ void pair_load(app_t* app, const client_t* clients, int n) {
     k++;
   }
   LOG_I(TAG, "%d approved computer(s) loaded", k);
+}
+
+void pair_touch(app_t* app, const char* token, uint32_t now) {
+  int slot = pair_client_for_token(app, token);
+  if (slot < 0) return;
+  if (!app->client_seen[slot]) LOG_I(TAG, "computer '%s' is here (first request since boot)", app->clients[slot].name);
+  app->client_seen[slot] = now ? now : 1;  // 0 = never
 }

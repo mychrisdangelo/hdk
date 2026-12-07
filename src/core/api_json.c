@@ -19,19 +19,22 @@ static char* dup_str(const char* s) {
 }
 
 char* api_health_json(const app_t* app, uint32_t now, bool authed) {
-  CORE_PSRAM_BSS static char buf[1536];  // static: the core runs on one task, whose stack is small (device: shell, 8-10 KB)
+  CORE_PSRAM_BSS static char buf[1792];  // static: the core runs on one task, whose stack is small (device: shell, 8-10 KB)
   if (!authed) {  // anyone on the LAN may ask "are you there?" — nothing more
-    snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"version\":\"%s\",\"auth\":true,"
-             "\"authed\":false,\"pair\":1}", APP_VERSION);
+    // "unit" too: with two Tidbyts on one network, a computer can tell which one answered before pairing.
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"claude-tidbyt\",\"unit\":\"%s\",\"api\":1,\"version\":\"%s\","
+             "\"auth\":true,\"authed\":false,\"pair\":1}", app->unit_name, APP_VERSION);
     return dup_str(buf);
   }
-  char net[96] = "";
+  char net[200] = "";
   if (app->net_state[0])
-    snprintf(net, sizeof(net), ",\"wifi\":\"%s\",\"ip\":\"%s\",\"mdns\":\"%s\"", app->net_state, app->net_ip, app->net_host);
+    snprintf(net, sizeof(net), ",\"wifi\":\"%s\",\"wifi_on\":%s,\"ip\":\"%s\",\"mdns\":\"%s\",\"mdns_alias\":\"%s\"",
+             app->net_state, app->wifi_enabled ? "true" : "false", app->net_ip, app->net_host, app->net_alias);
   snprintf(buf, sizeof(buf),
-           "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"version\":\"%s\",\"transport\":\"%s\",\"uptime_ms\":%u,"
+           "{\"ok\":true,\"name\":\"claude-tidbyt\",\"unit\":\"%s\",\"unit_id\":\"%s\",\"mode\":\"%s\",\"api\":1,"
+           "\"version\":\"%s\",\"transport\":\"%s\",\"uptime_ms\":%u,"
            "\"sessions\":%d,\"pending\":%d,\"auth\":%s,\"authed\":true,\"pair\":1%s%s%s}",
-           APP_VERSION, app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
+           app->unit_name, app->unit_id, app_net_mode_id(app_net_mode(app)), APP_VERSION, app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
            app->token[0] ? "true" : "false", net, app->health_extra[0] ? ",\"device\":" : "", app->health_extra);
   return dup_str(buf);
 }
@@ -119,7 +122,9 @@ char* api_wifi_json(const app_t* app) {
   cJSON_AddStringToObject(root, "ip", app->net_ip);
   cJSON_AddStringToObject(root, "host", app->net_host);
   cJSON_AddStringToObject(root, "saved", app->wifi_ssid);
-  cJSON_AddStringToObject(root, "join", app->join_state);
+  cJSON_AddBoolToObject(root, "wifi_on", app->wifi_enabled);
+  cJSON_AddStringToObject(root, "mode", app_net_mode_id(app_net_mode(app)));
+  cJSON_AddStringToObject(root, "join",app->join_state);
   cJSON_AddStringToObject(root, "join_ssid", app->join_ssid);
   cJSON* nets = cJSON_AddArrayToObject(root, "networks");
   for (int i = 0; i < app->n_scan; i++) {

@@ -3,9 +3,15 @@
 // with exponential backoff; the shell polls net_get_info() to show the IP and report it in /api/v1/health.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
-#define NET_HOSTNAME "claude-tidbyt"  // → claude-tidbyt.local
+// Names on the network (mDNS). Every unit answers its own name, claude-tidbyt-<unit>.local (unit = last 4 hex
+// digits of the MAC, as in the setup network CLAUDE-TIDBYT-2374): unique, so hooks use it. The friendly
+// claude-tidbyt.local is the mDNS responder's probed + defended hostname: the first Tidbyt on a network keeps it;
+// a second one loses the probe (ESP-IDF mdns renames it "claude-tidbyt-2"), net_poll() notices and switches that
+// unit to answering only its own name. Delegated names are never probed, so the unique one is the delegate.
+#define NET_HOSTNAME "claude-tidbyt"  // → claude-tidbyt.local (friendly; only one unit per network holds it)
 #define NET_SERVICE "_claude-tidbyt"  // mDNS service _claude-tidbyt._tcp
 
 typedef enum { NET_OFF, NET_JOINING, NET_UP } net_state_t;
@@ -24,6 +30,11 @@ typedef struct {
   char saved_ssid[33];     // network we'd join (NVS, else baked); "" = none
   char join_state[12];     // "" | "joining" | "ok" | "failed"
   char join_ssid[33];
+  bool enabled;            // WIFI ON/OFF setting (NVS); off = radio off, USB only
+  char unit[8];            // "2374"
+  char mdns_host[40];      // "claude-tidbyt-2374" (this unit's own name, without .local)
+  bool friendly;           // also answers claude-tidbyt.local right now
+  bool friendly_taken;     // lost claude-tidbyt.local to another Tidbyt (mDNS probe conflict)
 } net_info_t;
 
 #define NET_SCAN_MAX 12
@@ -43,3 +54,10 @@ void net_get_scan(net_scan_t* out);
 uint32_t net_setup_ip4(void);                           // setup network's IPv4 (network order) while on, else 0
 void net_get_info(net_info_t* out);  // any task
 const char* net_state_name(net_state_t s);  // "off" / "joining" / "up"
+void net_unit_id(char* out, size_t n);       // "2374" from the MAC (works before net_start)
+// WIFI ON/OFF from the Tidbyt's NETWORK menu: saved in NVS; off = radio off (USB only, RAM back to Bluetooth).
+void net_enable(bool on);
+// FORGET WIFI: erases the saved network and ignores one baked in from .env until a join works again.
+void net_forget(void);
+// Shell task, ~1/s: notices when the mDNS responder lost claude-tidbyt.local to another unit (see above).
+void net_poll(void);
