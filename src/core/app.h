@@ -108,7 +108,7 @@ typedef struct {
   uint32_t forgot_at;  // when pairings were last forgotten (screen confirms for a few seconds)
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
   uint32_t pad_hz;     // controller reports/s
-  char health_extra[768];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
+  char health_extra[1024];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
   // Network, kept fresh by the shell. net_state "" = this build/sim has no WiFi (no NETWORK row, no IP shown).
   char net_state[12];  // "off" | "joining" | "up" | "setup" (the Tidbyt's own setup network is on)
   char net_ip[16];     // dotted quad while up, else ""

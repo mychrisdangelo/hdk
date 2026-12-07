@@ -8,3 +8,6 @@ idf_component_register(
   INCLUDE_DIRS "." "platform/esp32"
   REQUIRES bluepad32 btstack HUB75 nvs_flash esp_timer json esp_driver_uart vfs
            esp_wifi esp_netif esp_event esp_http_server)
+
+# display.cpp: turn the HUB75 driver's busy-wait in flipDMABuffer() into a sleeping poll (see the comment there).
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=i2s_parallel_is_previous_buffer_free")

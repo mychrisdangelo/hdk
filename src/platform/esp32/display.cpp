@@ -1,6 +1,13 @@
 #include "display.h"
 
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+static const char *TAG = "display";
 
 
 #ifdef TIDBYT_GEN2
@@ -39,7 +46,7 @@
 #define CLK 33
 #endif
 
-static MatrixPanel_I2S_DMA *_matrix;
+static MatrixPanel_I2S_DMA *_matrix;  // NULL until display_initialize() succeeds
 
 int display_initialize() {
   // Initialize the panel.
@@ -63,14 +70,17 @@ int display_initialize() {
                          invert_clock_phase       // invert clock phase
   );
 
-  _matrix = new MatrixPanel_I2S_DMA(mxconfig);
+  MatrixPanel_I2S_DMA *m = new MatrixPanel_I2S_DMA(mxconfig);
 
   // Set brightness and clear the screen.
-  _matrix->setBrightness8(DISPLAY_DEFAULT_BRIGHTNESS);
-  if (!_matrix->begin()) {
+  m->setBrightness8(DISPLAY_DEFAULT_BRIGHTNESS);
+  if (!m->begin()) {
+    ESP_LOGE(TAG, "HUB75 begin() failed (DMA memory?)");
     return 1;
   }
+  _matrix = m;
   _matrix->fillScreenRGB888(0, 0, 0);
+  ESP_LOGI(TAG, "HUB75 64x32 up: panel refresh %d Hz, double-buffered", _matrix->calculated_refresh_rate);
 
   return 0;
 }
@@ -96,3 +106,42 @@ void display_draw(const uint8_t *pix, int width, int height,
 }
 
 void display_clear() { _matrix->fillScreenRGB888(0, 0, 0); }
+
+// ---------------------------------------------------------------- flip without spinning
+// MatrixPanel_I2S_DMA::flipDMABuffer() (inline, in the library header) waits for the panel scan to wrap *twice*
+// with `while (!i2s_parallel_is_previous_buffer_free()) {}` — a busy loop of 1.5 refresh periods on average
+// (~10 ms at ~150 Hz) per frame, burning the render core. The linker wraps that poll (src/CMakeLists.txt:
+// -Wl,--wrap=i2s_parallel_is_previous_buffer_free) so each "not yet" sleeps one tick instead: same flip timing
+// (to within 1 ms, far inside one scan period), the CPU is free for HTTP and the app meanwhile.
+extern "C" bool __real_i2s_parallel_is_previous_buffer_free();
+extern "C" bool __wrap_i2s_parallel_is_previous_buffer_free() {
+  if (__real_i2s_parallel_is_previous_buffer_free()) return true;
+  vTaskDelay(1);
+  return __real_i2s_parallel_is_previous_buffer_free();
+}
+
+// ---------------------------------------------------------------- timed push
+static display_stats_t s_stats;  // render task only (display_stats is called from the same task)
+
+void display_push(const uint8_t *rgb) {
+  if (!_matrix) return;  // headless (display failed to start): the API still works
+  int64_t t0 = esp_timer_get_time();
+  for (int y = 0; y < 32; y++)
+    for (int x = 0; x < 64; x++) {
+      const uint8_t *p = &rgb[(y * 64 + x) * 3];
+      _matrix->drawPixelRGB888(x, y, p[0], p[1], p[2]);
+    }
+  int64_t t1 = esp_timer_get_time();
+  _matrix->flipDMABuffer();
+  int64_t t2 = esp_timer_get_time();
+  s_stats.pushed++;
+  s_stats.refresh_hz = (uint32_t)_matrix->calculated_refresh_rate;
+  if ((uint32_t)(t1 - t0) > s_stats.draw_us_max) s_stats.draw_us_max = (uint32_t)(t1 - t0);
+  if ((uint32_t)(t2 - t1) > s_stats.flip_us_max) s_stats.flip_us_max = (uint32_t)(t2 - t1);
+}
+
+void display_stats(display_stats_t *out) {
+  *out = s_stats;
+  s_stats.draw_us_max = 0;
+  s_stats.flip_us_max = 0;
+}
