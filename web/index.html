@@ -1,38 +1,64 @@
 <!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Claude Tidbyt</title>
 <style>
-:root{--bg:#111;--card:#1c1c1c;--line:#2a2a2a;--fg:#eee;--dim:#999;--acc:#e8865a;--ok:#4ade80;--bad:#f87171;--warn:#fbbf24}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,system-ui,sans-serif}
-header{display:flex;align-items:center;gap:18px;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-header b{color:var(--acc);font-size:18px}nav a{color:var(--dim);text-decoration:none;margin-right:14px;font-weight:600}
-nav a.on{color:var(--fg);border-bottom:2px solid var(--acc);padding-bottom:3px}
-main{max-width:760px;padding:8px 20px 40px}h2{font-size:16px;margin:26px 0 8px}
-.card{background:var(--card);border-radius:10px;padding:12px 14px;margin:8px 0}
-.row{display:flex;align-items:center;gap:10px}.grow{flex:1;min-width:0}.dim{color:var(--dim)}.small{font-size:13px}
-code{font:13px ui-monospace,Menlo,monospace;color:#9cdcfe}pre{white-space:pre-wrap;margin:6px 0;font:13px ui-monospace,Menlo,monospace;color:#9cdcfe}
-button{border:0;border-radius:7px;padding:8px 14px;font-weight:700;cursor:pointer;background:#333;color:var(--fg)}
-button.acc{background:var(--acc);color:#111}button.yes{background:var(--ok);color:#111}button.no{background:var(--bad);color:#111}
-.st{font-size:13px;font-weight:600}.st.needs{color:var(--bad)}.st.tool,.st.thinking{color:var(--acc)}.st.done{color:var(--ok)}.st.idle{color:var(--dim)}
-ol{padding-left:20px}ol li{margin:10px 0}.code{font-size:28px;letter-spacing:6px;color:var(--warn);font-weight:800}
+:root{--bg:#0b0b10;--panel:#14141c;--line:#2a2a36;--fg:#e6e6ee;--dim:#9090a0;--or:#ff8a3d;--blue:#5aa9ff;--green:#3ddc84;--pink:#ff6fd8;--yel:#ffd23d;--red:#ff5a6a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 ui-sans-serif,-apple-system,"Helvetica Neue",sans-serif}
+.mono,h1,h2,nav,.kick,code,pre{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+header{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:28px;padding:14px max(5vw,calc((100vw - 1040px)/2 + 5vw));background:rgba(11,11,16,.88);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.logo{font:700 17px ui-monospace,Menlo,monospace;letter-spacing:.02em}.logo b{color:var(--or)}
+nav a{color:var(--dim);text-decoration:none;margin-right:20px;font-size:14px;letter-spacing:.08em;text-transform:uppercase}
+nav a:hover{color:var(--fg)}nav a.on{color:var(--fg);box-shadow:0 2px 0 var(--or)}
+#meta{margin-left:auto;font:12px ui-monospace,Menlo,monospace;color:var(--dim)}
+main{max-width:1040px;margin:0 auto;padding:4vh 5vw 8vh}
+.kick{font-size:13px;color:var(--or);letter-spacing:.14em;text-transform:uppercase;margin:0 0 10px}
+h1{font-size:46px;line-height:1.08;margin:0 0 16px}h1 b{color:var(--or)}
+h2{font-size:20px;margin:44px 0 14px}h2::before{content:"▚ ";color:var(--or)}
+p{color:#d2d2de;margin:0 0 12px}.dim{color:var(--dim)}.small{font-size:13px}a{color:var(--or)}
+.hero{display:grid;grid-template-columns:1.05fr 1fr;gap:4vw;align-items:center}
+.panel{background:#050507;border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:0 0 60px rgba(255,138,61,.08)}
+.panel canvas{width:100%;display:block;image-rendering:pixelated}.cap{font:12px ui-monospace,Menlo,monospace;color:var(--dim);margin-top:8px;display:flex;justify-content:space-between}
+.live{color:var(--green)}.live::before{content:"● "}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.grid3 .card{margin:0}
+.step{font:700 30px ui-monospace,Menlo,monospace;color:var(--or)}.grid3 b{display:block;margin:2px 0 4px}
+.row{display:flex;align-items:center;gap:14px}.grow{flex:1;min-width:0}
+.sess .name{font:600 16px ui-monospace,Menlo,monospace}.chip{font:11px ui-monospace,Menlo,monospace;background:#22222e;color:var(--yel);padding:2px 7px;border-radius:4px;margin-left:8px}
+.st{font:600 12px ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.08em;white-space:nowrap}
+.st::before{content:"● "}.st.needs{color:var(--pink);animation:p 1s steps(2) infinite}.st.tool,.st.thinking{color:var(--or)}.st.done{color:var(--green)}.st.idle{color:var(--dim)}
+@keyframes p{50%{opacity:.35}}
+.sess.needs{border-color:var(--pink)}
+code{font-size:.88em;background:#1d1d28;padding:1px 6px;border-radius:4px;color:#ffd9bf}
+pre{background:#0e0e14;border:1px solid var(--line);border-radius:8px;padding:12px 14px;white-space:pre-wrap;font-size:13px;color:#d8d8e4;margin:8px 0}
+button{font:700 14px ui-monospace,Menlo,monospace;border:0;border-radius:7px;padding:10px 18px;cursor:pointer;background:#2a2a36;color:var(--fg)}
+button:hover{filter:brightness(1.15)}button:disabled{opacity:.4;cursor:default}
+button.acc{background:var(--or);color:#111}button.yes{background:var(--blue);color:#06101c}button.no{background:var(--red);color:#1c0608}
+ol{padding-left:22px}ol li{margin:12px 0;color:#d2d2de}
+.code{font:800 44px ui-monospace,Menlo,monospace;letter-spacing:10px;color:var(--yel);margin:10px 0}
 .hide{display:none}
+@media(max-width:760px){.hero,.grid3{grid-template-columns:1fr}h1{font-size:34px}#meta{margin-left:0}}
 </style></head><body>
-<header><b>✷ Claude Tidbyt</b><nav><a href="#/" id=n-home>Home</a><a href="#/claude" id=n-claude>Claude</a><a href="#/admin" id=n-admin>Admin</a></nav><span class="dim small grow" id=meta></span></header>
+<header><span class=logo><b>✷</b> Claude Tidbyt</span><nav><a href="#/" id=n-home>Home</a><a href="#/claude" id=n-claude>Claude</a><a href="#/admin" id=n-admin>Admin</a></nav><span id=meta></span></header>
 <main>
 
 <section id=p-home>
-<p>This Tidbyt is a little display across the room for <b>Claude Code</b>. Each Claude Code session you connect shows up here and on the
-Tidbyt: what it's doing right now, and when it needs you. Answer its yes/no questions from the <b>controller</b> (✕ yes, ○ back) or from the
-<a href="#/claude" style="color:var(--acc)">Claude page</a> in this browser.</p>
+<div class=hero>
+<div><div class=kick>Claude Code · across the room</div>
+<h1>Your sessions, <b>on the wall.</b></h1>
+<p>This Tidbyt shows every Claude Code session you connect: what it's doing right now, and the moment it needs you.</p>
+<p class=dim>Answer Claude's yes/no questions from the couch with the controller (<b style="color:var(--blue)">✕</b> yes · <b style="color:var(--red)">○</b> back), or right here on the <a href="#/claude">Claude page</a>.</p></div>
+<div class=panel><canvas id=led width=512 height=256></canvas><div class=cap><span id=led-cap>64 × 32 LEDs</span><span id=led-live></span></div></div>
+</div>
 <h2>Sessions</h2><div id=home-sessions></div>
 <h2>Get started</h2>
-<ol>
-<li><b>Connect this browser</b> on the <a href="#/claude" style="color:var(--acc)">Claude page</a>: you press ✕ on the controller to approve it.</li>
-<li><b>Connect a computer</b>: follow the steps on the <a href="#/admin" style="color:var(--acc)">Admin page</a> (one copy-paste into Claude Code).</li>
-<li><b>Work as usual.</b> Every Claude Code session on a connected computer appears here by itself.</li>
-</ol>
+<div class=grid3>
+<div class=card><div class=step>1</div><b>Connect this browser</b><span class="dim small">On the <a href="#/claude">Claude page</a>. Approve it with ✕ on the controller.</span></div>
+<div class=card><div class=step>2</div><b>Connect a computer</b><span class="dim small">One copy-paste into Claude Code: steps on the <a href="#/admin">Admin page</a>.</span></div>
+<div class=card><div class=step>3</div><b>Work as usual</b><span class="dim small">Every session on a connected computer shows up here by itself.</span></div>
+</div>
 </section>
 
 <section id=p-claude class=hide>
+<div class=kick>Claude</div>
 <div id=claude-pair></div>
 <div id=claude-live class=hide>
 <h2>Waiting for you</h2><div id=claude-prompts></div>
@@ -41,6 +67,7 @@ Tidbyt: what it's doing right now, and when it needs you. Answer its yes/no ques
 </section>
 
 <section id=p-admin class=hide>
+<div class=kick>Admin</div>
 <h2>Add a computer</h2>
 <div class=card><ol>
 <li>The computer must be on the same network as the Tidbyt (this page opens at <code id=addr1></code> there).</li>
@@ -54,7 +81,7 @@ Sessions already running: type <code>/hooks</code> in them once. New sessions co
 <h2>This Tidbyt</h2><div class=card id=admin-device></div>
 <h2>For developers</h2><div class="card small"><div class=dim>MCP server (tools: status, set_focus), needs a computer token:</div>
 <pre>claude mcp add --transport http --scope user tidbyt http://<span id=addr2></span>/mcp --header "X-Tidbyt-Token: &lt;token&gt;"</pre>
-<div class=dim>API: <code>/api/v1/health</code> · <code>/api/v1/state</code> · <code>/hooks</code> · <code>/hooks/decide</code> · <code>/mcp</code> · <code>/api/v1/pair</code> · <code>/connect.md</code></div></div>
+<div class=dim>API: <code>/api/v1/health</code> · <code>/api/v1/state</code> · <code>/hooks</code> · <code>/hooks/decide</code> · <code>/mcp</code> · <code>/api/v1/pair</code> · <code>/connect.md</code> · <code>/status</code></div></div>
 </section>
 
 </main>
@@ -70,8 +97,9 @@ async function api(path,opt={}){
 }
 function stName(s){return s.waiting?'needs you':s.status==='tool'?'working':s.status}
 function sessRow(s){
-  const c=el('div','card row');
-  const a=el('div','grow');a.append(el('div',null,(s.focus?s.focus+' · ':'')+s.project),el('div','dim small','@ '+s.host+(s.detail?' — '+s.detail:'')));
+  const c=el('div','card row sess'+(s.waiting?' needs':''));
+  const a=el('div','grow'),n=el('div','name',s.project);if(s.focus)n.append(el('span','chip',s.focus.toUpperCase()));
+  a.append(n,el('div','dim small','@ '+s.host));
   c.append(a,el('span','st '+(s.waiting?'needs':s.status),stName(s)+(s.waiting>1?' ('+s.waiting+')':'')));return c;
 }
 function list(box,items,empty){box.replaceChildren(...(items.length?items:[el('div','card dim',empty)]))}
@@ -144,5 +172,25 @@ $('cp').onclick=()=>{const t=$('req').textContent,b=$('cp');
   const ok=()=>{b.textContent='Copied ✓';setTimeout(()=>b.textContent='Copy',2000)};
   if(navigator.clipboard&&isSecureContext)navigator.clipboard.writeText(t).then(ok);
   else{const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();try{document.execCommand('copy');ok()}catch(e){}a.remove()}};
+// LED panel: the Tidbyt's real screen once this browser is connected; a pixel spark until then
+const cv=$('led'),cx=cv.getContext('2d');
+function dots(px){cx.fillStyle='#050507';cx.fillRect(0,0,512,256);
+  for(let y=0;y<32;y++)for(let x=0;x<64;x++){const i=(y*64+x)*3,r=px[i],g=px[i+1],b=px[i+2],on=r+g+b>24;
+    cx.fillStyle=on?`rgb(${r},${g},${b})`:'#16161e';cx.beginPath();cx.arc(x*8+4,y*8+4,on?3.4:2.6,0,7);cx.fill()}}
+function spark(t){const px=new Uint8Array(64*32*3),c=[255,138,61];
+  for(let k=0;k<8;k++){const a=k*Math.PI/4+t/1400,len=6+3*Math.sin(t/300+k);
+    for(let r=1;r<len;r++){const x=Math.round(32+Math.cos(a)*r),y=Math.round(16+Math.sin(a)*r),i=(y*64+x)*3,f=1-r/(len+2);
+      if(x>=0&&x<64&&y>=0&&y<32){px[i]=c[0]*f;px[i+1]=c[1]*f;px[i+2]=c[2]*f}}}
+  const i=(16*64+32)*3;px[i]=255;px[i+1]=200;px[i+2]=150;return px}
+let ledBusy=false,ledAt=0;
+async function led(){
+  if(document.hidden||$('p-home').classList.contains('hide'))return;
+  if(!tok){dots(spark(performance.now()));$('led-live').textContent='';$('led-cap').textContent='Connect this browser to mirror the screen';return}
+  if(ledBusy||performance.now()-ledAt<1000)return;ledBusy=true;ledAt=performance.now();
+  try{const r=await fetch('/api/v1/screen.ppm',{headers:{'X-Tidbyt-Token':tok}});
+    if(r.ok){const b=new Uint8Array(await r.arrayBuffer());let n=0,o=0;while(n<4)if(b[o++]===10)n++;  // P6\n64 32\n255\n
+      dots(b.subarray(o));$('led-live').className='live';$('led-live').textContent='live';$('led-cap').textContent='the Tidbyt right now'}}
+  catch(e){}ledBusy=false}
+setInterval(led,120);led();
 addEventListener('hashchange',route);route();tick();setInterval(tick,2000);
 </script></body></html>
