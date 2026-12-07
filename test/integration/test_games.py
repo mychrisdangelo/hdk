@@ -69,8 +69,8 @@ def test_dustrun_row_sits_between_the_games_and_the_settings(sim):
     assert rows[-2:] == ["controller_settings", "about"]  # ABOUT last
 
 
-def test_wisp_opens_from_the_menu_flies_and_comes_back(sim):
-    """WISP sits right under DUSTRUN; ✕ flies (each API press is a short burst), OPTIONS pauses in-game,
+def test_prism_opens_from_the_menu_plays_and_comes_back(sim):
+    """PRISM sits right under DUSTRUN; ✕ starts, d-pad presses move (short pulses), ✕ fires, OPTIONS pauses in-game,
     ○ goes back to the menu (the run pauses), OPTIONS from the game resumes it."""
     sim.press("ps")
     rows = []
@@ -79,18 +79,20 @@ def test_wisp_opens_from_the_menu_flies_and_comes_back(sim):
         sim.press("down")
         if sim.state().get("menu_row") == rows[0]:
             break
-    assert rows.index("wisp") == rows.index("dustrun") + 1
+    assert "wisp" not in rows  # removed at the user's request
+    assert rows.index("prism") == rows.index("dustrun") + 1
     assert rows[-1] == "about"
-    open_row(sim, "wisp")
-    assert sim.state()["view"] == "wisp"
-    sim.press("cross")    # fly
-    sim.press("cross")    # another burst
+    open_row(sim, "prism")
+    assert sim.state()["view"] == "prism"
+    sim.press("cross")    # start
+    sim.press("up")       # move
+    sim.press("cross")    # fire
     sim.press("options")  # pause in-game: stays on the game
-    assert sim.state()["view"] == "wisp"
+    assert sim.state()["view"] == "prism"
     sim.press("options")  # resume
     sim.press("circle")   # ○ = back to the menu
     assert sim.state()["view"] == "menu"
-    open_row(sim, "wisp")
-    assert sim.state()["view"] == "wisp"
+    open_row(sim, "prism")
+    assert sim.state()["view"] == "prism"
     sim.press("ps")
     assert sim.state()["view"] == "menu"
