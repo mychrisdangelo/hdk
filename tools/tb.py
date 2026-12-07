@@ -737,6 +737,62 @@ def discover(url: str) -> dict:
     return health
 
 
+def die(msg: str) -> None:
+    log.error(msg)
+    sys.exit(1)
+
+
+def cmd_wifi(a: argparse.Namespace) -> None:
+    """Give the Tidbyt your WiFi over the USB cable (trusted). Run it in your own Terminal: the password is typed
+    hidden (getpass), sent once over USB, and saved on the Tidbyt only if the join works. Never logged or printed."""
+    import getpass
+    import urllib.request
+    base = a.url.rstrip("/")
+
+    def call(method, path, body=None):
+        req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body else None,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read().decode() or "{}")
+
+    try:
+        st = call("GET", "/api/v1/wifi")
+    except OSError as e:
+        die(f"can't reach the Tidbyt at {base} ({e}). Is the USB bridge running (tidbyt-bridge skill)?")
+    log.info("Tidbyt WiFi now: %s%s", st.get("state"), f" on '{st['saved']}'" if st.get("saved") else "")
+    nets = [n["ssid"] for n in st.get("networks", [])]
+    if nets:
+        print("Networks the Tidbyt heard:")
+        for i, n in enumerate(nets, 1):
+            print(f"  {i}. {n}")
+    ssid = a.ssid or input("WiFi network name (or number from the list): ").strip()
+    if ssid.isdigit() and nets and 1 <= int(ssid) <= len(nets):
+        ssid = nets[int(ssid) - 1]
+    if not ssid:
+        die("no network name given")
+    pw = getpass.getpass(f"Password for '{ssid}' (hidden; empty for an open network): ")
+    try:
+        call("POST", "/api/v1/wifi", {"ssid": ssid, "password": pw})
+    except urllib.error.HTTPError as e:
+        die(f"the Tidbyt refused: HTTP {e.code} {e.read().decode()[:200]}")
+    finally:
+        pw = None
+    log.info("sent; the Tidbyt is joining '%s' (password not logged)", ssid)
+    for _ in range(40):
+        time.sleep(0.5)
+        st = call("GET", "/api/v1/wifi")
+        if st.get("join") in ("ok", "failed"):
+            break
+    if st.get("join") == "ok":
+        time.sleep(2)
+        st = call("GET", "/api/v1/wifi")
+        log.info("JOINED '%s': http://%s/  (%s) - saved on the Tidbyt", ssid, st.get("ip") or "?", st.get("host"))
+    elif st.get("join") == "failed":
+        die(f"couldn't join '{ssid}' (wrong password, or out of range). Nothing was saved.")
+    else:
+        die("no answer in 20s; check the Tidbyt's screen")
+
+
 def cmd_connect(a: argparse.Namespace) -> None:
     """Merge Tidbyt hooks into a Claude Code settings file (shows the diff; --yes writes).
 
@@ -807,6 +863,9 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="tb", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
+    w = sub.add_parser("wifi", help="give the Tidbyt your WiFi over USB (password typed hidden)")
+    w.add_argument("--url", default="http://127.0.0.1:8064"); w.add_argument("--ssid")
+    w.set_defaults(fn=cmd_wifi)
     sub.add_parser("deps").set_defaults(fn=cmd_deps)
     b = sub.add_parser("build"); b.add_argument("--env", default=DEFAULT_ENV); b.add_argument("--project")
     b.set_defaults(fn=cmd_build)
