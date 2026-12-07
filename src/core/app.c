@@ -63,7 +63,7 @@ void app_init(app_t* app, uint32_t now_ms) {
   memset(app, 0, sizeof(*app));
   app->focus_session = -1;
   app->focus_pending = -1;
-  app->read_speed = 1;  // READ view: normal (40 px/s, 5 letters a second)
+  settings_defaults(&app->set);  // brightness as before, nothing idle, READ normal speed, rumble on
   app->focus_poll = -1;
   app->decide_timeout_ms = APP_DEFAULT_DECIDE_TIMEOUT_MS;
   app->boot_ms = now_ms;
@@ -105,7 +105,11 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   app->now_ms = now;
   app->held = held;
   LOG_I(TAG, "press 0x%05x held=0x%05x view=%s", (unsigned)b, (unsigned)held, app_view_name(app->view));
-  if (overlay_press(app, b, now, fx)) return;  // CONNECT <computer>? takes every press while it's up
+  if (overlay_press(app, b, now, fx)) {  // CONNECT <computer>? takes every press while it's up
+    app->last_input_ms = now;
+    return;
+  }
+  if (app_idle_press(app, now)) return;  // the screen was off / the screensaver came on by itself: this press only wakes
   const app_def_t* a = apps_by_view(app->view);
   if (b == BTN_PS) {
     menu_open(app);
@@ -143,12 +147,15 @@ void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   if (a && a->tick) a->tick(app, now, fx);
   app_wifi_setup_tick(app, now, fx);
   prompts_tick(app, now, fx);
+  app_idle_tick(app, now, fx);
   app_update_lightbar(app, fx);
 }
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   fb_clear(fb);
   if (overlay_render(app, fb, now_ms)) return;
+  if (app_screen_dark(app)) return;  // SCREEN OFF AFTER: black until a press, a prompt or Claude activity
+  if (app_settings_render_preview(app, fb, now_ms)) return;  // the web page is matching colours
   const app_def_t* a = apps_by_view(app->view);
   if (a) {
     a->render(app, fb, now_ms);

@@ -18,6 +18,8 @@
 //   FX_PAD_LAYOUT    pad_kind face_layout           NVS "ctpad"/"lay_<kind>"               keeps it in memory
 //   FX_DISPLAY       display_order                  panel colour order now + NVS "ctdisp"    logs it
 //   FX_TIDBYT_NAME      Tidbyt name ("" = none)             NVS "ctunit"/"name"                     keeps it in memory
+//   FX_SETTINGS      settings (brightness, gains,   panel brightness + colour gains now;   logs it
+//                    saver/off, speed, rumble)      NVS "ctset"/"v1"
 //   FX_RESET_ALL     —                              mark "wipe" in NVS + restart; the boot   forgets clients,
 //                                                   wipes WiFi, computers, controllers,      WiFi, layouts;
 //                                                   layouts (keeps the colour order)          app_reset_done
@@ -31,7 +33,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT, FX_DISPLAY, FX_TIDBYT_NAME, FX_RESET_ALL } fx_kind_t;
+#include "core/settings.h"
+
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT, FX_DISPLAY, FX_TIDBYT_NAME, FX_RESET_ALL, FX_SETTINGS } fx_kind_t;
 // WIFI_ON / WIFI_OFF: the NETWORK menu's WIFI ON/OFF (saved; off = USB only, radio off). WIFI_FORGET: erase the
 // saved network (and ignore one baked in from .env) → USB only until set up again. Never from the LAN.
 typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN, WIFI_ON, WIFI_OFF, WIFI_FORGET, WIFI_SCAN, WIFI_SCAN_END } wifi_op_t;
@@ -56,6 +60,8 @@ typedef struct {
   uint8_t display_order;
   // FX_TIDBYT_NAME: this unit's Tidbyt name to save ("" = remove it)
   char tidbyt_name[16];
+  // FX_SETTINGS: the whole settings record (apply the display parts now, save all of it)
+  settings_t settings;
 } fx_t;
 
 #define FX_MAX 16
@@ -74,7 +80,8 @@ void fx_clients_save(fx_list_t* fx);
 void fx_pad_layout(fx_list_t* fx, uint8_t pad_kind, uint8_t face_layout);
 void fx_display(fx_list_t* fx, uint8_t order);
 void fx_tidbyt_name(fx_list_t* fx, const char* nick);
-void fx_reset_all(fx_list_t* fx);  // RESET EVERYTHING confirmed (back button)
+void fx_reset_all(fx_list_t* fx);
+void fx_settings(fx_list_t* fx, const settings_t* s);  // apply + save (a later one in the same list wins)  // RESET EVERYTHING confirmed (back button)
 // Panel colour orders: which source channel each wire gets. "brg" = send (b, r, g). Index 0 = normal.
 #define DISPLAY_ORDER_COUNT 6
 extern const char* const DISPLAY_ORDERS[DISPLAY_ORDER_COUNT];  // "rgb","rbg","grb","gbr","brg","bgr"

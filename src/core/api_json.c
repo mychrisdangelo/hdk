@@ -47,7 +47,12 @@ char* api_state_json(const app_t* app) {
   cJSON_AddStringToObject(root, "view", app_view_name(app->view));
   if (app->view == VIEW_ABOUT) cJSON_AddNumberToObject(root, "about_page", app->about_page);
   cJSON_AddBoolToObject(root, "read_mode", app->read_mode);  // △ READ: home shows the big-letter view
-  cJSON_AddNumberToObject(root, "read_speed", app->read_speed);
+  cJSON_AddNumberToObject(root, "read_speed", app->set.text_speed);
+  cJSON_AddStringToObject(root, "screen", app_screen_state(app));  // on | saver (by itself, idle) | dark
+  if (app->view == VIEW_SETTINGS) {
+    cJSON_AddNumberToObject(root, "settings_row", app->setui.cursor);
+    cJSON_AddStringToObject(root, "settings_page", app->setui.page ? "colours" : "list");
+  }
   if (app->view == VIEW_MENU) {  // which row is selected (tests / tools drive the menu by name)
     CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack
     int n = app_menu_items(app, items, APP_MENU_MAX);

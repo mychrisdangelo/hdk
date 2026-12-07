@@ -610,13 +610,12 @@ void claude_press_home(app_t* app, button_t b, uint32_t held, uint32_t now, fx_l
     app->read_mode = false;
     LOG_I(TAG, "READ view off (○)");
   } else if (app->read_mode && (b == BTN_UP || b == BTN_DOWN)) {  // ↑ faster · ↓ slower
-    int sp = app->read_speed + (b == BTN_UP ? 1 : -1);
-    app->read_speed = (uint8_t)(sp < 0 ? 0 : sp > 2 ? 2 : sp);
-    static const char* NAMES[] = {"SLOW", "NORMAL", "FAST"};
+    bool changed = settings_step_speed(&app->set, b == BTN_UP ? 1 : -1);  // the same TEXT SPEED as SETTINGS
     char tip[32];
-    snprintf(tip, sizeof(tip), "SPEED %s", NAMES[app->read_speed]);
+    snprintf(tip, sizeof(tip), "SPEED %s", settings_speed_name(app->set.text_speed));
     app_set_hint(app, tip, now);
-    LOG_I(TAG, "READ speed %s", NAMES[app->read_speed]);
+    LOG_I(TAG, "READ speed %s%s", settings_speed_name(app->set.text_speed), changed ? " (saved)" : " (already at the end)");
+    if (changed) fx_settings(fx, &app->set);
   } else if (b == BTN_CIRCLE) menu_open(app);  // ○ = back, always (never stops Claude)
   else if (b == BTN_LEFT || b == BTN_L1) {
     sessions_cycle(app, -1);

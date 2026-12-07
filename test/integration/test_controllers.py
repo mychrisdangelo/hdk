@@ -12,6 +12,7 @@ def test_switch_pro_labels_and_settings_screen(sim):
 
     sim.press("ps")
     sim.press("up")  # wraps to the last row: ABOUT
+    sim.press("up")  # SETTINGS
     sim.press("up")  # CONTROLLER SETTINGS
     sim.press("cross")
     assert sim.state()["view"] == "controller_settings"

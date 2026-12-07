@@ -66,7 +66,7 @@ def test_dustrun_row_sits_between_the_games_and_the_settings(sim):
         if sim.state().get("menu_row") == rows[0]:
             break
     assert rows.index("dustrun") == rows.index("lander") + 1
-    assert rows[-2:] == ["controller_settings", "about"]  # ABOUT last
+    assert rows[-3:] == ["controller_settings", "settings", "about"]  # ABOUT last
 
 
 def test_prism_opens_from_the_menu_plays_and_comes_back(sim):

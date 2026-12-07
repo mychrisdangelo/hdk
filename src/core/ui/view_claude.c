@@ -338,7 +338,7 @@ void view_claude_read(const app_t* app, fb_t* fb, uint32_t now) {
   if (!anchor || (int32_t)(app->read_since - anchor) > 0) anchor = app->read_since;  // opened / switched later
   uint32_t since = (int32_t)(now - anchor) > 0 ? now - anchor : 0;
   int fade = 100;
-  int off = claude_read_scroll(content_h, since, app->read_speed, &fade);
+  int off = claude_read_scroll(content_h, since, app->set.text_speed, &fade);
   int slide = 0;  // new words: a fresh page slides down into place and fades in
   if (s->said_ms && (int32_t)(now - s->said_ms) >= 0 && now - s->said_ms < APP_READ_SLIDE_MS) {
     uint32_t dt = now - s->said_ms;

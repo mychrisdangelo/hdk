@@ -33,6 +33,11 @@ typedef struct {
 
 void display_push(const uint8_t *rgb);
 void display_set_order(const char *order);  // "rgb" normal; "brg" = wires get (b, r, g)
+// The panel's hardware brightness: HUB75 OE time 1..64 (SETTINGS brightness steps map onto it). No per-pixel cost.
+void display_set_brightness(int oe);
+// Per-colour gains in % (SETTINGS colour balance): applied to the source colour before the colour order, through
+// three 256-byte tables rebuilt only when a gain changes. 100/100/100 = the pixels as drawn.
+void display_set_gains(uint8_t r_pct, uint8_t g_pct, uint8_t b_pct);
 // Snapshot; resets the *_max fields.
 void display_stats(display_stats_t *out);
 

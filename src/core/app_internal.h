@@ -22,6 +22,13 @@ void app_set_hint(app_t* app, const char* text, uint32_t now);
 // (e.g. PAIR CONTROLLER turns the controller search off). No-op if the view didn't change.
 void app_view_left(app_t* app, view_t was, fx_list_t* fx);
 
+// ---- apps/settings_app.c (owns app->set, app->setui and the idle fields)
+void app_settings_changed(app_t* app, const char* what, fx_list_t* fx);  // sanitize, log, FX_SETTINGS
+void app_settings_preview(app_t* app, uint32_t now);  // the web page is adjusting colours: test pattern for a while
+bool app_settings_render_preview(const app_t* app, fb_t* fb, uint32_t now);  // true: drew the test pattern
+bool app_idle_press(app_t* app, uint32_t now);  // true: the press only woke the screen (swallow it)
+void app_idle_tick(app_t* app, uint32_t now, fx_list_t* fx);
+
 // ---- claude/sessions.c
 session_t* sessions_focused(app_t* app);  // NULL if none
 int sessions_get_or_create(app_t* app, const char* host, const char* id, uint32_t now);  // -1: table full
