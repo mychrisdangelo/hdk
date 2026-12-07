@@ -36,14 +36,19 @@ static const uint8_t* glyph_rows(char ch) {
   return glyph_rows('?');
 }
 
+// Dots in a run sit 2 px apart ("..." reads as one ellipsis, like the terminal's "…"); everything else is 4 px.
+static int adv(const char* s) { return s[0] == '.' && s[1] == '.' ? 2 : TEXT_ADV; }
+
 int text_width(const char* s) {
-  size_t n = s ? strlen(s) : 0;
-  return n ? (int)n * TEXT_ADV - 1 : 0;
+  int w = 0;
+  if (s)
+    for (; *s; s++) w += adv(s);
+  return w ? w - 1 : 0;
 }
 
 int text_draw_clip(fb_t* fb, int x, int y, const char* s, rgb_t c, int clip_x0, int clip_x1) {
   if (!s) return x;
-  for (; *s; s++, x += TEXT_ADV) {
+  for (; *s; x += adv(s), s++) {
     if (x >= clip_x1) break;
     if (x + 3 <= clip_x0) continue;
     const uint8_t* rows = glyph_rows(*s);
