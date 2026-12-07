@@ -20,7 +20,6 @@ Usage:
   python3 tools/tb.py health  [--host IP | --serial]
   python3 tools/tb.py png     test/golden/*.ppm          # view golden frames as PNG
   python3 tools/tb.py hooks   [--url U] [--host NAME] [--token]   # Claude Code hooks block
-  python3 tools/tb.py autostart on|off|status|show              # bridge at login (launchd)
 
 Config: copy .env.example to .env (gitignored) for WiFi credentials etc.
 Override the serial port with TIDBYT_PORT=/dev/cu.xxx.
@@ -541,136 +540,28 @@ def cmd_bridge(a: argparse.Namespace) -> None:
 
 
 
-# ---------------------------------------------------------------- bridge at login (launchd) + port sharing
-
-AGENT_LABEL = "com.claude-tidbyt.bridge"
-AGENT_PLIST = Path.home() / "Library" / "LaunchAgents" / f"{AGENT_LABEL}.plist"
-
-
-def agent_plist() -> bytes:
-    """launchd agent: start the bridge at login, restart it if it exits. Logs stay in this repo's logs/."""
-    import plistlib
-    return plistlib.dumps({
-        "Label": AGENT_LABEL,
-        "ProgramArguments": [str(Path(sys.executable).resolve()), str(ROOT / "tools" / "bridge.py")],
-        "WorkingDirectory": str(ROOT),
-        "RunAtLoad": True,
-        "KeepAlive": True,          # restart after a crash; bridge.py itself rides out unplug/replug
-        "ThrottleInterval": 5,      # at most one restart per 5s
-        "ProcessType": "Background",
-        "StandardOutPath": str(ROOT / "logs" / "bridge-launchd.log"),
-        "StandardErrorPath": str(ROOT / "logs" / "bridge-launchd.log"),
-    })
-
-
-def _launchctl(*args: str, check: bool = False) -> int:
-    cmd = ["launchctl", *args]
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    log.info("$ %s → %d%s", " ".join(cmd), r.returncode, f" ({(r.stderr or r.stdout).strip()[:160]})" if r.returncode else "")
-    if check and r.returncode:
-        sys.exit(r.returncode)
-    return r.returncode
-
-
-def agent_loaded() -> bool:
-    return subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{AGENT_LABEL}"],
-                          capture_output=True).returncode == 0
-
+# ---------------------------------------------------------------- sharing the serial port with a dev bridge
 
 def bridge_pids() -> list[int]:
     r = subprocess.run(["pgrep", "-f", "tools/bridge.py"], capture_output=True, text=True)
     return [int(x) for x in r.stdout.split() if int(x) != os.getpid()]
 
 
-def wait_bridge_gone(timeout: float = 5.0) -> bool:
-    end = time.time() + timeout
-    while time.time() < end:
-        if not bridge_pids():
-            return True
-        time.sleep(0.1)
-    return False
-
-
 @contextlib.contextmanager
 def port_free():
-    """Commands that open the serial port (flash, monitor, backup, restore, ip) run inside this: whichever
-    bridge holds the port — the login agent or one started by hand — is paused, then brought back, even if
-    the command fails."""
-    agent = agent_loaded()
-    manual = not agent and bool(bridge_pids())
-    if agent:
-        log.info("pausing the bridge login agent to free the serial port")
-        _launchctl("bootout", f"gui/{os.getuid()}/{AGENT_LABEL}")
-    elif manual:
-        log.info("stopping the running bridge (pids %s) to free the serial port; it restarts afterwards", bridge_pids())
+    """Port commands (flash, monitor, backup, restore, ip) need the serial port. A dev bridge holding it is
+    stopped first and NOT restarted: nothing of ours keeps running on the Mac behind the user's back."""
+    pids = bridge_pids()
+    if pids:
+        log.info("stopping the USB dev bridge (pids %s) to free the serial port; restart it with `tb.py bridge` if needed", pids)
         subprocess.run(["pkill", "-f", "tools/bridge.py"])
-    if (agent or manual) and not wait_bridge_gone():
-        log.error("bridge still running after 5s: %s", bridge_pids())
-        sys.exit(1)
-    try:
-        yield
-    finally:
-        if agent:
-            log.info("resuming the bridge login agent")
-            _launchctl("bootstrap", f"gui/{os.getuid()}", str(AGENT_PLIST))
-        elif manual:
-            out = open(ROOT / "logs" / "bridge-bg.log", "a")
-            subprocess.Popen([sys.executable, str(ROOT / "tools" / "bridge.py")], cwd=ROOT, stdout=out,
-                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-            log.info("bridge restarted in the background (output → logs/bridge-bg.log)")
-        if agent or manual:
-            ok = False
-            for _ in range(40):
-                try:
-                    d = json.loads(urllib.request.urlopen(f"http://{BRIDGE}/bridge/health", timeout=1).read())
-                    if d.get("device"):
-                        ok = True
-                        break
-                except OSError:
-                    pass
-                time.sleep(0.25)
-            (log.info if ok else log.warning)("bridge back: device %s", "connected" if ok else "NOT answering yet")
-
-
-def cmd_autostart(a: argparse.Namespace) -> None:
-    uid = os.getuid()
-    if a.action == "status":
-        running = bridge_pids()
-        print(f"login agent: {'installed' if AGENT_PLIST.exists() else 'not installed'}"
-              f"{', loaded' if agent_loaded() else ''}  ({AGENT_PLIST})")
-        print(f"bridge processes: {running or 'none'}  ·  serving: {'yes' if bridge_up() else 'no'} ({BRIDGE})")
-        return
-    if a.action == "show":
-        sys.stdout.write(agent_plist().decode())
-        return
-    if a.action == "on":
-        if agent_loaded():
-            log.info("already on; reloading with the current settings")
-            _launchctl("bootout", f"gui/{uid}/{AGENT_LABEL}")
-        others = bridge_pids()
-        if others:
-            log.info("stopping the hand-started bridge %s so the agent can own the port", others)
-            subprocess.run(["pkill", "-f", "tools/bridge.py"])
-            wait_bridge_gone()
-        (ROOT / "logs").mkdir(exist_ok=True)
-        AGENT_PLIST.parent.mkdir(parents=True, exist_ok=True)
-        AGENT_PLIST.write_bytes(agent_plist())
-        log.info("wrote %s", AGENT_PLIST)
-        _launchctl("bootstrap", f"gui/{uid}", str(AGENT_PLIST), check=True)
-        for _ in range(40):
-            if bridge_up():
-                break
-            time.sleep(0.25)
-        log.info("autostart ON: bridge %s; it starts at every login (logs/bridge.log)",
-                 "serving" if bridge_up() else "NOT serving yet — see logs/bridge-launchd.log")
-        return
-    if a.action == "off":
-        if agent_loaded():
-            _launchctl("bootout", f"gui/{uid}/{AGENT_LABEL}")
-        if AGENT_PLIST.exists():
-            AGENT_PLIST.unlink()
-            log.info("removed %s", AGENT_PLIST)
-        log.info("autostart OFF (start by hand with `tb.py bridge`)")
+        end = time.time() + 5
+        while bridge_pids() and time.time() < end:
+            time.sleep(0.1)
+        if bridge_pids():
+            log.error("bridge still running after 5s: %s", bridge_pids())
+            sys.exit(1)
+    yield
 
 
 PORT_COMMANDS = {"flash", "monitor", "ip", "backup", "restore"}
@@ -858,8 +749,6 @@ def main() -> None:
     hk.set_defaults(fn=cmd_hooks)
     br = sub.add_parser("bridge", help="USB tether bridge: http://127.0.0.1:8064 <-> Tidbyt serial")
     br.add_argument("bridge_args", nargs=argparse.REMAINDER); br.set_defaults(fn=cmd_bridge)
-    au = sub.add_parser("autostart", help="run the bridge at login (macOS launchd agent)")
-    au.add_argument("action", choices=["on", "off", "status", "show"]); au.set_defaults(fn=cmd_autostart)
     he = sub.add_parser("health"); he.add_argument("--host"); he.add_argument("--serial", action="store_true")
     he.set_defaults(fn=cmd_health)
     a = p.parse_args()

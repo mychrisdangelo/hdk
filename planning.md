@@ -39,7 +39,7 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 
 **Connecting**
 - ✅ USB tether (works behind VPN), bridge, `tb.py connect / disconnect / where`.
-- 📌 Bridge starts at login (launchd) instead of living inside one Claude session.
+- ❌ Bridge starts at login (launchd): dropped by rule, no software installed on the Mac. Instead: device WiFi so it's a network service.
 - 📌 Other computers: bridge `--relay` on the LAN (with a token) at work; device WiFi + mDNS at home; on-screen pairing.
 - 📌 Verify: does the terminal show its own prompt while the Tidbyt is holding one?
 
@@ -149,7 +149,7 @@ Work use: the Mac is on a corporate VPN and the Tidbyt can't join work WiFi. Key
 | Mode | Path | Mac setup | Use |
 |---|---|---|---|
 | **LAN** | Claude Code → `http://claude-tidbyt.local/hooks` (WiFi) | none (hooks only) | home, wall power, multiple machines |
-| **USB tether** | Claude Code → `http://127.0.0.1:8064/hooks` → **bridge** → USB serial → Tidbyt | one-time: bridge as a launchd agent (stdlib Python, no pyserial) installed by `tidbyt-connect` | work/VPN; localhost by default, **opt-in LAN relay** so other computers reach the device through the tethered Mac |
+| **USB tether** | Claude Code → `http://127.0.0.1:8064/hooks` → **bridge** → USB serial → Tidbyt | dev/debug only: bridge runs inside a Claude session; never installed on the Mac (rule) | work/VPN; localhost by default, **opt-in LAN relay** so other computers reach the device through the tethered Mac |
 
 - Same hooks, same API; only the base URL differs. `core/router` is transport-agnostic (`route(req) → resp | PENDING`), so the device gets a second shell: framed request/response over UART alongside logs.
 - Serial framing must survive interleaved log output (learned in S1): numbered/length-checked lines, e.g. `REQ <id> <len> <b64 json>` / `RES <id> …`; bridge holds the port open permanently (no resets: DTR+RTS asserted).
@@ -217,7 +217,8 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 ### Phase 2 — hooks (read-only status) — **USB tether first, WiFi second**
 Priority: USB tether is the primary transport (works at work behind VPN *and* at home); WiFi/LAN is the secondary transport for wall-power use. Same API on both.
 - [x] **USB tether** (2026-12-06): `core/tether` codec (CRC32, line-framed, 12 unit tests) · device `platform/esp32/tether_uart.c` · `tools/bridge.py` (localhost:8064 ↔ serial; offline → `{}`; hang-up → cancel; reboot → release; trims >1KB strings; tees `logs/device.log`) · `tb.py bridge`, `tb.py screen|health` auto-use the bridge or talk tether directly · skill `tidbyt-bridge`
-- [ ] launchd agent for the bridge (start at login, survive replug) + `--relay` LAN opt-in with a device token
+- [x] ~~launchd agent for the bridge~~ dropped: rule, nothing installed on the Mac
+- [ ] Device WiFi + HTTP server + mDNS (`claude-tidbyt.local`): the product path; connect skill = discover + write hooks
 - [x] Same contract suite runs against sim, bridge→pty→sim (with log noise), and the **real Tidbyt over USB** (`TIDBYT_URL=http://127.0.0.1:8064`); device-over-WiFi still to do
 - [x] Real `claude -p` → bridge → USB → Tidbyt: ✕ allow / △ deny (e2e)
 - [ ] DualSense press on real hardware drives a real prompt (needs the user's hands)
@@ -321,4 +322,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — ○ = Esc. Docs confirmed `continue:false` (PreToolUse/PostToolUse) and PermissionRequest `interrupt:true`. e2e with real `claude -p` on sim and device: ○ during `sleep` → stop delivered on PostToolUse, later commands never run; ○ on a permission → no fallback attempt (control: △ → fallback attempted).
 - **2026-12-06** — ○ feedback is now honest: STOPPED (red ■, long buzz) when the stop actually landed; FINISHED FIRST (short tick) when Claude's reply was text-only and ended before any tool call. Prompted by ○ presses during text-only replies that were silently dropped.
 - **2026-12-06** — Second unit ("factory 2", MAC 24:4c:ab:e2:23:74) flashed over plain USB: auto-reset into download mode works, no IO0 wire needed; efuses show no flash encryption / secure boot. Full flash backed up first (`backups/stock-factory2-244cabe22374-*.bin`). `tb.py backup` now reads in 256KB MD5-verified chunks, resumes after a dropped link, and names files by MAC.
-- **2026-12-06** — `tb.py autostart on|off|status|show`: bridge as a launchd login agent (KeepAlive). Port commands (flash/monitor/backup/restore/ip) pause whichever bridge holds the port and restore it afterwards (verified with monitor: device back in <5s). Agent not yet installed — awaiting the user's OK.
+- **2026-12-06** — RULE (user): nothing installed or left running on the Mac. The Tidbyt is a network service; a skill tells Claude how to connect (hooks in settings), that's all. Login-agent idea dropped (never installed). USB bridge demoted to a dev/debug tool run inside a session; port commands stop it. Next: device WiFi + HTTP server + mDNS so the product needs no Mac software.

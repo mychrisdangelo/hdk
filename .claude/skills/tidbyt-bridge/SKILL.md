@@ -7,12 +7,10 @@ description: Run the USB tether bridge so Claude Code on this Mac (and, opt-in, 
 `tools/bridge.py` serves the device's HTTP API on `127.0.0.1:8064` and carries each request over the USB
 serial cable (protocol: `src/core/tether.h`). It owns the serial port while it runs.
 
-**At login (preferred):** `python3 tools/tb.py autostart on` installs a launchd agent
-(`~/Library/LaunchAgents/com.claude-tidbyt.bridge.plist`) that starts the bridge at login and restarts it if it
-dies, so the Tidbyt keeps working after any Claude session ends. `autostart status` · `autostart show` (print the
-plist) · `autostart off` (remove it). Ask the user before turning it on.
+**Dev/debug tool only.** The product is the Tidbyt on the network (WiFi); never install or leave the bridge running
+on the user's Mac (no launchd, no detached processes). Run it as a background task of the current session.
 
-**Start by hand** (background; it runs until killed):
+**Start** (background task of this session):
 `python3 tools/tb.py bridge` → prints `bridge ready http://127.0.0.1:8064`.
 Options: `--port /dev/cu.usbserial-…` · `--http-port N` · `--relay` (listen on the LAN so other machines can
 use the Tidbyt — tell the user this exposes it on the network) · `--max-field N` (hook string trimming).
@@ -24,9 +22,8 @@ Tidbyt answered HELLO; `link.bad` counts garbled frames (should stay 0). Device 
 **While it runs:**
 - device logs → `logs/device.log` (`tb.py monitor` can't open the port); bridge log → `logs/bridge.log`
 - screen: `python3 tools/tb.py screen` (auto-uses the bridge)
-- flash / monitor / backup / restore / ip **pause the bridge automatically** (login agent or hand-started)
-  and bring it back afterwards, even on failure — no manual pkill needed. It also auto-reconnects if the
-  cable is replugged or the device reboots.
+- flash / monitor / backup / restore / ip **stop the bridge automatically** to free the port (they don't
+  restart it — start it again yourself if needed). It auto-reconnects if the cable is replugged.
 
 **Point Claude Code at it:** `python3 tools/tb.py hooks --url http://127.0.0.1:8064 --host $(hostname -s)`
 prints the hooks block (see tidbyt-connect for installing it).
@@ -34,4 +31,4 @@ prints the hooks block (see tidbyt-connect for installing it).
 **Guarantees:** if the Tidbyt is unplugged/rebooting, hooks get `{}` instantly (Claude Code falls back to
 its own prompt); if Claude Code gives up on a prompt, the bridge cancels it on the device.
 
-**Stop:** `pkill -f tools/bridge.py` (with autostart on, launchd restarts it: use `autostart off`).
+**Stop:** `pkill -f tools/bridge.py`.
