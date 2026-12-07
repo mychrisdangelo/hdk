@@ -546,6 +546,21 @@ static void test_pair_app_searches_only_while_open(void) {
   TEST_ASSERT_TRUE(off);
 }
 
+static void test_status_page_is_open_and_shallow(void) {
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  app_set_focus(&app, "mac-a", app.sessions[0].id, "tests", now);
+  snprintf(app.token, sizeof(app.token), "secret");  // like the device on WiFi: the page needs no token
+  http_req_t r = {.method = "GET", .path = "/", .req_id = next_id++};  // LAN, no token
+  router_handle(&app, &r, now, &fx);
+  const fx_t* f = reply_for(r.req_id);
+  TEST_ASSERT_EQUAL_INT(200, f->status);
+  TEST_ASSERT_NOT_NULL(strstr(f->body, "TESTS"));
+  TEST_ASSERT_NOT_NULL(strstr(f->body, "mac-a"));
+  TEST_ASSERT_NULL(strstr(f->body, app.sessions[0].detail));  // no commands / prompt text
+  TEST_ASSERT_NULL(strstr(f->body, app.sessions[0].id));      // no session ids
+  TEST_ASSERT_NULL(strstr(f->body, "secret"));
+}
+
 static void test_router_auth_and_errors(void) {
   snprintf(app.token, sizeof(app.token), "s3cret");
   uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
@@ -675,11 +690,12 @@ static void test_network_row_and_boot_address(void) {
   press(BTN_UP, 0);  // wraps to the last row: network
   TEST_ASSERT_EQUAL_INT(3, app.menu_cursor);
   render_golden("claude_menu_network");
-  press(BTN_CROSS, 0);  // ✕ on NETWORK = WiFi setup
-  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);
-  bool asked = false;
-  for (int i = 0; i < fx.n; i++) asked |= fx.v[i].kind == FX_WIFI && fx.v[i].wifi_op == WIFI_SETUP_ON;
-  TEST_ASSERT_TRUE(asked);
+  press(BTN_CROSS, 0);  // ✕ on NETWORK = info screen; never touches the radio or the controller
+  TEST_ASSERT_EQUAL(VIEW_NET, app.view);
+  for (int i = 0; i < fx.n; i++) TEST_ASSERT_FALSE(fx.v[i].kind == FX_WIFI);
+  render_golden("network_info");
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
 }
 
 static fx_t* find_wifi_fx(wifi_op_t op) {
@@ -799,6 +815,7 @@ int main(void) {
   RUN_TEST(test_circle_on_setup_screen);
   RUN_TEST(test_snake_plays_eats_and_crashes);
   RUN_TEST(test_pair_app_searches_only_while_open);
+  RUN_TEST(test_status_page_is_open_and_shallow);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);

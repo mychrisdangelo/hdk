@@ -336,6 +336,25 @@ static void view_setup(const app_t* app, fb_t* fb, uint32_t now) {
   }
 }
 
+// NETWORK: how this Tidbyt is reachable. Changing WiFi happens from the Mac: tb.py wifi (over USB).
+static void view_net(const app_t* app, fb_t* fb, uint32_t now) {
+  fb_rect(fb, 0, 0, 64, 7, rgb(15, 45, 70));
+  glyph_draw(fb, 1, 1, GLYPH_DOT, C_BLUE);
+  text_draw(fb, 8, 1, "NETWORK", C_WHITE);
+  char line[96];
+  if (app->net_ip[0]) {
+    snprintf(line, sizeof(line), "WIFI %s", app->wifi_ssid[0] ? app->wifi_ssid : "");
+    text_ticker(fb, 0, 9, 64, line, C_GREEN, now);
+    text_ticker(fb, 0, 17, 64, app->net_ip, C_CYAN, now);
+  } else {
+    snprintf(line, sizeof(line), "WIFI %s", !strcmp(app->net_state, "joining") ? "JOINING..." : "OFF - USB ONLY");
+    text_ticker(fb, 0, 9, 64, line, C_DIM, now);
+    text_ticker(fb, 0, 17, 64, "SET IT FROM THE MAC: TB.PY WIFI", C_FAINT, now);
+  }
+  glyph_draw(fb, 0, 25, GLYPH_CIRCLE, C_RED);
+  text_draw(fb, 7, 25, "BACK", C_FAINT);
+}
+
 // PAIR CONTROLLER: searching only while this app is open (the radio is shared with WiFi).
 static void view_pair(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(60, 20, 55));
@@ -452,6 +471,10 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   fb_clear(fb);
   if (app->view == VIEW_MENU) {
     view_menu(app, fb, now_ms);
+    return;
+  }
+  if (app->view == VIEW_NET) {
+    view_net(app, fb, now_ms);
     return;
   }
   if (app->view == VIEW_PAIR) {

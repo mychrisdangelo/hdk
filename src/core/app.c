@@ -587,6 +587,7 @@ const char* app_view_name(view_t v) {
     case VIEW_STOP: return "stop";
     case VIEW_SNAKE: return "snake";
     case VIEW_PAIR: return "pair";
+    case VIEW_NET: return "network";
   }
   return "?";
 }
@@ -700,8 +701,10 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
       app->view = VIEW_SNAKE;
       LOG_I(TAG, "menu → snake (score %d)", app->snake.score);
     } else if (it->kind == MENU_INFO_NETWORK) {
-      LOG_I(TAG, "menu → NETWORK: WiFi setup (wifi=%s ip=%s)", app->net_state, app->net_ip[0] ? app->net_ip : "-");
-      app_wifi_setup(app, true, fx);
+      // Info only. The phone setup network is parked (§4a): it pauses the controller and phones can't join it
+      // reliably; WiFi comes from the Mac over USB (tb.py wifi).
+      LOG_I(TAG, "menu → NETWORK info (wifi=%s ip=%s)", app->net_state, app->net_ip[0] ? app->net_ip : "-");
+      app->view = VIEW_NET;
     } else {
       app->focus_session = it->session;
       app->view = VIEW_HOME;
@@ -737,6 +740,8 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
       LOG_I(TAG, "stop screen: %s", b == BTN_CIRCLE ? "back, nothing stopped" : "Claude already finished");
       app->view = VIEW_HOME;
     }
+  } else if (app->view == VIEW_NET) {
+    if (b == BTN_CIRCLE) open_menu(app);
   } else if (app->view == VIEW_PAIR) {
     if (b == BTN_CIRCLE) {  // ○ = done: stop searching (paired controllers still reconnect with PS)
       fx_bt_pair(fx, false);

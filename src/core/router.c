@@ -122,6 +122,105 @@ static char* state_json(const app_t* app) {
   return s;
 }
 
+// ---- status page (GET / on the LAN or USB, no token): what the device is doing, at a glance.
+// Read-only and deliberately shallow — no commands, prompts or session ids: anyone on the WiFi can open it,
+// and it shows about what the Tidbyt's own screen shows the room.
+typedef struct {
+  char* p;
+  size_t n, cap;
+} sbuf_t;
+
+static void sb_put(sbuf_t* b, const char* s, size_t len) {
+  if (!b->p) return;
+  if (b->n + len + 1 > b->cap) {
+    size_t cap = (b->n + len + 1) * 2;
+    char* q = realloc(b->p, cap);
+    if (!q) {
+      free(b->p);
+      b->p = NULL;
+      return;
+    }
+    b->p = q;
+    b->cap = cap;
+  }
+  memcpy(b->p + b->n, s, len);
+  b->n += len;
+  b->p[b->n] = 0;
+}
+static void sb_s(sbuf_t* b, const char* s) { sb_put(b, s, strlen(s)); }
+static void sb_esc(sbuf_t* b, const char* s) {  // HTML-escape text from hooks (project/host/focus are untrusted)
+  for (; s && *s; s++) {
+    switch (*s) {
+      case '<': sb_s(b, "&lt;"); break;
+      case '>': sb_s(b, "&gt;"); break;
+      case '&': sb_s(b, "&amp;"); break;
+      case '"': sb_s(b, "&quot;"); break;
+      case '\'': sb_s(b, "&#39;"); break;
+      default: sb_put(b, s, 1);
+    }
+  }
+}
+
+static int session_pending(const app_t* app, int si) {
+  int n = 0;
+  for (int i = 0; i < APP_MAX_PENDING; i++) n += app->pending[i].used && app->pending[i].session == si;
+  return n;
+}
+
+static char* status_page(const app_t* app) {
+  sbuf_t b = {.p = malloc(4096), .cap = 4096};
+  if (b.p) b.p[0] = 0;
+  char tmp[96];
+  sb_s(&b, "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+           "<meta http-equiv=refresh content=3><title>Claude Tidbyt</title><style>"
+           "body{font:15px -apple-system,system-ui,sans-serif;background:#141414;color:#eee;margin:0;padding:20px;max-width:640px}"
+           "h1{font-size:20px;color:#e8865a;margin:0 0 4px}.dim{color:#888}.row{display:flex;gap:10px;align-items:baseline;"
+           "padding:10px 12px;border-radius:8px;background:#1f1f1f;margin:6px 0}.w{font-weight:700;min-width:90px}"
+           ".s{margin-left:auto;font-size:13px}.needs{color:#ff5fd2;font-weight:700}.working{color:#e8865a}.done{color:#5fd787}"
+           "code{color:#9cdcfe}</style></head><body><h1>&#10040; Claude Tidbyt</h1><div class=dim>");
+  snprintf(tmp, sizeof(tmp), "v%s &middot; showing <b>%s</b> &middot; ", APP_VERSION, app_view_name(app->view));
+  sb_s(&b, tmp);
+  if (app->net_ip[0]) {
+    sb_s(&b, "WiFi <code>");
+    sb_esc(&b, app->net_ip);
+    sb_s(&b, "</code>");
+    if (app->wifi_ssid[0]) {
+      sb_s(&b, " on ");
+      sb_esc(&b, app->wifi_ssid);
+    }
+  } else {
+    sb_s(&b, "WiFi ");
+    sb_esc(&b, app->net_state[0] ? app->net_state : "off");
+  }
+  sb_s(&b, " &middot; USB link</div><h2 style='font-size:15px;margin:18px 0 6px'>Claude sessions</h2>");
+  int shown = 0;
+  for (int i = 0; i < APP_MAX_SESSIONS; i++) {
+    const session_t* s = &app->sessions[i];
+    if (!s->used) continue;
+    shown++;
+    int np = session_pending(app, i);
+    const char* st = app_status_name(s->status);
+    const char* cls = np ? "needs" : (s->status == SESS_THINKING || s->status == SESS_TOOL) ? "working" : s->status == SESS_DONE ? "done" : "dim";
+    sb_s(&b, "<div class=row><span class=w>");
+    if (s->focus[0]) sb_esc(&b, s->focus);
+    else sb_s(&b, "&#8212;");
+    sb_s(&b, "</span><span>");
+    sb_esc(&b, s->project[0] ? s->project : "?");
+    sb_s(&b, " <span class=dim>@ ");
+    sb_esc(&b, s->host);
+    sb_s(&b, "</span></span><span class='s ");
+    sb_s(&b, cls);
+    sb_s(&b, "'>");
+    if (np) snprintf(tmp, sizeof(tmp), "needs you (%d)", np);
+    else snprintf(tmp, sizeof(tmp), "%s", st);
+    sb_s(&b, tmp);
+    sb_s(&b, "</span></div>");
+  }
+  if (!shown) sb_s(&b, "<div class='row dim'>No Claude Code sessions yet. Connect one with the <code>tidbyt-connect</code> skill.</div>");
+  sb_s(&b, "<p class=dim style='font-size:12px;margin-top:20px'>Read-only overview. API: <code>/api/v1/health</code></p></body></html>");
+  return b.p;
+}
+
 static void handle_hook(app_t* app, const http_req_t* req, bool decide, uint32_t now, fx_list_t* fx) {
   hook_t h;
   const char* err = NULL;
@@ -258,6 +357,15 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
       LOG_W(TAG, "req %u: WiFi change refused over the LAN (setup network / USB only)", (unsigned)req->req_id);
       reply_error(fx, req->req_id, 403, "WiFi can only be changed from the Tidbyt's own setup network");
     } else reply_error(fx, req->req_id, 401, "unauthorized");
+    return;
+  }
+  if (get && (!strcmp(req->path, "/") || !strcmp(req->path, "/status"))) {  // status page: LAN + USB, no token
+    char* html = status_page(app);
+    if (!html) {
+      reply_error(fx, req->req_id, 503, "out of memory");
+      return;
+    }
+    fx_push_reply(fx, req->req_id, 200, "text/html; charset=utf-8", html, strlen(html));
     return;
   }
   if (req->setup_link) {  // nothing else is reachable from the setup network
