@@ -1782,6 +1782,39 @@ static void test_mode_strings_say_who_can_connect(void) {
   TEST_ASSERT_TRUE(strlen(small) < sizeof(small));
 }
 
+// The controller is off while the setup network is up, so you can't back out with it: setup closes by itself after
+// APP_SETUP_IDLE_MS without a join attempt (a join restarts the clock), and the screen says when.
+static void test_wifi_setup_closes_by_itself_so_the_controller_comes_back(void) {
+  app.now_ms = now;
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "", "");
+  app_set_network(&app, "setup", "", "");
+  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);
+  TEST_ASSERT_EQUAL_UINT32(APP_SETUP_IDLE_MS, app_setup_left_ms(&app, now));
+  now += 20000 - now % 20000 + 6000;  // into the note part of the bottom line (address 5 s, then the note)
+  app_on_tick(&app, now, &fx);
+  {
+    fb_t f;
+    app_render(&app, &f, now);  // at this time, not 0: the note shows only after the address
+    golden_check(&f, "wifi_setup_closes_by_itself");
+  }
+  now += APP_SETUP_IDLE_MS - 60000;  // a phone starts a join a minute before the deadline: the clock restarts
+  app.now_ms = now;
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "joining", "HomeNet");
+  app_on_tick(&app, now, &fx);
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "failed", "HomeNet");
+  now += 120000;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));
+  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);
+  now += APP_SETUP_IDLE_MS;  // then nothing: setup closes, Bluetooth comes back (the shell's radio rule)
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL_INT(1, count_fx(FX_WIFI));
+  TEST_ASSERT_EQUAL(WIFI_SETUP_OFF, last_fx(FX_WIFI)->wifi_op);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  app_set_network(&app, "off", "", "");
+  TEST_ASSERT_EQUAL_UINT32(0, app_setup_left_ms(&app, now));
+}
+
 static void test_unit_name_shows_where_two_tidbyts_could_be_confused(void) {
   TEST_ASSERT_EQUAL_STRING("TIDBYT", app.unit_name);  // unknown unit
   app_set_unit(&app, "2374");
@@ -2237,5 +2270,6 @@ int main(void) {
   RUN_TEST(test_clear_hands_the_focus_word_to_the_next_session);
   RUN_TEST(test_compaction_session_start_keeps_the_turn_going);
   RUN_TEST(test_background_tasks_are_kept_by_name);
+  RUN_TEST(test_wifi_setup_closes_by_itself_so_the_controller_comes_back);
   return UNITY_END();
 }

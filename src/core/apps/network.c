@@ -25,6 +25,7 @@ void app_set_network(app_t* app, const char* state, const char* ip, const char* 
   bool was_setup = !strcmp(app->net_state, "setup"), is_setup = !strcmp(state, "setup");
   if (is_setup && !was_setup && app->view != VIEW_PROMPT) {
     app->view = VIEW_SETUP;  // show the setup network + password the moment it's up
+    app->setup_since = app->now_ms ? app->now_ms : 1;
     LOG_I(TAG, "WiFi setup is on: showing the setup screen");
   } else if (was_setup && !is_setup && app->view == VIEW_SETUP) {
     app->view = VIEW_HOME;   // joined (the home screen shows the new address) or setup cancelled
@@ -39,6 +40,8 @@ void app_set_setup(app_t* app, const char* setup_ssid, const char* setup_pass, c
   if (strcmp(app->join_state, join_state ? join_state : ""))
     LOG_I(TAG, "wifi join %s -> %s (%s)", app->join_state[0] ? app->join_state : "-", join_state && join_state[0] ? join_state : "-",
           join_ssid && join_ssid[0] ? join_ssid : "-");
+  if (join_state && !strcmp(join_state, "joining") && strcmp(app->join_state, "joining") && app->setup_since)
+    app->setup_since = app->now_ms ? app->now_ms : 1;  // someone is using setup: restart the auto-cancel clock
   if (strcmp(app->wifi_ssid, wifi_ssid ? wifi_ssid : ""))
     LOG_I(TAG, "saved WiFi network: '%s'", wifi_ssid && wifi_ssid[0] ? wifi_ssid : "(none)");
   str_copy(app->setup_ssid, sizeof(app->setup_ssid), setup_ssid ? setup_ssid : "");
@@ -66,6 +69,25 @@ void app_wifi_setup(app_t* app, bool on, fx_list_t* fx) {
   fx_wifi(fx, on ? WIFI_SETUP_ON : WIFI_SETUP_OFF, NULL, NULL);
   if (on) app->view = VIEW_SETUP;
   else if (app->view == VIEW_SETUP) menu_open_network(app, MENU_NET_SETUP);  // back where SET UP WIFI was
+}
+
+uint32_t app_setup_left_ms(const app_t* app, uint32_t now) {
+  if (strcmp(app->net_state, "setup") || !app->setup_since || !strcmp(app->join_state, "joining")) return 0;
+  uint32_t used = now - app->setup_since;
+  return used >= APP_SETUP_IDLE_MS ? 1 : APP_SETUP_IDLE_MS - used;
+}
+
+void app_wifi_setup_tick(app_t* app, uint32_t now, fx_list_t* fx) {
+  if (strcmp(app->net_state, "setup")) {
+    app->setup_since = 0;
+    return;
+  }
+  if (!app->setup_since) app->setup_since = now ? now : 1;  // came up before the clock existed (e.g. boot)
+  if (!strcmp(app->join_state, "joining") || now - app->setup_since < APP_SETUP_IDLE_MS) return;
+  LOG_W(TAG, "WiFi setup idle for %u s: closing it so the controller can come back", (unsigned)(APP_SETUP_IDLE_MS / 1000));
+  app->setup_since = 0;
+  fx_wifi(fx, WIFI_SETUP_OFF, NULL, NULL);
+  if (app->view == VIEW_SETUP) app->view = VIEW_HOME;
 }
 
 void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t* fx) {
@@ -365,9 +387,13 @@ static void setup_render(const app_t* app, fb_t* fb, uint32_t now) {
     text_ticker(fb, 0, 25, 64, line, C_GREEN, now);
   } else {
     // the controller is paused while setup runs (one radio): alternate the address with how to get it back
-    if ((now / 3000) % 3 == 2) {
-      snprintf(line, sizeof(line), "CONTROLLER PAUSED - %s AFTER", ui_role_name(app, BTN_PS));
-      text_ticker(fb, 0, 25, 64, line, C_DIM, now);
+    // address for 5 s, then one full lap of the note (the controller is off, so say how setup ends)
+    uint32_t t = now % 20000;
+    if (t >= 5000) {
+      uint32_t left = app_setup_left_ms(app, now);
+      snprintf(line, sizeof(line), "CONTROLLER OFF DURING SETUP - CLOSES BY ITSELF IN %u:%02u", (unsigned)(left / 60000),
+               (unsigned)(left / 1000 % 60));
+      text_ticker(fb, 0, 25, 64, line, C_AMBER, t - 5000);
     } else text_draw(fb, 0, 25, app->setup_ip[0] ? app->setup_ip : "192.168.4.1", C_CYAN);
   }
 }

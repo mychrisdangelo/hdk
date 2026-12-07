@@ -130,6 +130,7 @@ void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   }
   const app_def_t* a = apps_by_view(app->view);
   if (a && a->tick) a->tick(app, now, fx);
+  app_wifi_setup_tick(app, now, fx);
   prompts_tick(app, now, fx);
   app_update_lightbar(app, fx);
 }
