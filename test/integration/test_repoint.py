@@ -37,7 +37,7 @@ def test_repoint_moves_hooks_and_mcp(sim, tmp_path):  # noqa: F811
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     local = (proj / ".claude/settings.local.json").read_text()
-    assert old not in local and local.count(sim.base + "/hooks") == 12
+    assert old not in local and local.count(sim.base + "/hooks") == sum(len(g["hooks"]) for gs in hooks_config(old, "m", "")["hooks"].values() for g in gs)
     assert "echo mine" in local and "Bash(ls)" in local
     assert json.loads((home / ".claude/settings.json").read_text()) == bridge
     cj = json.loads((home / ".claude.json").read_text())

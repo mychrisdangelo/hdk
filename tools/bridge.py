@@ -37,6 +37,8 @@ log = logging.getLogger("bridge")
 
 DECIDE_TIMEOUT = 290.0  # < Claude Code hook timeout (300s); device answers {} at 240s first
 OTHER_TIMEOUT = 20.0
+NEXT_TIMEOUT = 3550.0  # DONE · NEXT? poll: < the hook's curl -m 3600; the device answers "" at 3500 s first
+VERBATIM_MAX = 32 * 1024  # ExitPlanMode bodies up to this stay whole (core/jsontrim.h JSONTRIM_VERBATIM_MAX)
 
 
 class Bridge:
@@ -107,7 +109,9 @@ class Bridge:
     # ---------------------------------------------------------------- payload trimming
     def compact(self, body: bytes) -> bytes:
         """Truncate long strings (file contents, diffs, tool output). The device only shows short summaries
-        and replies never need the trimmed fields (allow/deny don't echo input; AskUserQuestion inputs are small)."""
+        and replies never need the trimmed fields, except two tools whose answer echoes the input
+        (core/jsontrim.c does the same on WiFi): AskUserQuestion (always whole) and ExitPlanMode (whole up to
+        VERBATIM_MAX; a bigger plan is trimmed and the device lets the terminal approve it)."""
         limit = self.a.max_field
         if limit <= 0 or len(body) < limit:
             return body
@@ -127,6 +131,12 @@ class Bridge:
 
         if doc.get("tool_name") == "AskUserQuestion":
             return body  # echoed back verbatim in the answer: never alter it
+        if doc.get("tool_name") == "ExitPlanMode":
+            if len(body) <= VERBATIM_MAX:
+                log.info("ExitPlanMode body %d bytes kept whole (echoed as updatedInput)", len(body))
+                return body
+            log.warning("ExitPlanMode body %d bytes > %d: trimmed, the plan is approved in the terminal",
+                        len(body), VERBATIM_MAX)
         out = json.dumps(walk(doc), separators=(",", ":")).encode()
         if len(out) < len(body):
             self.stats["compacted_bytes"] += len(body) - len(out)
@@ -181,6 +191,13 @@ def make_handler(br: Bridge):
             except OSError:
                 return True
 
+        def hook_fallback(self, path: str) -> None:
+            """No answer from the device: {} for hooks (Claude Code carries on); an empty text for the
+            DONE · NEXT? poll (its one-liner wakes Claude only on a non-empty answer)."""
+            if path == "/hooks/next":
+                return self.reply(200, "text/plain", b"")
+            return self.reply(200, "application/json", b"{}")
+
         def handle_any(self, method: str) -> None:
             t0 = time.time()
             n = int(self.headers.get("Content-Length") or 0)
@@ -194,7 +211,7 @@ def make_handler(br: Bridge):
                 br.stats["offline_replies"] += 1
                 log.info("%s %s while device offline → %s", method, path, "{}" if is_hook else "503")
                 if is_hook:
-                    return self.reply(200, "application/json", b"{}")
+                    return self.hook_fallback(path)
                 return self.reply(503, "application/json", b'{"error":"tidbyt not connected","bridge":true}')
             if is_hook and br.a.record:
                 br.record(path, body)
@@ -206,7 +223,7 @@ def make_handler(br: Bridge):
             evt, box = link.send(tag, msg)
             log.info("→ tag %d %s %s host=%s (%d bytes, %d lines)", tag, method, path,
                      self.headers.get("X-Tidbyt-Host") or "-", len(body), -(-len(msg) // tether.CHUNK))
-            deadline = t0 + (DECIDE_TIMEOUT if path == "/hooks/decide" else OTHER_TIMEOUT)
+            deadline = t0 + {"/hooks/decide": DECIDE_TIMEOUT, "/hooks/next": NEXT_TIMEOUT}.get(path, OTHER_TIMEOUT)
             parked_logged = False
             while not evt.wait(0.25):
                 if not parked_logged and time.time() - t0 > 2:
@@ -222,13 +239,13 @@ def make_handler(br: Bridge):
                     br.stats["timeouts"] += 1
                     log.warning("tag %d: no answer in %.0fs", tag, time.time() - t0)
                     link.cancel(tag)
-                    return self.reply(200, "application/json", b"{}") if is_hook else self.reply(504, "application/json", b'{"error":"device timeout"}')
+                    return self.hook_fallback(path) if is_hook else self.reply(504, "application/json", b'{"error":"device timeout"}')
             kind, payload = box[0]
             if kind != "answer":
                 br.stats["errors"] += 1
                 log.warning("tag %d failed: %s", tag, payload)
                 if is_hook:
-                    return self.reply(200, "application/json", b"{}")  # never block Claude Code
+                    return self.hook_fallback(path)  # never block Claude Code
                 return self.reply(502, "application/json", json.dumps({"error": payload}).encode())
             status, ctype, data = payload
             log.info("← tag %d %d %s (%d bytes) in %.0fms", tag, status, ctype, len(data), (time.time() - t0) * 1000)

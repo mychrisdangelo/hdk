@@ -113,7 +113,7 @@
     <tr><td><code>core/core.h</code> · <code>core/fx.h</code></td><td>—</td><td>The contract: entry points a shell may call, boot order, single-owner rule · effect kinds and what each shell does with them</td><td><code>test_fx</code></td></tr>
     <tr><td><code>core/app.c</code></td><td><code>view</code>, <code>held</code>, <code>lightbar</code>, <code>now_ms</code>, <code>display_order</code> (loaded by the shell)</td><td>Entry points only: press / tick / render dispatch to the owner of the screen (overlay → prompt → menu → STOP → registry app → Claude home); lightbar; <code>app_view_left</code> runs an app's leave hook</td><td><code>test_app</code></td></tr>
     <tr><td><code>core/claude/sessions.c</code></td><td><code>sessions[]</code>, <code>focus_session</code></td><td>The Claude app: hooks in → session status, STOP delivery, mode/word, eviction; home + STOP CLAUDE? buttons; reset</td><td><code>test_app</code>, <code>test_router</code></td></tr>
-    <tr><td><code>core/claude/prompts.c</code></td><td><code>pending[]</code>, <code>focus_pending</code>, <code>seq</code></td><td>Parked requests (permission · question · what next): park, answer (controller or web), quick replies, MODE riding on YES, deadlines, hang-ups</td><td><code>test_app</code>, <code>test_web</code></td></tr>
+    <tr><td><code>core/claude/prompts.c</code></td><td><code>pending[]</code>, <code>focus_pending</code>, <code>polls[]</code>, <code>focus_poll</code>, <code>seq</code></td><td>Parked requests (permission · question): park, answer (controller or web), MODE riding on YES, ExitPlanMode's echoed plan, deadlines, hang-ups. DONE · NEXT? polls (their own table of 3): park, quick reply, release</td><td><code>test_app</code>, <code>test_web</code></td></tr>
     <tr><td><code>core/menu.c</code></td><td><code>menu_*</code> (level, cursor, selection, parent stack, <code>menu_from</code>)</td><td>The PS menu as a stack: HOME (sessions, then apps) → session (OPEN · STOP · MODE · WORD) → MODE / WORD pickers</td><td><code>test_app</code></td></tr>
     <tr><td><code>core/apps/apps.h</code> + <code>registry.c</code></td><td>—</td><td><code>app_def_t {view, menu row, open, leave, press, tick, hidden_tick, render}</code>; the menu apps in order. Adding a game = one file + one registry line</td><td>—</td></tr>
     <tr><td><code>core/apps/*.c</code></td><td>its own fields (<code>snake</code>, <code>lander</code>, <code>pair_since</code>/<code>forget_armed</code>, <code>computers_*</code>, <code>face_layout[]</code>, <code>pad*</code>, <code>net_*</code>/setup/scan)</td><td>CONTROLLER TEST · PAIR CONTROLLER (BT search while open) · SNAKE · LANDER · COMPUTERS · NETWORK (+ WiFi setup, no row) · CONTROLLER SETTINGS</td><td><code>test_app</code>, <code>test_controllers</code>, <code>test_snake</code>, <code>test_lander</code></td></tr>
@@ -261,7 +261,8 @@
   <table>
     <tr><th>Method</th><th>Path</th><th>Auth</th><th>Behaviour</th></tr>
     <tr><td>POST</td><td><code>/hooks</code></td><td>token</td><td>Status events, routed on <code>hook_event_name</code>. Always <code>200 {}</code> right away.</td></tr>
-    <tr><td>POST</td><td><code>/hooks/decide</code></td><td>token</td><td><code>PermissionRequest</code>, <code>PreToolUse(AskUserQuestion)</code>, <code>Stop</code>: <b>parked</b> until a press (or YES/NO on the page), then the reply JSON. Device timeout or nothing to decide: <code>200 {}</code>, so the terminal takes over.</td></tr>
+    <tr><td>POST</td><td><code>/hooks/decide</code></td><td>token</td><td><code>PermissionRequest</code>, <code>PreToolUse(AskUserQuestion)</code>: <b>parked</b> until a press (or YES/NO on the page), then the reply JSON. Device timeout or nothing to decide: <code>200 {}</code>, so the terminal takes over.</td></tr>
+    <tr><td>POST</td><td><code>/hooks/decide</code></td><td>token</td><td><code>PermissionRequest</code> and <code>PreToolUse(AskUserQuestion)</code>: <b>parked</b> until a button press, then reply JSON. On device timeout or nothing to decide: <code>200 {}</code>, so the terminal prompt takes over. (A <code>Stop</code> here, from hooks written before /hooks/next, is status only.)</td></tr>
     <tr><td>POST</td><td><code>/api/v1/pair</code></td><td>—</td><td><code>{name}</code> → <code>202 {pair_id, code, expires_s}</code>; the Tidbyt shows CONNECT &lt;NAME&gt;? CODE nnnn. 409 while another is waiting, 429 in the 10 s after a NO</td></tr>
     <tr><td>GET</td><td><code>/api/v1/pair/&lt;id&gt;</code></td><td>—</td><td><code>{state: waiting | approved (+ token, once) | denied | expired}</code></td></tr>
     <tr><td>GET</td><td><code>/api/v1/health</code></td><td>— / token</td><td>Without token: <code>{ok, name, api, version, auth, authed:false, pair}</code> only. With token: + <code>transport, sessions, pending, wifi, ip, mdns, device{heap_*, pad_hz, pad_gap_ms, rssi, stack_free_shell, frames_*, …}</code></td></tr>
@@ -285,29 +286,38 @@ PermissionRequest  → {"hookSpecificOutput":{"hookEventName":"PermissionRequest
                         "decision":{"behavior":"allow"}}}                       ✕
                    → {… "decision":{"behavior":"deny","message":"Denied from Tidbyt"}}   △
                    → {… "decision":{"behavior":"allow","updatedPermissions":[…permission_suggestions]}}  R2+✕
+PermissionRequest(ExitPlanMode) allow
+                   → {… "decision":{"behavior":"allow","updatedInput":{…tool_input, the whole plan…}}}
+                     (without updatedInput Claude Code ignores the allow. Plans travel untrimmed up to 32 KB;
+                      a bigger one is trimmed in transit, so the Tidbyt doesn't park it: {} → the terminal asks)
 PreToolUse (AskUserQuestion)
                    → {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",
                         "updatedInput":{"questions":[…unchanged…],"answers":{"Which framework?":"React"}}}}
-Stop (couch mode)  → {"decision":"block","reason":"User (via Tidbyt): continue"}
-anything else      → {}   (200, empty = no opinion)
+/hooks/next (Stop, asyncRewake)
+                   → "The user replied from the Tidbyt: Run the tests and fix anything that fails."
+                     (text/plain; the hook prints it to stderr and exits 2 → Claude wakes with it as a system
+                      reminder) · "" → exit 0, nothing
+StopFailure, PermissionDenied, everything else → {}   (200, empty = no opinion)
 </pre>
   <h3>Hooks block installed on each computer (written by <code>connect.py</code> / <code>tb.py connect</code>)</h3>
 <pre>
-H = curl -sf -m &lt;t&gt; -X POST -H 'Content-Type: application/json' -H 'X-Tidbyt-Host: &lt;name&gt;' -H 'X-Tidbyt-Token: &lt;token&gt;'
-         --data-binary @- http://claude-tidbyt.local&lt;path&gt; || true
-
+status  = curl -sf --connect-timeout 1 -m 5   -X POST -H 'X-Tidbyt-Host: …' -H 'X-Tidbyt-Token: …' --data-binary @- …/hooks || true
+decide  = curl -sf --connect-timeout 3 -m 300 … …/hooks/decide || true          + "statusMessage": "Waiting on the Tidbyt…"
+next    = r=$(curl -sf --connect-timeout 1 -m 3600 … …/hooks/next) &amp;&amp; [ -n "$r" ] &amp;&amp; [ "$r" != "{}" ] &amp;&amp;
+          { printf '%s\n' "$r" &gt;&amp;2; exit 2; }; exit 0                            + "asyncRewake": true, "timeout": 3610
 "hooks": {
-  "SessionStart" · "UserPromptSubmit" · "Notification" · "SubagentStart" · "SubagentStop":
-                       [{"hooks":[{"type":"command","command":"H /hooks (t=5)","timeout":7}]}],
-  "PreToolUse":        [{"matcher":"*","hooks":[… /hooks, 5 s …]},
-                        {"matcher":"AskUserQuestion","hooks":[… /hooks/decide, 300 s …]}],
-  "PostToolUse" · "PostToolUseFailure":  [{"matcher":"*","hooks":[… /hooks, 5 s …]}],
-  "PermissionRequest": [{"matcher":"*","hooks":[… /hooks/decide, 300 s …]}],
-  "Stop":              [{"hooks":[… /hooks/decide, 300 s …]}],       // answered {} at once unless "wait for me"
-  "SessionEnd":        [{"hooks":[… /hooks, 2 s …]}]
+  "SessionStart", "UserPromptSubmit", "Notification",
+  "SubagentStart", "SubagentStop", "StopFailure":          [{"hooks":[status]}],
+  "PreToolUse":        [{"matcher":"*","hooks":[status]}, {"matcher":"AskUserQuestion","hooks":[decide]}],
+  "PostToolUse", "PostToolUseFailure", "PermissionDenied": [{"matcher":"*","hooks":[status]}],
+  "PermissionRequest": [{"matcher":"*","hooks":[decide]}],
+  "Stop":              [{"hooks":[status, next]}],          // Claude stops at once; next waits in the background
+  "SessionEnd":        [{"hooks":[status with -m 2]}]
 }
 </pre>
-  <p class="dim">Why <code>curl</code> commands, not <code>type:"http"</code> hooks: <code>-sf … || true</code> is silent when the Tidbyt is off or unreachable (no ECONNREFUSED noise in the terminal) and an error prints nothing, which Claude Code reads as "no opinion". Nothing to install: <code>curl</code> ships with macOS. Why two URLs: a <code>PreToolUse</code> for <code>AskUserQuestion</code> matches both the <code>*</code> entry (status, instant <code>{}</code>) and the <code>AskUserQuestion</code> entry (parked); separate endpoints keep them from colliding. Print the block with <code>python3 tools/tb.py hooks --url … --host …</code>.</p>
+  <p class="dim">Written identically by <code>tools/tb.py connect</code> and <code>web/connect.py</code> (a test compares them). An unreachable Tidbyt costs ≤ 1 s per status hook (<code>--connect-timeout</code> includes the <code>.local</code> lookup).</p>
+  <p><b>What the Tidbyt reads from each hook</b> (2026-12-06 audit): <code>StopFailure.error</code> → red RATE LIMIT / BILLING / API OVERLOADED… for 60 s, the card leaves THINKING. <code>PostToolUseFailure.error</code> first line / <code>is_interrupt</code> → "Bash failed: Exit code 1". <code>PermissionDenied</code> → "auto mode denied Bash: …". <code>SubagentStart/Stop.agent_id</code> → the running count (internal agents with an empty <code>agent_type</code> and stops never seen starting don't count; reset when a turn ends with no background agents). <code>Notification</code> <code>permission_prompt</code> / <code>elicitation_*dialog</code> / <code>agent_needs_input</code> → NEEDS YOU even when nothing is parked here (✕ says ANSWER IN TERMINAL). <code>Stop.background_tasks[]</code> → names (state <code>bg</code>), footer N SHELLS or N TASKS. <code>SessionStart.source</code> compact keeps the turn; <code>SessionEnd.reason</code> clear hands the focus word to the next session.</p>
+  <p class="dim">Why two URLs: a <code>PreToolUse</code> for <code>AskUserQuestion</code> matches both the <code>*</code> entry (status, instant <code>{}</code>) and the <code>AskUserQuestion</code> entry (parked). Separate endpoints keep the two from ever colliding. Generate this block with <code>python3 tools/tb.py hooks --url … --host …</code>.</p>
 
   <h2 id="ui">Screens <span class="badge now">real frames</span></h2>
   <p class="dim">These are the golden frames from <code>test/golden/</code> (what the unit tests compare pixel for pixel), converted to PNG in <code>docs/assets/screens/</code>. Regenerate them when a golden changes.</p>
@@ -316,7 +326,7 @@ H = curl -sf -m &lt;t&gt; -X POST -H 'Content-Type: application/json' -H 'X-Tidb
     <div class="card"><img class="led" src="assets/screens/claude_permission.png" alt="claude_permission" width="64" height="32"><div class="cap">permission: YES · ALWAYS · NO, underline = focus</div></div>
     <div class="card"><img class="led" src="assets/screens/claude_permission_edits.png" alt="claude_permission_edits" width="64" height="32"><div class="cap">file write: EDITS = accept edits for the session</div></div>
     <div class="card"><img class="led" src="assets/screens/claude_question.png" alt="claude_question" width="64" height="32"><div class="cap">AskUserQuestion picker</div></div>
-    <div class="card"><img class="led" src="assets/screens/claude_quick_replies.png" alt="claude_quick_replies" width="64" height="32"><div class="cap">DONE - NEXT? quick replies (□ wait for me)</div></div>
+    <div class="card"><img class="led" src="assets/screens/claude_quick_replies.png" alt="claude_quick_replies" width="64" height="32"><div class="cap">DONE - NEXT? replies (✕ on a finished session)</div></div>
     <div class="card"><img class="led" src="assets/screens/claude_stop_confirm.png" alt="claude_stop_confirm" width="64" height="32"><div class="cap">STOP CLAUDE? (✕ on a working session)</div></div>
     <div class="card"><img class="led" src="assets/screens/claude_menu.png" alt="claude_menu" width="64" height="32"><div class="cap">PS menu, HOME level: sessions, then apps</div></div>
     <div class="card"><img class="led" src="assets/screens/claude_session_menu_working.png" alt="claude_session_menu_working" width="64" height="32"><div class="cap">a session's submenu: OPEN · STOP · MODE · WORD</div></div>
@@ -335,11 +345,11 @@ H = curl -sf -m &lt;t&gt; -X POST -H 'Content-Type: application/json' -H 'X-Tidb
   <h2 id="input">Button grammar <span class="badge now">built</span></h2>
   <table>
     <tr><th>Button</th><th>Session screen</th><th>On a prompt</th><th>Home (PS)</th></tr>
-    <tr><td>✕ Cross</td><td>open the waiting prompt</td><td>press the <b>underlined</b> button (YES / ALWAYS or EDITS / NO) · choose option · DONE - NEXT?: send the quick reply</td><td>open</td></tr>
+    <tr><td>✕ Cross</td><td>open the waiting prompt; else, on a finished session (green ✕ by DONE), <b>DONE - NEXT?</b></td><td>press the <b>underlined</b> button (YES / ALWAYS or EDITS / NO) · choose option · DONE - NEXT?: send the quick reply</td><td>open</td></tr>
     <tr><td>←/→ (↑/↓) · left stick</td><td>previous / next session</td><td>move the underline · move between options</td><td>↑/↓ move</td></tr>
     <tr><td>○ Circle = <b>back</b></td><td>the PS menu (never stops Claude: stopping is PS → the session → STOP CLAUDE)</td><td>back to the session; the prompt stays waiting</td><td>up one level; on HOME back to where you were</td></tr>
     <tr><td>△ Triangle</td><td>—</td><td><b>No</b> (Claude keeps going and adapts) · question: let the terminal ask</td><td>—</td></tr>
-    <tr><td>□ Square</td><td><b>wait for me</b> on/off (pink □ in the footer): when Claude finishes, the Stop hook is held for a quick reply</td><td>multi-select: send</td><td>—</td></tr>
+    <tr><td>□ Square</td><td>—</td><td>multi-select: send</td><td>—</td></tr>
     <tr><td>L1 / R1</td><td>previous / next session</td><td>previous / next waiting prompt</td><td>—</td></tr>
     <tr><td>R2 held + ✕</td><td>—</td><td><b>Always allow</b> (applies <code>permission_suggestions</code>)</td><td>—</td></tr>
     <tr><td>PS</td><td colspan="3">The HOME menu: every Claude session (one row each), then the apps. Leaves a prompt <b>unanswered</b> (it stays waiting, marked !)</td></tr>
@@ -350,7 +360,7 @@ H = curl -sf -m &lt;t&gt; -X POST -H 'Content-Type: application/json' -H 'X-Tidb
   <p><b>The PS menu is a stack.</b> HOME lists the sessions and the apps — nothing else. ✕ on a session opens its submenu: <b>OPEN</b> (its screen, or its waiting prompt) · <b>STOP CLAUDE</b> (only while it works → STOP CLAUDE? → ✕) · <b>MODE</b> (DEFAULT / ACCEPT EDITS / PLAN) · <b>WORD</b> (the big word, or none). ✕ = choose / drill down, ○ = up one level; on HOME, ○ goes back to the screen PS was pressed on. Every level draws the same way (header, three rows, the soft blue bar on the selection), remembers its selection, and the selection follows its item when rows appear or vanish. <code>/api/v1/state</code> reports <code>menu_row</code> and <code>menu_path</code> (<code>["home","session:hdk","mode"]</code>).</p>
   <p><b>MODE, honestly.</b> A hook can change Claude Code's permission mode only inside a PermissionRequest answer (<code>updatedPermissions: [{type:"setMode", mode, destination:"session"}]</code>). So a MODE pick waits (row: <code>MODE DEFAULT - PLAN ON NEXT YES</code>) and rides on that session's next YES from the controller or the web page; NO never carries it.</p>
   <p class="dim">○ while working can't cut Claude off mid-sentence like Esc: hooks only fire at tool boundaries, so the stop lands on the next PreToolUse / PostToolUse (usually seconds). Verified with real <code>claude -p</code>: ○ prevents later tool calls. A control run shows △ lets Claude try its fallback, while ○ does not. The screen reports the outcome: <b>STOPPED</b> (long buzz) when the stop landed, <b>FINISHED FIRST</b> (short tick) when the reply was text-only and ended before any tool call.</p>
-  <p><b>Quick replies.</b> Stop goes to <code>/hooks/decide</code> and is answered <code>{}</code> at once unless that session has □ "wait for me" on. Then the Tidbyt shows <b>DONE - NEXT?</b> (KEEP GOING · RUN THE TESTS · COMMIT IT · EXPLAIN · THAT'S ALL). ✕ replies <code>{decision:"block", reason:"From the Tidbyt controller: …"}</code>, so Claude continues with that instruction; △ / ○ / THAT'S ALL let it finish. Never held while another prompt of the session is open.</p>
+  <p><b>Quick replies, like the terminal.</b> Claude always stops at once (the Stop status hook) and the terminal is free. A second Stop hook runs in the background (<code>asyncRewake</code>): its curl long-polls <code>/hooks/next</code>. Every finished session shows a green ✕ next to DONE; ✕ opens <b>DONE - NEXT?</b> (KEEP GOING · RUN THE TESTS · COMMIT IT · EXPLAIN · THAT'S ALL). A pick answers the poll with <code>The user replied from the Tidbyt: …</code>; the one-liner prints it to stderr and exits 2, which wakes Claude even when idle (it arrives as a system reminder, hence the wording). THAT'S ALL / △ answer nothing (exit 0); ○ goes back and the poll stays. Typing in the terminal releases it. Limits: Claude Code stops rewakes after 8 in a row (<code>CLAUDE_CODE_STOP_HOOK_BLOCK_CAP</code>); <code>claude -p</code> kills background hooks at teardown, so this is for interactive sessions.</p>
   <p><b>EDITS.</b> For file writes, Claude Code's own suggestion is <code>{type:"setMode", mode:"acceptEdits", destination:"session"}</code> (recorded), so the third button says EDITS in the footer's purple: one press and the rest of the session's edits don't ask. Bash keeps ALWAYS (an allow rule).</p>
   <p><b>Focus word.</b> <code>POST /api/v1/focus {session_id, label}</code> names a session ("TESTS"); the word replaces the random spinner word (orange working, green done, white idle) and shows in the Home list. The <code>tidbyt-focus</code> skill sends it using <code>${CLAUDE_SESSION_ID}</code> and the URL + token already in the machine's hook settings, read at run time (never shown): nothing installed.</p>
   <p>Feedback: the <b>lightbar</b> shows the focused session's status (blue idle · amber working · magenta needs you · green done). A short <b>rumble</b> fires when any session starts needing you.</p>

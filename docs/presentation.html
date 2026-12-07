@@ -81,7 +81,7 @@
     <div class="card"><img class="led" src="assets/screens/claude_home_tool.png" alt="" width="64" height="32"><div class="cap">every session: word, tool, mode · L1/R1</div></div>
     <div class="card"><img class="led" src="assets/screens/claude_permission.png" alt="" width="64" height="32"><div class="cap">yes <span class="x">✕</span> on the underline · no <span class="t">△</span></div></div>
     <div class="card"><img class="led" src="assets/screens/claude_question.png" alt="" width="64" height="32"><div class="cap">answer Claude's questions</div></div>
-    <div class="card"><img class="led" src="assets/screens/claude_quick_replies.png" alt="" width="64" height="32"><div class="cap"><span class="s">□</span> wait for me → DONE - NEXT?</div></div>
+    <div class="card"><img class="led" src="assets/screens/claude_quick_replies.png" alt="" width="64" height="32"><div class="cap">✕ on a finished session → DONE - NEXT?</div></div>
     <div class="card"><img class="led" src="assets/screens/claude_menu.png" alt="" width="64" height="32"><div class="cap">PS: sessions + apps</div></div>
     <div class="card"><img class="led" src="assets/screens/connect_request.png" alt="" width="64" height="32"><div class="cap">a computer asks to connect → <span class="x">✕</span></div></div>
   </div>
@@ -96,7 +96,7 @@
       <tr><td><span class="btn x">✕</span></td><td>press the underlined button · open · choose</td></tr>
       <tr><td><span class="btn o">○</span></td><td><b>back</b>, everywhere (never stops Claude)</td></tr>
       <tr><td><span class="btn t">△</span></td><td><b>no</b> (Claude keeps going and adapts)</td></tr>
-      <tr><td><span class="btn s">□</span></td><td><b>wait for me</b>: when Claude finishes, pick what's next</td></tr>
+      <tr><td><span class="btn x">✕</span></td><td>on a finished session (green ✕ by DONE): <b>DONE - NEXT?</b>, pick what's next</td></tr>
       <tr><td class="mono">← → stick</td><td>move the underline · switch sessions</td></tr>
       <tr><td class="mono">L1 R1</td><td>previous / next session</td></tr>
       <tr><td class="mono">PS</td><td>the menu: sessions + apps; a session → OPEN · STOP CLAUDE · MODE · WORD</td></tr>
@@ -384,9 +384,9 @@ tidbyt-docs     plan + these docs</pre>
     { q: "You press △ on a permission prompt. What does the device reply?",
       o: ["{\"continue\": false}", "hookSpecificOutput.decision.behavior = \"deny\" (with a message)", "HTTP 403", "Nothing; it closes the socket"],
       a: 1, why: "Deny with a message tells Claude why, and Claude keeps going. A non-2xx would just be a non-blocking error, and the terminal would ask instead." },
-    { q: "You pressed □ on a session and Claude just finished. You pick RUN THE TESTS. How does Claude get that?",
-      o: ["The Tidbyt types it into the terminal", "The held Stop hook is answered {decision:\"block\", reason:\"…Run the tests…\"}, so Claude doesn't stop and continues with that instruction", "Claude polls the Tidbyt for new prompts", "It starts a new Claude session"],
-      a: 1, why: "A Stop hook that blocks keeps the turn going, with the reason as Claude's next instruction. Without □ the Tidbyt answers {} at once, so nothing waits at your desk." },
+    { q: "Claude just finished and the Tidbyt shows a green ✕ by DONE. You pick RUN THE TESTS. How does Claude get that?",
+      o: ["The Tidbyt types it into the terminal", "A background (asyncRewake) Stop hook was long-polling the Tidbyt; it gets the reply, prints it to stderr and exits 2, which wakes Claude with it", "Claude's Stop hook was held open the whole time, blocking the terminal", "It starts a new Claude session"],
+      a: 1, why: "Claude stops at once (the terminal is free); only the background poll waits. Exit 2 from an asyncRewake hook wakes Claude even when idle. Typing in the terminal releases the poll." },
     { q: "What does ○ do?",
       o: ["Stops Claude, like Esc", "Back, everywhere: one level up the menu, or out of a prompt (which stays waiting). It never stops Claude", "Denies the prompt", "Opens the menu"],
       a: 1, why: "People kept stopping Claude by accident, so ○ became back everywhere. Stopping is deliberate: ✕ on a working session → STOP CLAUDE? → ✕ (or PS → the session → STOP CLAUDE)." },

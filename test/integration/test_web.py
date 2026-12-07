@@ -60,6 +60,9 @@ def test_connect_py_from_the_tidbyt_pairs_and_writes_hooks(sim, tmp_path):  # no
     assert "hooks" not in pj and pj["permissions"] == {"allow": ["Read"]}  # duplicate per-project hooks gone
     assert "tidbyt" not in json.loads((home / ".claude.json").read_text()).get("mcpServers", {})  # old MCP gone
     assert sim.request("GET", "/api/v1/state", token=tok)[0] == 200
+    sys.path.insert(0, str(ROOT / "tools"))
+    from tb import hooks_config  # the repo's writer: the served script must write exactly the same hooks
+    assert cfg["hooks"] == hooks_config(sim.base, "mac-web", tok)["hooks"]
     # the generated hook command really reaches the Tidbyt
     cmd = cfg["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
     body = json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "web-1", "cwd": "/x/webproj"})

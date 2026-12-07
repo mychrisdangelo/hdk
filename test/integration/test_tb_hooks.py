@@ -14,8 +14,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 from tb import _is_tidbyt_hook, hook_target, hooks_config  # noqa: E402
 
 EVENTS = {"SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop", "PreToolUse",
-          "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Stop", "SessionEnd"}
-DECIDE = {("PreToolUse", "AskUserQuestion"), ("PermissionRequest", "*"), ("Stop", None)}
+          "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Stop", "SessionEnd", "StopFailure",
+          "PermissionDenied"}
+N_HOOKS = 15  # one per event, + PreToolUse(AskUserQuestion) on /hooks/decide, + Stop's asyncRewake NEXT? poll
+DECIDE = {("PreToolUse", "AskUserQuestion"), ("PermissionRequest", "*")}
 
 
 def hooks_of(cfg):
@@ -41,9 +43,17 @@ def test_every_hook_is_a_silent_curl_that_never_fails():
     host = "Chris's Mac; rm -rf ~ $(whoami)"  # hostile label: must arrive as one literal header
     cfg = hooks_config("http://claude-tidbyt.local/", host, "0123abcd")
     assert set(cfg["hooks"]) == EVENTS
-    seen_decide = set()
+    seen_decide, seen_next = set(), []
     for ev, matcher, h in hooks_of(cfg):
         cmd = h["command"]
+        if h.get("asyncRewake"):  # DONE · NEXT?: r=$(curl … /hooks/next) && … exit 2; exit 0
+            seen_next.append(ev)
+            assert cmd.startswith("r=$(curl -sf ") and cmd.endswith("; exit 0"), cmd
+            argv = shlex.split(cmd[len("r=$("): cmd.index(") && ")])
+            assert argv[-1] == "http://claude-tidbyt.local/hooks/next" and f"X-Tidbyt-Host: {host}" in argv
+            assert argv[argv.index("--connect-timeout") + 1] == "1"  # Tidbyt off: gives up at once, silent
+            assert h["timeout"] > int(argv[argv.index("-m") + 1]) >= 3600
+            continue
         assert h["type"] == "command" and cmd.startswith("curl -sf ") and cmd.endswith(" || true"), cmd
         argv = shlex.split(cmd[: -len(" || true")])
         assert f"X-Tidbyt-Host: {host}" in argv and "X-Tidbyt-Token: 0123abcd" in argv
@@ -51,14 +61,21 @@ def test_every_hook_is_a_silent_curl_that_never_fails():
         url = argv[-1]
         assert url.startswith("http://claude-tidbyt.local/hooks")  # no double slash from the trailing /
         curl_timeout = int(argv[argv.index("-m") + 1])
+        connect_timeout = int(argv[argv.index("--connect-timeout") + 1])
         assert h["timeout"] > curl_timeout  # curl gives up first, so Claude Code never reports a hook timeout
         if url.endswith("/hooks/decide"):
             seen_decide.add((ev, matcher))
             assert curl_timeout == 300  # held until a button press (the device answers {} first, at 240 s)
+            assert connect_timeout == 3
+            assert h["statusMessage"] == "Waiting on the Tidbyt\u2026"  # the terminal says why Claude paused
         else:
             assert curl_timeout <= 5  # status: fire and forget
+            assert connect_timeout == 1  # an unreachable Tidbyt costs <= 1 s per status hook
+            assert "statusMessage" not in h
         assert _is_tidbyt_hook(h)
     assert seen_decide == DECIDE
+    assert seen_next == ["Stop"]
+    assert [h.get("asyncRewake", False) for h in cfg["hooks"]["Stop"][0]["hooks"]] == [False, True]  # status first
     pr = cfg["hooks"]["PermissionRequest"][0]["hooks"][0]
     assert hook_target(pr) == ("http://claude-tidbyt.local", "0123abcd")
 
@@ -81,7 +98,7 @@ def test_generated_hooks_reach_the_tidbyt(sim):
     s = sim.state()["sessions"]
     assert len(s) == 1 and s[0]["host"] == "mac-hook" and s[0]["status"] == "tool"
     stop = cfg["hooks"]["Stop"][0]["hooks"][0]
-    assert json.loads(run_hook(stop, "stop").stdout) == {}  # Stop: answered at once unless □ is on
+    assert json.loads(run_hook(stop, "stop").stdout) == {}  # Stop: always answered at once
     perm = cfg["hooks"]["PermissionRequest"][0]["hooks"][0]
     t = in_thread(run_hook, perm, "permission_request_bash")
     sim.wait_pending(1)
@@ -92,6 +109,121 @@ def test_generated_hooks_reach_the_tidbyt(sim):
     end = cfg["hooks"]["SessionEnd"][0]["hooks"][0]
     assert run_hook(end, "session_end").returncode == 0
     assert sim.state()["sessions"] == []
+
+
+def test_connect_py_and_tb_py_write_the_same_hooks():
+    """web/connect.py (served by the Tidbyt) and tools/tb.py must never drift apart."""
+    sys.path.insert(0, str(ROOT / "web"))
+    import connect  # noqa: E402
+    for base, host, tok in [("http://claude-tidbyt.local", "mac a", "0123abcd"), ("http://10.0.0.7/", "m'b", "t")]:
+        assert connect.hooks_config(base.rstrip("/"), host, tok) == hooks_config(base, host, tok)["hooks"]
+    assert connect.STATUS_EVENTS == __import__("tb").STATUS_EVENTS
+    assert connect.TOOL_STATUS_EVENTS == __import__("tb").TOOL_STATUS_EVENTS
+
+
+def test_new_events_through_the_generated_hooks(sim):
+    """StopFailure, PostToolUseFailure, subagents, a terminal-only prompt and an ExitPlanMode approval, sent by
+    the exact curl commands tb.py writes, over every link (USB: through the bridge's trimming)."""
+    cfg = hooks_config(sim.base, "mac-new", sim.token or False)["hooks"]
+    first = lambda ev, i=0: cfg[ev][i]["hooks"][0]  # noqa: E731
+    assert run_hook(first("UserPromptSubmit"), "user_prompt_submit").returncode == 0
+    run_hook(first("StopFailure"), "stop_failure_rate_limit")
+    s = sim.state()["sessions"][0]
+    assert (s["status"], s["error"], s["detail"]) == ("idle", "RATE LIMIT", "API Error: Rate limit reached")
+    run_hook(first("PostToolUseFailure"), "post_tool_use_failure_bash")
+    assert sim.state()["sessions"][0]["detail"] == "Bash failed: Exit code 1"
+    run_hook(first("PermissionDenied"), "permission_denied_auto")
+    assert sim.state()["sessions"][0]["detail"].startswith("auto mode denied Bash")
+    run_hook(first("SubagentStart"), "subagent_start_explore")
+    run_hook(first("SubagentStop"), "subagent_stop_internal")  # internal agent: doesn't count down
+    assert sim.state()["sessions"][0]["subagents"] == 1
+    run_hook(first("SubagentStop"), "subagent_stop_explore")
+    assert sim.state()["sessions"][0]["subagents"] == 0
+    run_hook(first("Notification"), "notification_permission")
+    s = sim.state()["sessions"][0]
+    assert s["status"] == "needs_you" and s["needs_terminal"] is True
+    run_hook(first("Stop"), "stop_background")
+    s = sim.state()["sessions"][0]
+    assert s["bg_tasks"] == 2 and [b["label"] for b in s["bg"]] == ["tail logs", "Review the diff"]
+    # ExitPlanMode: ✕ approves, and the answer carries the whole plan back (else Claude Code ignores the allow)
+    t = in_thread(run_hook, first("PermissionRequest"), "permission_request_exit_plan")
+    sim.wait_pending(1)
+    sim.press("cross")
+    r = t.result(timeout=30)
+    d = json.loads(r.stdout)["hookSpecificOutput"]["decision"]
+    sent = json.loads((FIXTURES / "permission_request_exit_plan.json").read_text())["tool_input"]
+    assert d["behavior"] == "allow" and d["updatedInput"] == sent
+
+
+def run_next(h: dict, fixture: str = "stop", timeout: float = 30) -> subprocess.CompletedProcess:
+    """The asyncRewake one-liner, run through /bin/sh like Claude Code does (stdin = the Stop JSON)."""
+    return subprocess.run(["/bin/sh", "-c", h["command"]], input=(FIXTURES / f"{fixture}.json").read_bytes(),
+                          capture_output=True, timeout=timeout)
+
+
+def wait_next(sim, want=True, timeout=10):
+    import time
+    end = time.time() + timeout
+    while time.time() < end:
+        s = sim.state()["sessions"]
+        if s and s[0].get("next") == want:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"session next != {want}: {sim.state()['sessions']}")
+
+
+def test_next_poll_wakes_claude_with_the_picked_reply(sim):
+    """Pick RUN THE TESTS on the Tidbyt → the one-liner prints the reply on stderr and exits 2 (asyncRewake)."""
+    cfg = hooks_config(sim.base, "mac-next", sim.token or False)["hooks"]
+    status, nxt = cfg["Stop"][0]["hooks"]
+    assert run_hook(status, "stop").returncode == 0
+    t = in_thread(run_next, nxt)
+    wait_next(sim)
+    assert sim.state()["view"] == "home"  # nothing jumps onto the screen
+    sim.press("cross")  # ✕ on the finished session: DONE · NEXT?
+    assert sim.state()["view"] == "next"
+    sim.press("down")  # RUN THE TESTS
+    sim.press("cross")
+    r = t.result(timeout=30)
+    assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+    assert r.stderr.decode().strip() == "The user replied from the Tidbyt: Run the tests and fix anything that fails."
+    assert r.stdout == b""
+    s = sim.state()["sessions"][0]
+    assert s["status"] == "thinking" and s["next"] is False
+
+
+def test_next_poll_exits_0_when_you_type_in_the_terminal_or_pick_thats_all(sim):
+    cfg = hooks_config(sim.base, "mac-next", sim.token or False)["hooks"]
+    nxt = cfg["Stop"][0]["hooks"][1]
+    t = in_thread(run_next, nxt)
+    wait_next(sim)
+    run_hook(cfg["UserPromptSubmit"][0]["hooks"][0], "user_prompt_submit")  # typed in the terminal
+    r = t.result(timeout=30)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    t = in_thread(run_next, nxt)
+    wait_next(sim)
+    sim.press("cross")
+    sim.press("triangle")  # THAT'S ALL
+    r = t.result(timeout=30)
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
+    t1 = in_thread(run_next, nxt)
+    wait_next(sim)
+    t2 = in_thread(run_next, nxt)  # a newer Stop for the same session replaces the older poll
+    r = t1.result(timeout=30)
+    assert (r.returncode, r.stderr) == (0, b"")
+    run_hook(cfg["SessionEnd"][0]["hooks"][0], "session_end")  # session over: the newer one goes too
+    r = t2.result(timeout=30)
+    assert (r.returncode, r.stderr) == (0, b"")
+
+
+def test_next_poll_is_silent_and_fast_when_the_tidbyt_is_unreachable():
+    import time
+    for base in [f"http://127.0.0.1:{free_port()}", "http://10.255.255.1"]:  # refused; black hole (no answer)
+        nxt = hooks_config(base, "m", False)["hooks"]["Stop"][0]["hooks"][1]
+        t0 = time.time()
+        r = run_next(nxt, timeout=10)
+        assert (r.returncode, r.stdout, r.stderr) == (0, b"", b""), base
+        assert time.time() - t0 < 3, base  # --connect-timeout 1
 
 
 def test_hooks_are_silent_when_the_tidbyt_is_off_or_refuses():
@@ -130,7 +262,7 @@ def test_connect_and_disconnect_are_idempotent_and_keep_your_settings(tmp_path):
 
     assert run_tb("connect", *base, "--yes").returncode == 0
     n = tidbyt_hook_count(settings)
-    assert n == 12
+    assert n == N_HOOKS
     cfg = json.loads(settings.read_text())
     assert cfg["permissions"] == mine["permissions"]
     assert any(h["command"] == "echo mine" for _, _, h in hooks_of(cfg))  # yours kept
@@ -144,7 +276,7 @@ def test_connect_and_disconnect_are_idempotent_and_keep_your_settings(tmp_path):
     assert "127.0.0.1:8064" not in settings.read_text() and "127.0.0.1:9999" in settings.read_text()
 
     where = run_tb("where", "--dir", str(tmp_path))
-    assert "CONNECTED" in where.stdout and "(12 hooks)" in where.stdout
+    assert "CONNECTED" in where.stdout and f"({N_HOOKS} hooks)" in where.stdout
 
     assert run_tb("disconnect", "--dir", str(tmp_path), "--yes").returncode == 0
     assert json.loads(settings.read_text()) == mine  # exactly what you had

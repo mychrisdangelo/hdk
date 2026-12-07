@@ -85,6 +85,8 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
   int total, pos = ordinal(app, si, &total);
   char buf[64];
   bool working = s->status == SESS_THINKING || s->status == SESS_TOOL || s->status == SESS_NEEDS_YOU;
+  // ✕ lit next to DONE = the Tidbyt can send Claude a reply (DONE · NEXT?); a waiting prompt takes ✕ first
+  bool next = prompts_poll_for_session(app, si) >= 0 && !app_pending_count(app);
 
   // row 0: spinner / state
   if (app_session_quiet(s, now)) {  // working, but nothing heard for minutes: don't fake a live spinner
@@ -104,12 +106,17 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
     if (s->stop_requested) text_draw(fb, 7, 0, "STOPPING", (now / 250) % 2 ? C_RED : rgb_dim(C_RED, 50));
     else text_ticker(fb, 7, 0, 57 - ew - 2,
                      s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : s->focus[0] ? s->focus : spinner_word(s->turn_ms), sc, now);
+  } else if (app_session_error_showing(s, now)) {  // the turn ended on an API error (StopFailure)
+    fb_rect(fb, 1, 1, 3, 3, (now / 400) % 2 ? rgb_dim(C_RED, 55) : C_RED);  // ■
+    text_ticker(fb, 7, 0, 57, s->error, C_RED, now);
   } else if (s->stop_outcome == STOP_DONE) {
     fb_rect(fb, 1, 1, 3, 3, C_RED);  // ■
     text_draw(fb, 7, 0, "STOPPED", C_RED);
   } else if (s->status == SESS_DONE) {
     glyph_draw(fb, 0, 0, GLYPH_CHECK, C_GREEN);
-    text_ticker(fb, 7, 0, 57, s->stop_outcome == STOP_TOO_LATE ? "FINISHED FIRST" : s->focus[0] ? s->focus : "DONE", C_GREEN, now);
+    text_ticker(fb, 7, 0, next ? 49 : 57, s->stop_outcome == STOP_TOO_LATE ? "FINISHED FIRST" : s->focus[0] ? s->focus : "DONE",
+                C_GREEN, now);
+    if (next) ui_role_btn(app, fb, 59, 0, BTN_CROSS, C_GREEN);
   } else {
     glyph_draw(fb, 0, 0, GLYPH_CHEVRON, C_DIM);
     if (s->focus[0]) text_ticker(fb, 7, 0, 57, s->focus, C_WHITE, now);
@@ -156,17 +163,18 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
       fb_px(fb, x + 2, 26, C_DIM);  // the terminal's " · " separator
       x += 5;
     }
-    snprintf(buf, sizeof(buf), "%d SHELL%s", s->bg_tasks, s->bg_tasks == 1 ? "" : "S");
+    // "SHELL" unless a task we know by name is something else (a subagent, a monitor…): then "TASK"
+    bool shells = true;
+    for (int i = 0; i < s->n_bg && i < HOOK_MAX_BG; i++) shells = shells && (!s->bg[i].type[0] || !strcmp(s->bg[i].type, "shell"));
+    snprintf(buf, sizeof(buf), "%d %s%s", s->bg_tasks, shells ? "SHELL" : "TASK", s->bg_tasks == 1 ? "" : "S");
     text_draw(fb, x, 24, buf, C_CYAN);
   }
 
-  // □ lit = "wait for me when done" is on for this session
-  if (s->wait_for_me) ui_role_btn(app, fb, 59, 24, BTN_SQUARE, C_PINK);
 
   // "esc to interrupt" → "✕ STOP" while working, when there's room (like the terminal footer). ✕ opens
   // STOP CLAUDE?; ○ is "back" (it said ○ STOP until the grammar changed). Not while it needs you: ✕ opens the prompt.
   if ((s->status == SESS_THINKING || s->status == SESS_TOOL) && !s->stop_requested && !app_session_quiet(s, now)) {
-    int hx = 64 - 21 - (s->wait_for_me ? 7 : 0);
+    int hx = 64 - 21;
     bool room = true;
     if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
     else if (s->bg_tasks > 0) room = 8 * 4 < hx - 2;
@@ -287,10 +295,10 @@ void view_claude_stop(const app_t* app, fb_t* fb, uint32_t now) {
   text_draw(fb, 40, 25, "BACK", C_DIM);
 }
 
-// DONE · WHAT NEXT?  Claude finished in a session with "wait for me" (□) on. ↑/↓ choose, ✕ send.
-static void view_quick_reply(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now) {
+// DONE · NEXT?  A finished session's Stop poll (✕ on its home screen). ↑/↓ choose, ✕ send, ○ back.
+void view_claude_next(const app_t* app, const poll_t* p, fb_t* fb, uint32_t now) {
   const session_t* s = &app->sessions[p->session];
-  prompt_header(fb, "DONE - NEXT?", C_WHITE, rgb(10, 70, 40), app_pending_count(app) - 1, now);
+  prompt_header(fb, "DONE - NEXT?", C_WHITE, rgb(10, 70, 40), app_pending_count(app), now);
   char where[64];
   snprintf(where, sizeof(where), "%s @ %s", s->project[0] ? s->project : "?", s->host);
   text_ticker(fb, 0, 8, 64, where, C_FAINT, now);
@@ -312,6 +320,5 @@ static void view_quick_reply(const app_t* app, const pending_t* p, fb_t* fb, uin
 
 void view_claude_prompt(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now) {
   if (p->kind == PEND_PERMISSION) view_permission(app, p, fb, now);
-  else if (p->kind == PEND_STOP) view_quick_reply(app, p, fb, now);
   else view_question(app, p, fb, now);
 }

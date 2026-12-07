@@ -18,8 +18,11 @@ static const struct {
     {"PostToolUseFailure", HOOK_POST_TOOL_USE_FAILURE}, {"PermissionRequest", HOOK_PERMISSION_REQUEST},
     {"Notification", HOOK_NOTIFICATION},        {"Stop", HOOK_STOP},
     {"SessionEnd", HOOK_SESSION_END},           {"SubagentStart", HOOK_SUBAGENT_START},
-    {"SubagentStop", HOOK_SUBAGENT_STOP},
+    {"SubagentStop", HOOK_SUBAGENT_STOP},       {"StopFailure", HOOK_STOP_FAILURE},
+    {"PermissionDenied", HOOK_PERMISSION_DENIED},
 };
+
+bool hook_tool_needs_input_echo(const char* tool_name) { return tool_name && !strcmp(tool_name, "ExitPlanMode"); }
 
 const char* hook_kind_name(hook_kind_t k) {
   for (size_t i = 0; i < sizeof(KINDS) / sizeof(KINDS[0]); i++)
@@ -51,6 +54,44 @@ static void summarize_tool_input(const cJSON* in, char* out, size_t n) {
     }
   }
   out[0] = 0;
+}
+
+// First line of s, display-safe and bounded ("Exit code 1\nError: …" → "Exit code 1").
+static void first_line(char* out, size_t n, const char* s) {
+  size_t i = 0;
+  if (s)
+    for (; s[i] && s[i] != '\n' && s[i] != '\r' && i + 1 < n; i++) out[i] = s[i] == '\t' ? ' ' : s[i];
+  out[i] = 0;
+}
+
+// A string cut by the transports' trimming ends in "…[+N]" (core/jsontrim.c, tools/bridge.py). Such an input
+// must never be echoed back as updatedInput: it would replace the real one.
+static bool has_trim_marker(const char* s) {
+  for (const char* p = s ? strstr(s, "\xe2\x80\xa6[+") : NULL; p; p = strstr(p + 1, "\xe2\x80\xa6[+")) {
+    const char* d = p + 5;
+    if (*d < '0' || *d > '9') continue;
+    while (*d >= '0' && *d <= '9') d++;
+    if (d[0] == ']' && d[1] == '"') return true;
+  }
+  return false;
+}
+
+// Stop / SubagentStop background_tasks[]: count, how many are agents, and the first few by name.
+static void parse_background_tasks(const cJSON* bg, hook_t* h) {
+  h->background_tasks = cJSON_IsArray(bg) ? cJSON_GetArraySize(bg) : -1;
+  if (!cJSON_IsArray(bg)) return;
+  const cJSON* t;
+  cJSON_ArrayForEach(t, bg) {
+    const char* type = jstr(t, "type");
+    if (type && (!strcmp(type, "subagent") || !strcmp(type, "teammate"))) h->bg_agents++;
+    if (h->n_bg >= HOOK_MAX_BG) continue;
+    hook_bg_task_t* dst = &h->bg[h->n_bg++];
+    str_copy(dst->type, sizeof(dst->type), type);  // "" when Claude Code didn't say
+    static const char* KEYS[] = {"description", "command", "agent_type", "name", "tool", "id"};
+    const char* label = NULL;
+    for (size_t k = 0; k < sizeof(KEYS) / sizeof(KEYS[0]) && !(label && *label); k++) label = jstr(t, KEYS[k]);
+    str_copy(dst->label, sizeof(dst->label), label ? label : "");
+  }
 }
 
 static void parse_questions(const cJSON* in, hook_t* h) {
@@ -94,14 +135,18 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
   str_copy(h->tool_name, sizeof(h->tool_name), jstr(root, "tool_name"));
 
   str_copy(h->permission_mode, sizeof(h->permission_mode), jstr(root, "permission_mode"));
-  const cJSON* bg = cJSON_GetObjectItemCaseSensitive(root, "background_tasks");
-  h->background_tasks = cJSON_IsArray(bg) ? cJSON_GetArraySize(bg) : -1;
+  parse_background_tasks(cJSON_GetObjectItemCaseSensitive(root, "background_tasks"), h);
+  str_copy(h->agent_id, sizeof(h->agent_id), jstr(root, "agent_id"));
+  const char* at = jstr(root, "agent_type");
+  h->has_agent_type = at != NULL;
+  str_copy(h->agent_type, sizeof(h->agent_type), at);
   const cJSON* in = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
   if (cJSON_IsObject(in)) {
     summarize_tool_input(in, h->detail, sizeof(h->detail));
     const char* d = jstr(in, "description");  // e.g. Bash: "Run unit tests" for a long pipeline
     if (d && *d && strcmp(d, h->detail)) str_copy(h->summary, sizeof(h->summary), d);
     h->tool_input_json = cJSON_PrintUnformatted(in);
+    h->input_trimmed = has_trim_marker(h->tool_input_json);
     if (!strcmp(h->tool_name, "AskUserQuestion")) parse_questions(in, h);
   }
   switch (h->kind) {
@@ -112,6 +157,19 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
       break;
     case HOOK_STOP:
     case HOOK_SUBAGENT_STOP: str_copy(h->detail, sizeof(h->detail), jstr(root, "last_assistant_message")); break;
+    case HOOK_STOP_FAILURE: {  // last_assistant_message is the API error text here ("API Error: Rate limit reached")
+      str_copy(h->error, sizeof(h->error), jstr(root, "error"));
+      const char* msg = jstr(root, "last_assistant_message");
+      str_copy(h->detail, sizeof(h->detail), msg && *msg ? msg : jstr(root, "error_details"));
+      break;
+    }
+    case HOOK_POST_TOOL_USE_FAILURE:
+      first_line(h->error, sizeof(h->error), jstr(root, "error"));
+      h->is_interrupt = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "is_interrupt"));
+      break;
+    case HOOK_PERMISSION_DENIED: first_line(h->error, sizeof(h->error), jstr(root, "reason")); break;
+    case HOOK_SESSION_END: str_copy(h->reason, sizeof(h->reason), jstr(root, "reason")); break;
+    case HOOK_SESSION_START: str_copy(h->source, sizeof(h->source), jstr(root, "source")); break;
     case HOOK_PERMISSION_REQUEST: {
       const cJSON* sug = cJSON_GetObjectItemCaseSensitive(root, "permission_suggestions");
       if (cJSON_IsArray(sug) && cJSON_GetArraySize(sug) > 0) h->suggestions_json = cJSON_PrintUnformatted(sug);
@@ -125,6 +183,7 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
     hook_free(h);
     return 1;
   }
+  if (h->input_trimmed) LOG_I(TAG, "%s %s: tool_input was trimmed in transit (not echoable)", h->event_name, h->tool_name);
   LOG_D(TAG, "parsed %s session=%.8s tool=%s", h->event_name, h->session_id, h->tool_name);
   return 0;
 }
@@ -157,38 +216,46 @@ static cJSON* hso(cJSON* root, const char* event) {
   return o;
 }
 
-char* hook_reply_permission_allow(const char* suggestions_json) {
+char* hook_reply_permission_allow_ex(const char* suggestions_json, const char* mode, const char* updated_input_json) {
   cJSON* root = cJSON_CreateObject();
   cJSON* d = cJSON_AddObjectToObject(hso(root, "PermissionRequest"), "decision");
   cJSON_AddStringToObject(d, "behavior", "allow");
-  if (suggestions_json) {
-    cJSON* sug = cJSON_Parse(suggestions_json);
-    if (sug) cJSON_AddItemToObject(d, "updatedPermissions", sug);
-    else LOG_W(TAG, "could not re-parse permission_suggestions; plain allow");
+  if (updated_input_json) {
+    cJSON* in = cJSON_Parse(updated_input_json);
+    if (cJSON_IsObject(in)) {
+      cJSON_AddItemToObject(d, "updatedInput", in);
+      LOG_I(TAG, "allow + updatedInput (%u bytes echoed)", (unsigned)strlen(updated_input_json));
+    } else {
+      cJSON_Delete(in);
+      LOG_W(TAG, "allow: tool_input not re-parseable; no updatedInput (Claude Code may still ask)");
+    }
   }
-  return print_and_free(root);
-}
-
-char* hook_reply_permission_allow_mode(const char* suggestions_json, const char* mode) {
-  if (!mode || !mode[0]) return hook_reply_permission_allow(suggestions_json);
-  cJSON* root = cJSON_CreateObject();
-  cJSON* d = cJSON_AddObjectToObject(hso(root, "PermissionRequest"), "decision");
-  cJSON_AddStringToObject(d, "behavior", "allow");
+  bool with_mode = mode && mode[0];
   cJSON* ups = suggestions_json ? cJSON_Parse(suggestions_json) : NULL;
   if (suggestions_json && !cJSON_IsArray(ups)) {
-    LOG_W(TAG, "could not re-parse permission_suggestions; allow + mode only");
+    LOG_W(TAG, "could not re-parse permission_suggestions; %s", with_mode ? "allow + mode only" : "plain allow");
     cJSON_Delete(ups);
     ups = NULL;
   }
-  if (!ups) ups = cJSON_CreateArray();
-  cJSON* m = cJSON_CreateObject();  // PermissionUpdate: switch this session's permission mode
-  cJSON_AddStringToObject(m, "type", "setMode");
-  cJSON_AddStringToObject(m, "mode", mode);
-  cJSON_AddStringToObject(m, "destination", "session");
-  cJSON_AddItemToArray(ups, m);
-  cJSON_AddItemToObject(d, "updatedPermissions", ups);
-  LOG_I(TAG, "allow + setMode %s (session)", mode);
+  if (with_mode) {
+    if (!ups) ups = cJSON_CreateArray();
+    cJSON* m = cJSON_CreateObject();  // PermissionUpdate: switch this session's permission mode
+    cJSON_AddStringToObject(m, "type", "setMode");
+    cJSON_AddStringToObject(m, "mode", mode);
+    cJSON_AddStringToObject(m, "destination", "session");
+    cJSON_AddItemToArray(ups, m);
+    LOG_I(TAG, "allow + setMode %s (session)", mode);
+  }
+  if (ups) cJSON_AddItemToObject(d, "updatedPermissions", ups);
   return print_and_free(root);
+}
+
+char* hook_reply_permission_allow(const char* suggestions_json) {
+  return hook_reply_permission_allow_ex(suggestions_json, NULL, NULL);
+}
+
+char* hook_reply_permission_allow_mode(const char* suggestions_json, const char* mode) {
+  return hook_reply_permission_allow_ex(suggestions_json, mode, NULL);
 }
 
 char* hook_reply_permission_deny(const char* message, bool interrupt) {

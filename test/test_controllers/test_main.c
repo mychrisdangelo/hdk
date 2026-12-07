@@ -118,9 +118,9 @@ static void test_labels_follow_the_switch_controller(void) {
   TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
   render_golden("claude_stop_confirm_switch");  // A STOP · B BACK
   press(BTN_CIRCLE, 0);
+  press(BTN_CROSS, 0);  // working, nothing waiting: the tip names the menu role's button
+  TEST_ASSERT_EQUAL_STRING("HOME = MENU", app.hint);
   post("/hooks", "stop", "mac-a");
-  press(BTN_CROSS, 0);  // done session, nothing waiting: the tip names the □ role's button
-  TEST_ASSERT_EQUAL_STRING("Y = WAIT FOR ME", app.hint);
   app.pad.connected = false;  // asleep: the labels stay on the last controller
   render_golden("claude_home_switch_hint");
   // the pairing app names △'s button too

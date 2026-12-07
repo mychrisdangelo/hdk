@@ -11,8 +11,16 @@ settings files) and removes the computer from the Tidbyt's list.
 import argparse, json, os, re, shlex, shutil, socket, sys, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
 
-STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop"]
-TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
+STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop", "StopFailure"]
+TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"]
+# Status hooks give up connecting after 1 s (an unreachable Tidbyt costs <= 1 s per hook, not 5); decide hooks
+# after 3 s (then -m holds the answer up to 300 s). --connect-timeout includes the .local name lookup.
+STATUS_CONNECT_TIMEOUT, DECIDE_CONNECT_TIMEOUT = 1, 3
+DECIDE_STATUS_MESSAGE = "Waiting on the Tidbyt…"  # Claude Code's spinner text while a decide hook is held
+# DONE · NEXT?: a second Stop hook, asyncRewake (runs in the background, Claude finishes at once). curl long-polls
+# /hooks/next; a reply picked on the Tidbyt comes back as text → printed to stderr + exit 2 → Claude wakes with it.
+# Empty answer / Tidbyt unreachable → exit 0, silent. The device answers first (APP_POLL_TIMEOUT_MS 3500 s).
+NEXT_TIMEOUT = 3600
 
 
 def log(msg):
@@ -22,17 +30,27 @@ def log(msg):
 def hooks_config(base, host, token, decide_timeout=300):
     """Same hooks as the repo's tools/tb.py: silent curl (`|| true`) so an unreachable Tidbyt never bothers you."""
     def h(path, timeout):
+        decide = path.endswith("/decide")
         hdr = ["-H", "Content-Type: application/json", "-H", f"X-Tidbyt-Host: {host}",
                "-H", f"X-Tidbyt-Token: {token}"]
-        cmd = (f"curl -sf -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} --data-binary @- "
-               f"{shlex.quote(base + path)} || true")
-        return {"type": "command", "command": cmd, "timeout": timeout + 2}
+        ct = DECIDE_CONNECT_TIMEOUT if decide else STATUS_CONNECT_TIMEOUT
+        cmd = (f"curl -sf --connect-timeout {ct} -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} "
+               f"--data-binary @- {shlex.quote(base + path)} || true")
+        hook = {"type": "command", "command": cmd, "timeout": timeout + 2}
+        if decide:
+            hook["statusMessage"] = DECIDE_STATUS_MESSAGE
+        return hook
+
+    def next_hook():
+        curl = h("/hooks/next", NEXT_TIMEOUT)["command"][: -len(" || true")]
+        cmd = f'r=$({curl}) && [ -n "$r" ] && [ "$r" != "{{}}" ] && {{ printf \'%s\\n\' "$r" >&2; exit 2; }}; exit 0'
+        return {"type": "command", "command": cmd, "timeout": NEXT_TIMEOUT + 10, "asyncRewake": True}
     hooks = {ev: [{"hooks": [h("/hooks", 5)]}] for ev in STATUS_EVENTS}
     for ev in TOOL_STATUS_EVENTS:
         hooks[ev] = [{"matcher": "*", "hooks": [h("/hooks", 5)]}]
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [h("/hooks/decide", decide_timeout)]})
     hooks["PermissionRequest"] = [{"matcher": "*", "hooks": [h("/hooks/decide", decide_timeout)]}]
-    hooks["Stop"] = [{"hooks": [h("/hooks/decide", decide_timeout)]}]
+    hooks["Stop"] = [{"hooks": [h("/hooks", 5), next_hook()]}]
     hooks["SessionEnd"] = [{"hooks": [h("/hooks", 2)]}]
     return hooks
 

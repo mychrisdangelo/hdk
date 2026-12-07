@@ -76,6 +76,18 @@ static void handle_hook(app_t* app, const http_req_t* req, bool decide, uint32_t
   hook_free(&h);
 }
 
+// POST /hooks/next: the Stop body from the asyncRewake hook; held as the session's DONE · NEXT? poll.
+static void handle_next(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
+  CORE_PSRAM_BSS static hook_t h;  // static: see handle_hook
+  const char* err = NULL;
+  if (hook_parse(req->body, req->body_len, &h, &err)) {
+    reply_error(fx, req->req_id, 400, err);
+    return;
+  }
+  app_on_next_poll(app, &h, req->host, req->req_id, now, fx);
+  hook_free(&h);
+}
+
 static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
   const cJSON* b = cJSON_GetObjectItemCaseSensitive(root, "button");
@@ -247,6 +259,7 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   }
   if (post && !strcmp(req->path, "/hooks")) handle_hook(app, req, false, now, fx);
   else if (post && !strcmp(req->path, "/hooks/decide")) handle_hook(app, req, true, now, fx);
+  else if (post && !strcmp(req->path, "/hooks/next")) handle_next(app, req, now, fx);
   else if (post && !strcmp(req->path, "/api/v1/input")) handle_input(app, req, now, fx);
   else if (post && !strcmp(req->path, "/api/v1/focus")) handle_focus(app, req, now, fx);
   else if (get && !strcmp(req->path, "/api/v1/state")) reply_json(fx, req->req_id, 200, api_state_json(app));

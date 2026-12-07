@@ -5,6 +5,7 @@
 
 #include "../fixture.h"
 #include "core/hooks.h"
+#include "core/jsontrim.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -257,6 +258,143 @@ static void test_reply_stop_and_continue_shapes(void) {
   free(s);
 }
 
+// ---------------------------------------------------------------- events + fields added 2026-12-06 (hooks audit)
+
+static void test_parse_stop_failure(void) {
+  hook_t h = parse("stop_failure_rate_limit");
+  TEST_ASSERT_EQUAL(HOOK_STOP_FAILURE, h.kind);
+  TEST_ASSERT_EQUAL_STRING("StopFailure", hook_kind_name(h.kind));
+  TEST_ASSERT_EQUAL_STRING("rate_limit", h.error);
+  TEST_ASSERT_EQUAL_STRING("API Error: Rate limit reached", h.detail);  // the error text, not Claude's words
+  hook_free(&h);
+  h = parse_str("{\"hook_event_name\":\"StopFailure\",\"session_id\":\"s\",\"error\":\"server_error\","
+                "\"error_details\":\"529 Overloaded\"}");
+  TEST_ASSERT_EQUAL_STRING("529 Overloaded", h.detail);  // no message: the details instead
+  hook_free(&h);
+}
+
+static void test_parse_post_tool_use_failure_first_line_and_interrupt(void) {
+  hook_t h = parse("post_tool_use_failure_bash");
+  TEST_ASSERT_EQUAL(HOOK_POST_TOOL_USE_FAILURE, h.kind);
+  TEST_ASSERT_EQUAL_STRING("Exit code 1", h.error);
+  TEST_ASSERT_FALSE(h.is_interrupt);
+  hook_free(&h);
+  h = parse_str("{\"hook_event_name\":\"PostToolUseFailure\",\"session_id\":\"s\",\"tool_name\":\"Bash\","
+                "\"error\":\"a very long failure message without any newline that goes on and on past the field\","
+                "\"is_interrupt\":true}");
+  TEST_ASSERT_TRUE(h.is_interrupt);
+  TEST_ASSERT_EQUAL_INT(sizeof(h.error) - 1, strlen(h.error));  // bounded
+  hook_free(&h);
+}
+
+static void test_parse_subagent_ids_and_internal_agents(void) {
+  hook_t h = parse("subagent_start_explore");
+  TEST_ASSERT_EQUAL(HOOK_SUBAGENT_START, h.kind);
+  TEST_ASSERT_EQUAL_STRING("a7f3c2e19b04d5e6", h.agent_id);
+  TEST_ASSERT_EQUAL_STRING("Explore", h.agent_type);
+  TEST_ASSERT_TRUE(h.has_agent_type);
+  hook_free(&h);
+  h = parse("subagent_stop_internal");
+  TEST_ASSERT_TRUE(h.has_agent_type);  // present but empty: Claude Code's own agent (prompt suggestion, /btw)
+  TEST_ASSERT_EQUAL_STRING("", h.agent_type);
+  TEST_ASSERT_EQUAL_INT(0, h.background_tasks);
+  hook_free(&h);
+  h = parse_str("{\"hook_event_name\":\"SubagentStop\",\"session_id\":\"s\"}");
+  TEST_ASSERT_FALSE(h.has_agent_type);  // older Claude Code: no agent fields at all
+  hook_free(&h);
+}
+
+static void test_parse_session_reason_source_and_permission_denied(void) {
+  hook_t h = parse("session_end_clear");
+  TEST_ASSERT_EQUAL_STRING("clear", h.reason);
+  hook_free(&h);
+  h = parse("session_start");
+  TEST_ASSERT_EQUAL_STRING("startup", h.source);
+  hook_free(&h);
+  h = parse("permission_denied_auto");
+  TEST_ASSERT_EQUAL(HOOK_PERMISSION_DENIED, h.kind);
+  TEST_ASSERT_EQUAL_STRING("Bash", h.tool_name);
+  TEST_ASSERT_EQUAL_STRING("Deleting build output was not requested", h.error);
+  hook_free(&h);
+}
+
+static void test_parse_background_tasks_by_name(void) {
+  hook_t h = parse("stop_background");
+  TEST_ASSERT_EQUAL_INT(2, h.background_tasks);
+  TEST_ASSERT_EQUAL_INT(1, h.bg_agents);
+  TEST_ASSERT_EQUAL_INT(2, h.n_bg);
+  TEST_ASSERT_EQUAL_STRING("shell", h.bg[0].type);
+  TEST_ASSERT_EQUAL_STRING("tail logs", h.bg[0].label);
+  TEST_ASSERT_EQUAL_STRING("subagent", h.bg[1].type);
+  TEST_ASSERT_EQUAL_STRING("Review the diff", h.bg[1].label);
+  hook_free(&h);
+  // more than HOOK_MAX_BG: all counted, the first few named; no description → command, then id
+  h = parse_str("{\"hook_event_name\":\"Stop\",\"session_id\":\"s\",\"background_tasks\":["
+                "{\"id\":\"1\",\"type\":\"shell\",\"command\":\"make\"},{\"id\":\"2\"},{\"id\":\"3\"},{\"id\":\"4\"},"
+                "{\"id\":\"5\",\"type\":\"teammate\"}]}");
+  TEST_ASSERT_EQUAL_INT(5, h.background_tasks);
+  TEST_ASSERT_EQUAL_INT(HOOK_MAX_BG, h.n_bg);
+  TEST_ASSERT_EQUAL_INT(1, h.bg_agents);  // the teammate past the named ones still counts
+  TEST_ASSERT_EQUAL_STRING("make", h.bg[0].label);
+  TEST_ASSERT_EQUAL_STRING("2", h.bg[1].label);
+  TEST_ASSERT_EQUAL_STRING("", h.bg[1].type);
+  hook_free(&h);
+}
+
+static void test_exit_plan_mode_input_is_echoable_only_when_untrimmed(void) {
+  TEST_ASSERT_TRUE(hook_tool_needs_input_echo("ExitPlanMode"));
+  TEST_ASSERT_FALSE(hook_tool_needs_input_echo("Bash"));
+  TEST_ASSERT_FALSE(hook_tool_needs_input_echo(NULL));
+  size_t n;
+  char* body = fixture("permission_request_exit_plan", &n);
+  TEST_ASSERT_TRUE(n > JSONTRIM_DEFAULT_MAX_FIELD);
+  size_t m = hook_body_compact(body, n, JSONTRIM_DEFAULT_MAX_FIELD, NULL);
+  TEST_ASSERT_EQUAL_size_t(n, m);  // kept whole by the transports
+  hook_t h;
+  const char* err = NULL;
+  TEST_ASSERT_EQUAL_INT(0, hook_parse(body, m, &h, &err));
+  TEST_ASSERT_FALSE(h.input_trimmed);
+  TEST_ASSERT_NOT_NULL(strstr(h.tool_input_json, "38. Step 38"));
+  TEST_ASSERT_EQUAL_STRING_LEN("## Make the hooks honest", h.detail, 24);
+  hook_free(&h);
+  // what a trimmed one looks like (a plan over the verbatim cap, or any trimmed field)
+  json_trim_long_strings(body, n, 200, NULL);
+  TEST_ASSERT_EQUAL_INT(0, hook_parse(body, strlen(body), &h, &err));
+  TEST_ASSERT_TRUE(h.input_trimmed);
+  hook_free(&h);
+  free(body);
+  // the marker's look-alikes in real text are not a trim
+  h = parse_str("{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"s\",\"tool_name\":\"ExitPlanMode\","
+                "\"tool_input\":{\"plan\":\"see \xe2\x80\xa6[+3] and \xe2\x80\xa6[+x]\",\"b\":\"\xe2\x80\xa6[+]\"}}");
+  TEST_ASSERT_FALSE(h.input_trimmed);
+  hook_free(&h);
+}
+
+static void test_reply_allow_ex_echoes_updated_input(void) {
+  const char* input = "{\"plan\":\"## Plan\\n1. \\\"do\\\" it \xe2\x80\x94 ok\",\"planFilePath\":\"/p.md\"}";
+  char* s = hook_reply_permission_allow_ex("[{\"type\":\"setMode\",\"mode\":\"acceptEdits\",\"destination\":\"session\"}]",
+                                           "auto", input);
+  cJSON* r = cJSON_Parse(s);
+  cJSON* d = cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision");
+  TEST_ASSERT_EQUAL_STRING("allow", cJSON_GetObjectItem(d, "behavior")->valuestring);
+  cJSON* want = cJSON_Parse(input);
+  TEST_ASSERT_TRUE(cJSON_Compare(want, cJSON_GetObjectItem(d, "updatedInput"), true));  // whole, unchanged
+  cJSON* ups = cJSON_GetObjectItem(d, "updatedPermissions");
+  TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(ups));  // suggestion + the mode picked in the menu
+  TEST_ASSERT_EQUAL_STRING("auto", cJSON_GetObjectItem(cJSON_GetArrayItem(ups, 1), "mode")->valuestring);
+  cJSON_Delete(want);
+  cJSON_Delete(r);
+  free(s);
+  s = hook_reply_permission_allow_ex(NULL, NULL, "[1,2]");  // not an object: no updatedInput, still an allow
+  TEST_ASSERT_NOT_NULL(strstr(s, "\"behavior\":\"allow\""));
+  TEST_ASSERT_NULL(strstr(s, "updatedInput"));
+  TEST_ASSERT_NULL(strstr(s, "updatedPermissions"));
+  free(s);
+  s = hook_reply_permission_allow(NULL);  // other tools: never an updatedInput
+  TEST_ASSERT_NULL(strstr(s, "updatedInput"));
+  free(s);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_parse_summary_only_when_it_adds_something);
@@ -273,5 +411,12 @@ int main(void) {
   RUN_TEST(test_reply_allow_with_mode_appends_set_mode);
   RUN_TEST(test_reply_deny_has_message);
   RUN_TEST(test_reply_question_echoes_input_with_answers);
+  RUN_TEST(test_parse_stop_failure);
+  RUN_TEST(test_parse_post_tool_use_failure_first_line_and_interrupt);
+  RUN_TEST(test_parse_subagent_ids_and_internal_agents);
+  RUN_TEST(test_parse_session_reason_source_and_permission_denied);
+  RUN_TEST(test_parse_background_tasks_by_name);
+  RUN_TEST(test_exit_plan_mode_input_is_echoable_only_when_untrimmed);
+  RUN_TEST(test_reply_allow_ex_echoes_updated_input);
   return UNITY_END();
 }

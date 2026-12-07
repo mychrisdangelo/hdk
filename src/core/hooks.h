@@ -17,10 +17,23 @@ typedef enum {
   HOOK_SESSION_END,
   HOOK_SUBAGENT_START,
   HOOK_SUBAGENT_STOP,
+  HOOK_STOP_FAILURE,       // the turn ended on an API error (rate limit, billing, overload…) instead of Stop
+  HOOK_PERMISSION_DENIED,  // auto mode's classifier refused a tool call
 } hook_kind_t;
 
 #define HOOK_MAX_QUESTIONS 4
 #define HOOK_MAX_OPTIONS 4
+#define HOOK_MAX_BG 4  // background_tasks entries kept by name (the count covers them all)
+
+// Tools whose allow must echo the tool input as updatedInput, or Claude Code ignores the allow and asks in the
+// terminal anyway (hooks docs, "Tools that require user interaction"). ExitPlanMode is the one that reaches
+// PermissionRequest; AskUserQuestion is answered on PreToolUse with its own updatedInput (hook_reply_question).
+bool hook_tool_needs_input_echo(const char* tool_name);
+
+typedef struct {
+  char type[12];   // "shell" "subagent" "monitor" "workflow" "teammate"… (Claude Code's own label)
+  char label[32];  // what it is: description, else command / agent type / workflow name
+} hook_bg_task_t;
 
 typedef struct {
   char header[24];
@@ -41,6 +54,17 @@ typedef struct {
   char notification_type[24];
   char permission_mode[20];   // "default" "auto" "acceptEdits" "plan" "bypassPermissions"…; "" if absent
   int background_tasks;       // Stop: length of background_tasks[]; -1 when the event doesn't say
+  int bg_agents;              // …of which subagents / teammates
+  int n_bg;                   // entries kept in bg[] (≤ HOOK_MAX_BG)
+  hook_bg_task_t bg[HOOK_MAX_BG];
+  char error[48];             // StopFailure: error type ("rate_limit"); PostToolUseFailure: first line ("Exit code 1")
+  bool is_interrupt;          // PostToolUseFailure: the tool was aborted, not failed
+  char reason[24];            // SessionEnd: "clear" "resume" "logout" "prompt_input_exit" "other"
+  char source[12];            // SessionStart: "startup" "resume" "clear" "compact" "fork"
+  char agent_id[48];          // SubagentStart/Stop (and any hook fired inside a subagent); "" if absent
+  char agent_type[32];        // "Explore", "general-purpose"…; "" for Claude Code's internal agents
+  bool has_agent_type;        // the field was present (even if empty)
+  bool input_trimmed;         // tool_input lost text to the transports' trimming (jsontrim marker inside)
   // AskUserQuestion
   int n_questions;
   hook_question_t questions[HOOK_MAX_QUESTIONS];
@@ -61,6 +85,9 @@ char* hook_reply_permission_allow(const char* suggestions_json_or_null);  // non
 // PermissionUpdate (destination "session"), after any suggestions. The only way a hook can change the mode:
 // it rides on a permission answer. mode NULL/"" = hook_reply_permission_allow.
 char* hook_reply_permission_allow_mode(const char* suggestions_json_or_null, const char* mode);
+// The general allow: + updatedInput (the tool's input, echoed whole) when updated_input_json is non-NULL. Required
+// for ExitPlanMode (hook_tool_needs_input_echo). updatedInput REPLACES the input, so only ever pass an untrimmed one.
+char* hook_reply_permission_allow_ex(const char* suggestions_json_or_null, const char* mode, const char* updated_input_json);
 char* hook_reply_permission_deny(const char* message, bool interrupt);  // interrupt → Claude stops (like Esc)
 // "Stop now" for a status hook (○ while Claude works): {continue:false, stopReason}; for PreToolUse the
 // tool call is also denied (continue:false alone doesn't block it).
