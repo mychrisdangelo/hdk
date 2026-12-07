@@ -321,6 +321,20 @@ def cmd_stack(a: argparse.Namespace) -> None:
     sys.exit(0 if ok else 1)
 
 
+def cmd_smoke(a: argparse.Namespace) -> None:
+    """Post-flash soak (tools/smoke.py) against a device, the USB bridge or the simulator."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import smoke
+    slog = logging.getLogger("smoke")
+    slog.handlers, slog.propagate = log.handlers, False
+    slog.setLevel(logging.INFO)
+    token = a.token or device_token()
+    log.info("smoke against %s for %.0fs (token %s)", a.url, a.seconds, "set" if token else "none")
+    r = smoke.run(a, token)
+    log.info("smoke %s", "PASS" if r.ok else "FAIL: " + "; ".join(r.reasons))
+    sys.exit(0 if r.ok else 1)
+
+
 def stack_host_calibration() -> None:
     """Host (clang, sim build) vs device (GCC xtensa) frames for the same core functions: why the sim's measured
     high-water and the device's differ."""
@@ -1092,6 +1106,11 @@ def main() -> None:
     st.add_argument("--build", action="store_true", help="rebuild first")
     st.add_argument("--host", action="store_true", help="also compare host (sim) vs xtensa frames")
     st.set_defaults(fn=cmd_stack)
+    sm = sub.add_parser("smoke", help="post-flash soak: hammer every endpoint, check no reboot, floors, frames")
+    sys.path.insert(0, str(ROOT / "tools"))
+    import smoke as _smoke
+    _smoke.add_args(sm)
+    sm.set_defaults(fn=cmd_smoke)
     f = sub.add_parser("flash"); f.add_argument("--env", default=DEFAULT_ENV); f.add_argument("--project")
     f.add_argument("--no-backup-check", action="store_true"); f.set_defaults(fn=cmd_flash)
     m = sub.add_parser("monitor"); m.add_argument("--seconds", type=float, default=15)
