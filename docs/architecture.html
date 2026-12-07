@@ -152,6 +152,7 @@
     <tr><td>Tidbyt → Mac</td><td><code>@TB1 HELLO 1 &lt;boot_id&gt;</code></td><td>Boot / reply to R. A new boot id means a reboot: the bridge releases all waiting hooks</td></tr>
   </table>
   <p>Measured on the Gen1 at 115200 baud: health round trip ≈100ms, screen.ppm ≈0.9s, 0 garbled frames across hundreds of lines interleaved with logs. Opening the port asserts DTR+RTS first, so attaching never reboots the ESP32. The bridge trims hook strings over 1KB (file contents, diffs) because the device only shows summaries. It never trims <code>AskUserQuestion</code>, whose input is echoed back.</p>
+  <p><b>Lifecycle.</b> <code>tb.py autostart on</code> installs a launchd login agent (<code>com.claude-tidbyt.bridge</code>, KeepAlive), so the Tidbyt works independently of any Claude session. The bridge owns the serial port, so every port command (<code>flash</code>, <code>monitor</code>, <code>backup</code>, <code>restore</code>, <code>ip</code>) runs inside <code>port_free()</code>: it pauses whichever bridge is running (agent or hand-started) and restores it afterwards, even on failure.</p>
   <div id="s7"></div>
 
   <h2 id="api">HTTP API v1 <span class="badge next">Phase 2</span></h2>
