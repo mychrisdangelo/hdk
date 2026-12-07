@@ -33,6 +33,7 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - 📌 Pairing UX on screen for new controllers.
 - 💤 (parked by user 2026-12-06, not for a while) One DualSense, several Tidbyts: a DualSense remembers only one paired host, so one Tidbyt holds the controller and relays presses to the others over WiFi. Home menu → DEVICES → pick a Tidbyt; hold PS to come back. Tidbyts pair with each other with the same on-screen code (§4b). Not for a while; would need WiFi + pairing first.
 - ✏️ Security model: pair a computer by typing the code shown on the Tidbyt into the Claude session → per-machine token (pencilled in §4b).
+- ✏️ WiFi password from a web page: Tidbyt shows its own setup network + password + address in big text; you join and type your WiFi password there (pencilled in §4c).
 
 **Look & feel**
 - ✅ Look like Claude Code: spinner line "✽ WORD 1M41S", "⏺ TOOL detail", footer "⏵⏵ AUTO · 1 SHELL".
@@ -177,6 +178,22 @@ access already beats everything); the dev bridge on 127.0.0.1 needs no token.
 | Token leaks from the settings file | per-machine, revocable from the Tidbyt menu | — |
 | Lost/sold Tidbyt | forget-all at boot; tokens stored hashed | — |
 The Tidbyt never runs anything it receives: it only displays and answers allow/deny/choose.
+
+### 4c. WiFi setup from a web page (pencilled in 2026-12-06 — not built yet)
+
+**Idea (user):** give the Tidbyt its WiFi password from a web page on your computer, not `.env`.
+- No saved WiFi, or it can't join for a while → **setup mode**: the Tidbyt runs its own WPA2 network
+  `CLAUDE-TIDBYT-<last 4 of MAC>` with a random password shown on screen (big text: name, password, `192.168.4.1`).
+  Seeing the screen = permission, like pairing (§4b).
+- Join it from the Mac/phone → captive-portal page pops up (or open `http://192.168.4.1`): list of nearby
+  networks (scan), password field, Join. Device tries it, shows **CONNECTED ✓** + `claude-tidbyt.local` / IP,
+  the page reports success or "wrong password", then the setup network shuts down.
+- Later changes: Home → **NETWORK** → ✕ = setup mode again; **Forget WiFi**. Never changeable remotely.
+- Storage: NVS (flash), write-only through the page/API, never logged or returned. Readable by someone with
+  physical access + USB (same as stock Tidbyt; our backups contain its creds). Flash/NVS encryption would stop
+  that but burns efuses and complicates reflash/restore → not for now.
+- `.env` creds stay as an optional dev shortcut (baked defaults); the page is the product path.
+- First firmware still goes in over USB once.
 
 ### HTTP API v1 (draft)
 
@@ -387,3 +404,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — **WiFi transport (phase A) built**, sim-verified; device run blocked (no `.env`; also the Mac's CP2102N port refused `tcsetattr` → needs a replug). `net.c` (STA, backoff reconnect, mDNS `claude-tidbyt.local` + `_claude-tidbyt._tcp`), `http_wifi.c` (async esp_http_server: parked decisions never block; replies + hang-ups both on the httpd task; PSRAM bodies, trimming, 413 >1MB), router auth by link (USB trusted, WiFi needs `X-Tidbyt-Token`, minimal health otherwise), IP on the idle screen + Home network row, `tb.py connect --url http://claude-tidbyt.local` (discover → token check → literal-token hooks, diff redacted). Tests: 61 unit, 63 integration (+ new `wifi` param; 15 network-only cases skip on direct/tether), real `claude -p` e2e through the sim in WiFi mode. Learned: IDF 5.x dropped mDNS from core (registry component); httpd still selects async sockets, so a hang-up reaches `close_fn` — the clean hook for "answered in the terminal".
 - **2026-12-06** — Merged feat/quick-replies (built in a worktree beside the WiFi agent): quick replies at Stop (□ wait for me), EDITS button (real recording: file-write "always" = setMode acceptEdits), focus word (`POST /api/v1/focus` + `tidbyt-focus` skill using ${CLAUDE_SESSION_ID}; reads URL+token from hook settings at run time). 69 unit, 63 integration, 6 new real-Claude e2e on direct + wifi.
 - **2026-12-06** — Tidbyt looked out of sync with the terminal: this session's hooks were off and the bridge stopped, so the last state stayed on screen with a live timer. Now a working session with no hook for 3 min shows grey **NO NEWS · <time> AGO** (no fake spinner, no ○ STOP hint), grey in Home too.
+- **2026-12-06** — Pencilled in §4c: WiFi setup via the Tidbyt's own setup network + web page (captive portal), password write-only in NVS; `.env` becomes a dev shortcut.
