@@ -33,6 +33,7 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - 📌 Pairing UX on screen for new controllers.
 - 💤 (parked by user 2026-12-06, not for a while) One DualSense, several Tidbyts: a DualSense remembers only one paired host, so one Tidbyt holds the controller and relays presses to the others over WiFi. Home menu → DEVICES → pick a Tidbyt; hold PS to come back. Tidbyts pair with each other with the same on-screen code (§4b). Not for a while; would need WiFi + pairing first.
 - ✏️ Security model: pair a computer by typing the code shown on the Tidbyt into the Claude session → per-machine token (pencilled in §4b).
+- ✏️ Flash over WiFi with a supervisor that can't be wiped: A/B slots + rollback + tiny recovery app (§4d).
 - ✏️ WiFi password from a web page: Tidbyt shows its own setup network + password + address in big text; you join and type your WiFi password there (pencilled in §4c).
 
 **Look & feel**
@@ -195,6 +196,40 @@ The Tidbyt never runs anything it receives: it only displays and answers allow/d
 - `.env` creds stay as an optional dev shortcut (baked defaults); the page is the product path.
 - First firmware still goes in over USB once.
 
+### 4d. Flash over WiFi + a supervisor that can't be wiped (pencilled in 2026-12-06 — not built yet)
+
+**Idea (user):** once a Tidbyt is connected, update it remotely. A small **supervisor** layer stays put and can
+swap in a whole new "OS" (our Claude app, or something else), so USB is only ever needed once.
+
+**The flash layout already supports updates:** `boards/default_8mb.csv` has two app slots (`app0`/`app1`, ~4MB
+each; our app is ~0.8MB) + `otadata` (which slot boots). ESP-IDF OTA writes the idle slot while the current app
+keeps running, then reboots into it.
+
+**Proposed layout** (one last USB flash; `nvs` stays at 0x9000 so WiFi + controller pairing survive):
+| Partition | Size | What |
+|---|---|---|
+| `nvs` 0x9000 | 20KB | WiFi creds, paired machines, controller bond (unchanged) |
+| `otadata` | 8KB | which slot boots |
+| `factory` = **supervisor** | 1MB | tiny, never overwritten over WiFi: WiFi + setup page (§4c), HTTP, OTA receiver, status screen. No Bluetooth, no Claude app |
+| `ota_0` / `ota_1` | ~3.4MB each | the "OS" (our Claude app or another firmware), A/B |
+
+**Why it can't brick over WiFi**
+1. **A/B + rollback** (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`): a new image boots on probation and must mark
+   itself good once healthy (display, WiFi, HTTP answering). Crash or hang → the bootloader returns to the old slot.
+2. **Supervisor fallback:** both slots bad, or 3 failed boots in a row, or a button held at power-on → the
+   supervisor boots; it only gets on WiFi and accepts a new image.
+3. **Only you can update:** `POST /api/v1/ota` needs a paired token (§4b) **and** a confirm on the device
+   ("INSTALL 0.4.2? ✕"). Image header + SHA-256 checked before switching slots. (Signed images need secure
+   boot → efuses: not now.)
+4. Progress on screen: `UPDATING 42%` → reboot → `UPDATED ✓ 0.4.2`.
+
+**From Claude:** `tb.py flash --wifi` / a `tidbyt-update` skill builds, uploads to `claude-tidbyt.local`, you
+press ✕, it installs and reboots; the skill waits for `/api/v1/health` to report the new version. Nothing
+installed on the Mac.
+
+**Order:** (a) OTA into app0/app1 with rollback from our current app (no layout change); (b) the supervisor
+`factory` partition (one USB flash to repartition, then never USB again).
+
 ### HTTP API v1 (draft)
 
 | Method | Path | Purpose |
@@ -313,7 +348,7 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 ### Phase 5 — Couch mode & polish
 - [x] Opt-in Stop-hook "continue" + quick replies (□ = wait for me) — 2026-12-06
 - [ ] Animations, transitions, idle screensaver
-- [ ] WiFi provisioning without reflash (serial/NVS), OTA updates over HTTP (token)
+- [ ] WiFi provisioning without reflash — design §4c (setup page); OTA updates + supervisor — design §4d
 - [ ] Multi-machine labels (hostname per session)
 
 ## 6. Risks & open questions
@@ -405,3 +440,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — Merged feat/quick-replies (built in a worktree beside the WiFi agent): quick replies at Stop (□ wait for me), EDITS button (real recording: file-write "always" = setMode acceptEdits), focus word (`POST /api/v1/focus` + `tidbyt-focus` skill using ${CLAUDE_SESSION_ID}; reads URL+token from hook settings at run time). 69 unit, 63 integration, 6 new real-Claude e2e on direct + wifi.
 - **2026-12-06** — Tidbyt looked out of sync with the terminal: this session's hooks were off and the bridge stopped, so the last state stayed on screen with a live timer. Now a working session with no hook for 3 min shows grey **NO NEWS · <time> AGO** (no fake spinner, no ○ STOP hint), grey in Home too.
 - **2026-12-06** — Pencilled in §4c: WiFi setup via the Tidbyt's own setup network + web page (captive portal), password write-only in NVS; `.env` becomes a dev shortcut.
+- **2026-12-06** — Pencilled in §4d: update over WiFi (OTA into the existing app0/app1 slots, rollback), then a tiny supervisor `factory` partition that can always get on WiFi and take a new image; updates need a paired token + a confirm on the device. Also: user's ○ stopped me mid-command (PreToolUse deny) — the stop works on this session.
