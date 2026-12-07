@@ -25,7 +25,7 @@ p{color:#d2d2de;margin:0 0 10px}.dim{color:var(--dim)}.small{font-size:13px}a{co
 .st::before{content:"● "}.st.needs{color:var(--pink);animation:p 1s steps(2) infinite}.st.tool,.st.thinking{color:var(--or)}.st.done{color:var(--green)}.st.idle{color:var(--dim)}
 @keyframes p{50%{opacity:.35}}
 code{font-size:.88em;background:#1d1d28;padding:1px 6px;border-radius:4px;color:#ffd9bf}
-pre{background:#0e0e14;border:1px solid var(--line);border-radius:8px;padding:12px 14px;white-space:pre-wrap;word-break:break-all;font-size:13px;color:#d8d8e4;margin:8px 0}
+pre{background:#0e0e14;border:1px solid var(--line);border-radius:8px;padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;color:#d8d8e4;margin:8px 0}
 button{font:700 14px ui-monospace,Menlo,monospace;border:0;border-radius:7px;padding:9px 16px;cursor:pointer;background:#2a2a36;color:var(--fg)}
 button:hover{filter:brightness(1.15)}button:disabled{opacity:.4;cursor:default}
 button.acc{background:var(--or);color:#111}button.yes{background:var(--blue);color:#06101c}button.no{background:var(--red);color:#1c0608}
@@ -63,7 +63,7 @@ details.more{margin-top:40px}details.more>summary{cursor:pointer;font:700 15px u
 <li><b>Adds Claude Code hooks to <code>~/.claude/settings.json</code></b>, keeping everything else in it, and saves the old file as <code>settings.json.bak-tidbyt</code>. It also takes out older per-project Tidbyt hooks so no session reports twice.</li>
 <li><b>From then on, every Claude Code session on that computer</b> tells the Tidbyt what it's doing, and asks the Tidbyt before permission prompts and questions (up to 5 minutes; then the terminal asks as usual).</li>
 <li><b>Tidbyt off or unreachable?</b> The hooks give up within seconds, silently. Claude Code works as before.</li>
-<li><b>What travels:</b> each hook sends Claude Code's event (it can include prompts, commands, file edits) over your local network as plain HTTP. The Tidbyt keeps short summaries in memory and stores only the list of computers.</li>
+<li id=what-travels><b>What travels:</b> each hook sends Claude Code&#39;s event (it can include prompts, commands, file edits) <span id=what-path>over your local network as plain HTTP</span>. The Tidbyt keeps short summaries in memory and stores only the list of computers.</li>
 <li><b>Undo:</b> step 3.</li>
 </ul>
 <p class="dim small">Rather not use Terminal? Paste this into Claude Code on that computer and it does the same steps with you:</p>
@@ -115,7 +115,7 @@ async function api(path,opt={}){
   if(r.status===401&&tok){tok='';localStorage.removeItem(K)}  // removed on the Tidbyt: connect again
   return {s:r.status,b};
 }
-const onBridge=()=>home&&home.via==='usb'||['127.0.0.1','localhost'].includes(location.hostname);
+const onBridge=()=>home?home.via==='usb':['127.0.0.1','localhost'].includes(location.hostname);  // the Tidbyt knows the link
 // Where computers reach this Tidbyt: its own WiFi name; over the USB bridge only this Mac; null = nobody else.
 function base(){
   const m=home.mode.id;
@@ -160,6 +160,7 @@ function drawSteps(){
   else if(m==='wifi'&&!cmds){u.append(el('p',null,'The Tidbyt is connecting to '+(home.wifi.ssid||'WiFi')+'… the commands appear once it is on the network.'))}
   if(!cmds)return;
   $('add-where').innerHTML=m==='usb'?'On <b>this Mac</b> (the one with the USB cable and the bridge running), open <b>Terminal</b> and run:':'On the computer you want to add (same network as the Tidbyt), open <b>Terminal</b> and run:';
+  $('what-path').textContent=m==='usb'?'to the bridge on this Mac, then over the USB cable (never the network)':'over your local network as plain HTTP';
   const py=' | python3 - ',get='curl -s '+b+'/connect.py';
   $('cmd-add').textContent=get+py+'--url '+b+' --yes';
   $('cmd-dry').textContent=get+py+'--url '+b+' --dry-run';

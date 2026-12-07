@@ -87,8 +87,9 @@ def test_wrong_password_then_join(setup_sim):
     assert "correct horse" not in log and "wrongpassword" not in log  # passwords never logged
 
 
-def test_menu_network_is_info_only(setup_sim):
-    """NETWORK in the menu shows the network; it never opens the setup network (parked: it pauses the controller)."""
+def test_menu_network_opens_its_level_and_never_touches_the_radio(setup_sim):
+    """NETWORK in the menu opens its own level (status · WIFI ON/OFF · CHANGE WIFI · FORGET); just looking at it
+    never touches the radio. ✕ on the status row shows the details screen."""
     lan, setup = setup_sim
     call(setup + "/api/v1/wifi", "POST", {"ssid": "HomeNet", "password": "correct horse"})
     end = time.time() + 8
@@ -99,10 +100,13 @@ def test_menu_network_is_info_only(setup_sim):
     call(lan + "/api/v1/input", "POST", {"button": "up"}, token=TOKEN)  # wraps to the last row: CONTROLLER SETTINGS
     call(lan + "/api/v1/input", "POST", {"button": "up"}, token=TOKEN)  # NETWORK
     call(lan + "/api/v1/input", "POST", {"button": "cross"}, token=TOKEN)
+    s = json.loads(call(lan + "/api/v1/state", token=TOKEN)[1])
+    assert s["view"] == "menu" and s["menu_path"] == ["home", "network"] and s["menu_row"] == "net:status"
+    call(lan + "/api/v1/input", "POST", {"button": "cross"}, token=TOKEN)  # details
     assert json.loads(call(lan + "/api/v1/state", token=TOKEN)[1])["view"] == "network"
     assert json.loads(call(lan + "/api/v1/wifi", token=TOKEN)[1])["state"] == "up"  # radio untouched
     call(lan + "/api/v1/input", "POST", {"button": "circle"}, token=TOKEN)
-    assert json.loads(call(lan + "/api/v1/state", token=TOKEN)[1])["view"] == "menu"
+    assert json.loads(call(lan + "/api/v1/state", token=TOKEN)[1])["menu_path"] == ["home", "network"]
 
 
 def test_status_page_without_token(setup_sim):

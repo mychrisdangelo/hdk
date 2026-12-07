@@ -1,7 +1,7 @@
 // Claude Tidbyt simulator: the real core (router + reducer + views) behind a POSIX HTTP server.
 //
 //   python3 tools/tb.py sim [--port 8064] [--listen 127.0.0.1] [--token T] [--timeout-ms N] [--term] [--record DIR]
-//                           [--tether [--tether-noise]] [--wifi] [--pad KIND]
+//                           [--tether [--tether-noise]] [--wifi] [--pad KIND] [--unit ID] [--clients FILE]
 //
 // Auth mirrors the device: HTTP is an untrusted network link (with --token, everything but a minimal health needs
 // X-Tidbyt-Token); the tether pty is trusted like the USB cable. --wifi also pretends WiFi is up (NETWORK row,
@@ -14,6 +14,12 @@
 // --term draws the 64x32 screen in this terminal (half-block truecolor) and reads the keyboard as the
 // controller: arrows=d-pad  x/space/enter=✕  o=○  t=△  s=□  q/e=L1/R1  a=R2+✕ (always)  p=PS  m=OPTIONS.
 // Without --term it runs headless (logs to stderr) and is driven via HTTP (/api/v1/input).
+//
+// Like the device, the sim has a unit name (--unit, default SIM0 → TIDBYT SIM0, claude-tidbyt-sim0.local) and a
+// connection mode: --wifi = WiFi up; --tether without --wifi = USB only (WiFi not set up), like a Tidbyt on the
+// cable; neither = no WiFi in this build (plain HTTP). The NETWORK menu's WIFI ON/OFF and FORGET WIFI act on the
+// fake network (the sim keeps serving HTTP either way). --clients FILE keeps approved computers across restarts
+// (the device keeps them in NVS).
 //
 // --pad KIND pretends a controller of that kind is connected (dualsense, dualshock4, switch_pro, joycon, other):
 // screen labels follow it (A/B/X/Y on Switch pads) and the keyboard acts as that controller BY POSITION
@@ -41,6 +47,8 @@
 #include "core/padmap.h"
 #include "core/router.h"
 #include "core/tether.h"
+#include "core/pairing.h"
+#include <ctype.h>
 
 static const char* TAG = "sim";
 
@@ -146,11 +154,14 @@ static bool tether_reply(fx_t* f);
 #define SIM_SETUP_SSID "CLAUDE-TIDBYT-SIM0"
 #define SIM_SETUP_PASS "48271936"
 static struct {
-  bool setup;
+  bool active;  // the sim pretends to have WiFi hardware (--wifi / --setup / --tether)
+  bool setup, off;  // off = WIFI OFF in the NETWORK menu
   char saved[33], join[12], join_ssid[33];
   uint32_t join_at, close_at;
   bool join_ok;
 } simnet;
+static char sim_host[48] = "claude-tidbyt-sim0.local";
+static const char* clients_file;  // --clients FILE
 
 static void simnet_publish(void) {
   app_set_setup(&app, simnet.setup ? SIM_SETUP_SSID : "", simnet.setup ? SIM_SETUP_PASS : "", simnet.setup ? "192.168.4.1" : "",
@@ -161,12 +172,21 @@ static void simnet_publish(void) {
     static const bool secure[] = {true, true, false};
     app_set_scan(&app, 3, ssids, rssi, secure);
   }
-  app_set_network(&app, simnet.setup ? "setup" : simnet.saved[0] ? "up" : "off", !simnet.setup && simnet.saved[0] ? "127.0.0.1" : "",
-                  "claude-tidbyt.local");
+  bool up = !simnet.setup && simnet.saved[0] && !simnet.off;
+  app_set_wifi_enabled(&app, !simnet.off);
+  app_set_network(&app, simnet.setup ? "setup" : up ? "up" : "off", up ? "127.0.0.1" : "", up ? sim_host : "");
+  app_set_net_alias(&app, up ? "claude-tidbyt.local" : "", false);
 }
 
 static void simnet_effect(const fx_t* f) {
-  if (f->wifi_op == WIFI_SETUP_ON) {
+  if (f->wifi_op == WIFI_ON || f->wifi_op == WIFI_OFF) {
+    simnet.off = f->wifi_op == WIFI_OFF;
+    LOG_I(TAG, "simnet: WIFI %s (the sim keeps serving HTTP; the mode says %s)", simnet.off ? "OFF" : "ON",
+          simnet.off ? "USB only" : simnet.saved[0] ? "WiFi" : "USB only: nothing saved");
+  } else if (f->wifi_op == WIFI_FORGET) {
+    LOG_I(TAG, "simnet: forgot '%s'", simnet.saved);
+    simnet.saved[0] = 0;
+  } else if (f->wifi_op == WIFI_SETUP_ON) {
     LOG_I(TAG, "simnet: setup network %s up (password shown on screen)", SIM_SETUP_SSID);
     simnet.setup = true;
     simnet.join[0] = 0;
@@ -190,6 +210,7 @@ static void simnet_tick(uint32_t t) {
     LOG_I(TAG, "simnet: join '%s' %s", simnet.join_ssid, simnet.join_ok ? "OK, saved" : "FAILED (wrong password)");
     if (simnet.join_ok) {
       snprintf(simnet.saved, sizeof(simnet.saved), "%s", simnet.join_ssid);
+      simnet.off = false;  // a network that works = WiFi on (like the device)
       simnet.close_at = t + 2000;
     }
     simnet_publish();
@@ -226,7 +247,15 @@ static void run_effects(fx_list_t* fx) {
       continue;
     }
     if (f->kind == FX_CLIENTS_SAVE) {
-      LOG_I(TAG, "pairing: approved computers saved (sim keeps them in memory)");
+      if (!clients_file) {
+        LOG_I(TAG, "pairing: approved computers saved (in memory; --clients FILE keeps them like the device's NVS)");
+        continue;
+      }
+      FILE* cf = fopen(clients_file, "wb");
+      size_t w = cf ? fwrite(app.clients, sizeof(app.clients), 1, cf) : 0;
+      if (cf) fclose(cf);
+      if (w == 1) LOG_I(TAG, "pairing: approved computers saved to %s", clients_file);
+      else LOG_E(TAG, "pairing: saving approved computers to %s FAILED: %s", clients_file, strerror(errno));
       continue;
     }
     if (f->kind == FX_BT_FORGET) {
@@ -600,6 +629,7 @@ int main(int argc, char** argv) {
   const char* token = getenv("TIDBYT_TOKEN");
   long timeout_ms = 0;
   bool wifi = false, setup = false;
+  const char* unit = "SIM0";
   int pad_kind = -1;
   int setup_port = 0;
   for (int i = 1; i < argc; i++) {
@@ -614,6 +644,8 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--wifi")) wifi = true;
     else if (!strcmp(argv[i], "--setup")) setup = true;            // boot with no WiFi saved: setup network on
     else if (!strcmp(argv[i], "--setup-port") && i + 1 < argc) setup_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--unit") && i + 1 < argc) unit = argv[++i];
+    else if (!strcmp(argv[i], "--clients") && i + 1 < argc) clients_file = argv[++i];
     else if (!strcmp(argv[i], "--pad") && i + 1 < argc) {
       pad_kind = padmap_kind_from_id(argv[++i]);
       if (pad_kind < 0) {
@@ -621,7 +653,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--pad KIND]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--pad KIND] [--unit ID] [--clients FILE]\n", argv[0]);
       return 2;
     }
   }
@@ -651,15 +683,24 @@ int main(int argc, char** argv) {
   if (token && *token) snprintf(app.token, sizeof(app.token), "%s", token);
   if (timeout_ms > 0) app.decide_timeout_ms = (uint32_t)timeout_ms;
   if (pad_kind >= 0) sim_set_pad((pad_kind_t)pad_kind);
-  if (wifi) {
-    snprintf(app.transport, sizeof(app.transport), "wifi");
-    app_set_network(&app, "up", "127.0.0.1", "claude-tidbyt.local");
+  app_set_unit(&app, unit);
+  snprintf(sim_host, sizeof(sim_host), "claude-tidbyt-%s.local", unit);
+  for (char* c = sim_host; *c; c++) *c = (char)tolower((unsigned char)*c);
+  if (clients_file) {
+    static client_t buf[APP_MAX_CLIENTS];
+    FILE* cf = fopen(clients_file, "rb");
+    if (cf && fread(buf, sizeof(buf), 1, cf) == 1) pair_load(&app, buf, APP_MAX_CLIENTS);
+    else LOG_I(TAG, "pairing: no saved computers in %s yet", clients_file);
+    if (cf) fclose(cf);
   }
-  if (wifi || setup) {
+  if (wifi) snprintf(app.transport, sizeof(app.transport), "wifi");
+  if (wifi || setup || tether_fd == 0) {  // --tether alone = a Tidbyt on the cable with no WiFi set up: USB only
+    simnet.active = true;
     if (wifi && !setup) snprintf(simnet.saved, sizeof(simnet.saved), "HomeNet");
     simnet.setup = setup;
     simnet_publish();
   }
+  LOG_I(TAG, "unit %s, mode %s", app.unit_name, app_net_mode_id(app_net_mode(&app)));
 
   int lfd = socket(AF_INET, SOCK_STREAM, 0);
   int one = 1;
