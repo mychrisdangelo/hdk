@@ -33,7 +33,7 @@ static void test_right_layout_swaps_only_confirm_and_back(void) {
   TEST_ASSERT_EQUAL_HEX32(BTN_TRIANGLE, padmap_to_roles(k, FACE_CONFIRM_RIGHT, BTN_TRIANGLE)); // X (top) stays
   TEST_ASSERT_EQUAL_HEX32(BTN_CROSS | BTN_CIRCLE, padmap_to_roles(k, FACE_CONFIRM_RIGHT, BTN_CROSS | BTN_CIRCLE));
   TEST_ASSERT_EQUAL_HEX32(BTN_CROSS | BTN_R2, padmap_to_roles(k, FACE_CONFIRM_RIGHT, BTN_CIRCLE | BTN_R2));  // ZR+A
-  // a DualSense set to JAPAN (○ confirms) swaps the same way
+  // a DualSense set to RIGHT = YES (○ confirms) swaps the same way
   TEST_ASSERT_EQUAL_HEX32(BTN_CROSS, padmap_to_roles(PAD_KIND_DUALSENSE, FACE_CONFIRM_RIGHT, BTN_CIRCLE));
   // and a Switch pad set to PLAYSTATION style: B (bottom) confirms
   TEST_ASSERT_EQUAL_HEX32(BTN_CROSS, padmap_to_roles(k, FACE_CONFIRM_BOTTOM, BTN_CROSS));
@@ -74,9 +74,9 @@ static void test_names_per_controller(void) {
   TEST_ASSERT_EQUAL('A', padmap_face_letter(PAD_KIND_JOYCON, FACE_CONFIRM_RIGHT, BTN_CROSS));
   TEST_ASSERT_EQUAL(0, padmap_face_letter(PAD_KIND_DUALSENSE, FACE_CONFIRM_BOTTOM, BTN_CROSS));
   TEST_ASSERT_EQUAL(0, padmap_face_letter(PAD_KIND_SWITCH_PRO, FACE_CONFIRM_RIGHT, BTN_PS));
-  TEST_ASSERT_EQUAL_STRING("NINTENDO", padmap_layout_name(PAD_KIND_SWITCH_PRO, FACE_CONFIRM_RIGHT));
-  TEST_ASSERT_EQUAL_STRING("PLAYSTATION", padmap_layout_name(PAD_KIND_SWITCH_PRO, FACE_CONFIRM_BOTTOM));
-  TEST_ASSERT_EQUAL_STRING("JAPAN", padmap_layout_name(PAD_KIND_DUALSENSE, FACE_CONFIRM_RIGHT));
+  TEST_ASSERT_EQUAL_STRING("RIGHT = YES", padmap_layout_name(PAD_KIND_SWITCH_PRO, FACE_CONFIRM_RIGHT));
+  TEST_ASSERT_EQUAL_STRING("BOTTOM = YES", padmap_layout_name(PAD_KIND_SWITCH_PRO, FACE_CONFIRM_BOTTOM));
+  TEST_ASSERT_EQUAL_STRING("RIGHT = YES", padmap_layout_name(PAD_KIND_DUALSENSE, FACE_CONFIRM_RIGHT));
 }
 
 static void test_kind_ids_round_trip(void) {

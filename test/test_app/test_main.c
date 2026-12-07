@@ -399,6 +399,8 @@ static void test_circle_is_back_on_every_screen(void) {
   press(BTN_CIRCLE, 0);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // menu → Home
   press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // ✕ on a working session never leads to stopping
+  open_stop();
   TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
   press(BTN_CIRCLE, 0);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // STOP CLAUDE? → Home, nothing stopped
@@ -479,6 +481,23 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   TEST_ASSERT_EQUAL_INT(1, app.menu_cursor);
 }
 
+static void test_menu_selection_follows_its_item_when_rows_move(void) {
+  post("/hooks", "session_start", "mac-a");
+  press(BTN_PS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  while (items[app.menu_cursor].kind != MENU_APP_SNAKE) {
+    press(BTN_DOWN, 0);
+    n = app_menu_items(&app, items, APP_MENU_MAX);
+  }
+  post("/hooks", "session_start", "mac-b");      // a new session row appears above, while the menu is open
+  post("/hooks", "user_prompt_submit", "mac-a"); // and the focused session starts working (STOP row appears)
+  n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL(MENU_APP_SNAKE, items[app_menu_resolve(&app, items, n)].kind);  // drawn on SNAKE still
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);  // opens the app you were on, not a Claude session
+}
+
 static void test_menu_survives_a_session_ending_under_the_cursor(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
@@ -556,7 +575,13 @@ static void test_a_new_prompt_interrupts_the_menu_and_apps(void) {
 static void test_cross_stop_screen_then_cross_stops_at_the_next_hook(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   post("/hooks", "pre_tool_use_bash", "mac-a");
-  press(BTN_CROSS, 0);  // ✕ on a working session → STOP CLAUDE?
+  press(BTN_CROSS, 0);  // ✕ on a working session: just a tip, never a stop
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_EQUAL_STRING("PS = MENU", app.hint);
+  press(BTN_PS, 0);
+  render_golden("claude_menu_with_stop");  // STOP <PROJECT> under the sessions
+  press(BTN_CIRCLE, 0);
+  open_stop();  // PS menu → STOP HDK → STOP CLAUDE?
   TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
   render_golden("claude_stop_confirm");
   press(BTN_CROSS, 0);  // confirm
@@ -578,7 +603,7 @@ static void test_cross_stop_screen_then_cross_stops_at_the_next_hook(void) {
 
 static void test_stop_on_pre_tool_use_also_denies_the_tool(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_CROSS, 0);
+  open_stop();
   press(BTN_CROSS, 0);
   uint32_t id = post("/hooks", "pre_tool_use_bash", "mac-a");
   cJSON* r = parse(reply_for(id));
@@ -589,7 +614,7 @@ static void test_stop_on_pre_tool_use_also_denies_the_tool(void) {
 
 static void test_stop_on_a_permission_request_denies_with_interrupt(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_CROSS, 0);
+  open_stop();  // PS menu → STOP → STOP CLAUDE?
   press(BTN_CROSS, 0);
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");  // answered at once, never shown
   TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(id)));
@@ -599,7 +624,7 @@ static void test_stop_on_a_permission_request_denies_with_interrupt(void) {
 
 static void test_text_only_turn_finishes_before_the_stop_lands(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_CROSS, 0);
+  open_stop();  // PS menu → STOP → STOP CLAUDE?
   press(BTN_CROSS, 0);
   post("/hooks", "stop", "mac-a");  // turn ended before any tool: a text-only reply
   TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
@@ -616,7 +641,7 @@ static void test_text_only_turn_finishes_before_the_stop_lands(void) {
 
 static void test_stop_screen_after_claude_finished_stops_nothing(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_CROSS, 0);
+  open_stop();
   TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
   post("/hooks", "stop", "mac-a");  // finished while the question was on screen
   press(BTN_CROSS, 0);
@@ -867,7 +892,7 @@ static void test_rumble_tells_allow_deny_and_stop_apart(void) {
   press(BTN_TRIANGLE, 0);
   TEST_ASSERT_TRUE(rumbled(200));  // deny: longer
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_CROSS, 0);
+  open_stop();
   fx_free(&fx);
   press(BTN_CROSS, 0);
   TEST_ASSERT_TRUE(rumbled(250));  // stop confirmed
@@ -1161,6 +1186,7 @@ int main(void) {
   RUN_TEST(test_ps_opens_the_menu_from_every_screen);
   RUN_TEST(test_ps_menu_lists_sessions_then_apps);
   RUN_TEST(test_menu_cursor_moves_wraps_and_remembers_the_session);
+  RUN_TEST(test_menu_selection_follows_its_item_when_rows_move);
   RUN_TEST(test_menu_survives_a_session_ending_under_the_cursor);
   RUN_TEST(test_controller_test_keeps_every_button_but_ps);
   RUN_TEST(test_unused_buttons_do_nothing_anywhere);

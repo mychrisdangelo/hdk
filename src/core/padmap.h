@@ -40,7 +40,7 @@ char padmap_face_letter(pad_kind_t kind, face_layout_t layout, button_t role);
 const char* padmap_kind_name(pad_kind_t kind);  // "DUALSENSE", "SWITCH PRO", "JOY-CON"... (screen)
 const char* padmap_kind_id(pad_kind_t kind);    // "dualsense", "switch_pro"... (logs, NVS keys, API)
 int padmap_kind_from_id(const char* id);        // -1 if unknown
-// The layout setting in words, as the settings screen shows it ("NINTENDO" / "PLAYSTATION" / "JAPAN").
+// The layout setting in words, as the settings screen shows it ("RIGHT = YES" / "BOTTOM = YES").
 const char* padmap_layout_name(pad_kind_t kind, face_layout_t layout);
 
 // Controllers without a lightbar (Switch): the app's lightbar colour as a player-LED pattern (bits 0..3 =

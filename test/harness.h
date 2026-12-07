@@ -140,3 +140,15 @@ static inline void open_app(menu_kind_t kind) {
   app.menu_cursor = i;
   press(BTN_CROSS, 0);
 }
+
+// Stopping Claude: PS menu → STOP <PROJECT> (only for the focused, working session) → STOP CLAUDE? screen.
+static inline void open_stop(void) {
+  press(BTN_PS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX), at = -1;
+  for (int i = 0; i < n; i++)
+    if (items[i].kind == MENU_STOP_SESSION) at = i;
+  TEST_ASSERT_TRUE_MESSAGE(at >= 0, "no STOP row in the menu");
+  app.menu_cursor = at;
+  press(BTN_CROSS, 0);
+}

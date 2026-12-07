@@ -215,8 +215,7 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
     else if (s->bg_tasks > 0) room = 8 * 4 < hx - 2;
     if (room) {
-      role_btn(app, fb, hx, 24, BTN_CROSS, C_FAINT);  // ✕ (confirm) → STOP CLAUDE?
-      text_draw(fb, hx + 6, 24, "STOP", C_FAINT);
+      (void)hx;  // no STOP hint here: stopping lives in the PS menu (STOP <PROJECT>), never one button away
     }
   }
 
@@ -507,7 +506,7 @@ static void view_stop(const app_t* app, fb_t* fb, uint32_t now) {
 static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(app, items, APP_MENU_MAX);
-  int cur = app->menu_cursor < n ? app->menu_cursor : n - 1;
+  int cur = app_menu_resolve(app, items, n);  // follows the selected item if rows moved
   glyph_draw(fb, 0, 0, GLYPH_SPARK, C_ORANGE);
   text_draw(fb, 7, 0, "HOME", C_WHITE);
   int waiting = app_pending_count(app);
@@ -533,6 +532,12 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       g = GLYPH_PAD;
       gc = C_PINK;
       snprintf(label, sizeof(label), "PAIR CONTROLLER");
+    } else if (items[i].kind == MENU_STOP_SESSION) {
+      g = GLYPH_DOT;
+      gc = C_RED;
+      const session_t* ss = &app->sessions[items[i].session];
+      snprintf(label, sizeof(label), "STOP %s", ss->focus[0] ? ss->focus : ss->project[0] ? ss->project : "CLAUDE");
+      for (char* c = label; *c; c++) *c = (char)toupper((unsigned char)*c);
     } else if (items[i].kind == MENU_APP_COMPUTERS) {
       g = GLYPH_DOT;
       gc = C_BLUE;

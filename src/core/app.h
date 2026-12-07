@@ -98,12 +98,12 @@ typedef struct {
 typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings
 
 // One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET } menu_kind_t;
+typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET, MENU_STOP_SESSION } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // MENU_SESSION: index into sessions
 } menu_item_t;
-#define APP_MENU_MAX (APP_MAX_SESSIONS + 6)  // + controller test, pair, snake, computers, network, controller settings
+#define APP_MENU_MAX (APP_MAX_SESSIONS + 7)  // + controller test, pair, snake, computers, network, controller settings
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
@@ -118,7 +118,9 @@ typedef struct {
   char token[48];      // required X-Tidbyt-Token when non-empty
   char transport[12];  // "sim" | "wifi" | "usb"
   uint32_t lightbar;   // last lightbar colour sent (0xRRGGBB), to avoid resending
-  int menu_cursor;     // VIEW_MENU selection
+  int menu_cursor;     // VIEW_MENU selection (row index)
+  menu_item_t menu_sel;  // …and WHICH item that was, so rows appearing/vanishing (sessions, STOP) don't move it
+  int menu_sel_at;     // menu_cursor when menu_sel was taken (-1 none): differs → cursor was set directly
   snake_t snake;       // the SNAKE app (PS menu)
   uint32_t now_ms;     // last time the shell gave us (seeds games)
   char hint[32];       // short on-screen tip until hint_until
@@ -205,6 +207,9 @@ face_layout_t app_face_layout(const app_t* app, pad_kind_t kind);
 // Shell → app at boot: a saved face layout for a kind (no effect emitted).
 void app_set_face_layout(app_t* app, pad_kind_t kind, face_layout_t layout);
 void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);
+// The web page's YES / NO on a waiting permission prompt (by its seq). Returns false if there is no such
+// permission prompt (answered already, or a question / quick reply: those stay on the controller).
+bool app_answer_permission(app_t* app, uint32_t seq, bool allow, uint32_t now_ms, fx_list_t* fx);
 // Power-on pairing window (device only; the Tidbyt has no button, so restarting it = "pair a controller"):
 // searches for `ms`, ending early when a controller connects. show = the PAIR? countdown screen (only for a
 // Tidbyt that has never paired); otherwise the normal screen and the search runs quietly in the background.
@@ -229,7 +234,9 @@ int app_set_focus(app_t* app, const char* host, const char* session_id, const ch
 
 bool app_session_quiet(const session_t* s, uint32_t now);  // working, but no hook for APP_QUIET_MS
 
-int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps, then NETWORK (if any)
+int app_menu_items(const app_t* app, menu_item_t* out, int max);
+// The selected row in `items`: follows the selected item if rows moved under it, else the (clamped) cursor.
+int app_menu_resolve(const app_t* app, const menu_item_t* items, int n);  // sessions, then apps, then NETWORK (if any)
 // Shell → app: WiFi state changed (state "off"/"joining"/"up", ip "" unless up). Logs transitions.
 void app_set_network(app_t* app, const char* state, const char* ip, const char* host);
 // Shell → app: WiFi setup details (own network name/password/IP, saved network, join progress).

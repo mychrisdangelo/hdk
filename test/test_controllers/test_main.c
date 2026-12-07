@@ -114,7 +114,7 @@ static void test_labels_follow_the_switch_controller(void) {
   render_golden("claude_empty_switch");  // HOME = MENU
   post("/hooks", "user_prompt_submit", "mac-a");
   post("/hooks", "pre_tool_use_bash", "mac-a");
-  press(BTN_CROSS, 0);
+  open_stop();
   TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
   render_golden("claude_stop_confirm_switch");  // A STOP · B BACK
   press(BTN_CIRCLE, 0);
@@ -139,7 +139,7 @@ static void test_state_reports_the_controller(void) {
   cJSON* r = parse(reply_for(id));
   cJSON* c = cJSON_GetObjectItem(r, "controller");
   TEST_ASSERT_EQUAL_STRING("switch_pro", cJSON_GetObjectItem(c, "kind")->valuestring);
-  TEST_ASSERT_EQUAL_STRING("NINTENDO", cJSON_GetObjectItem(c, "layout")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("RIGHT = YES", cJSON_GetObjectItem(c, "layout")->valuestring);
   TEST_ASSERT_EQUAL_STRING("A", cJSON_GetObjectItem(c, "confirm")->valuestring);
   TEST_ASSERT_EQUAL_STRING("B", cJSON_GetObjectItem(c, "back")->valuestring);
   TEST_ASSERT_EQUAL_STRING("HOME", cJSON_GetObjectItem(c, "menu")->valuestring);

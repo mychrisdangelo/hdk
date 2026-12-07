@@ -112,8 +112,8 @@ int padmap_kind_from_id(const char* id) {
 }
 
 const char* padmap_layout_name(pad_kind_t kind, face_layout_t layout) {
-  if (padmap_is_nintendo(kind)) return layout == FACE_CONFIRM_RIGHT ? "NINTENDO" : "PLAYSTATION";
-  return layout == FACE_CONFIRM_RIGHT ? "JAPAN" : "STANDARD";
+  (void)kind;  // say what it does, not where it comes from
+  return layout == FACE_CONFIRM_RIGHT ? "RIGHT = YES" : "BOTTOM = YES";
 }
 
 uint8_t padmap_player_leds(uint32_t rgb) {

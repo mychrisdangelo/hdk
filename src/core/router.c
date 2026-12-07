@@ -91,6 +91,16 @@ static bool is_authed(const app_t* app, const http_req_t* req) {
 static char* state_json(const app_t* app) {
   cJSON* root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "view", app_view_name(app->view));
+  if (app->view == VIEW_MENU) {  // which row is selected (tests / tools drive the menu by name)
+    static const char* const ROW[] = {"session", "controller_test", "pair", "snake", "computers", "network",
+                                      "controller_settings", "stop"};
+    menu_item_t items[APP_MENU_MAX];
+    int n = app_menu_items(app, items, APP_MENU_MAX);
+    if (n > 0) {
+      int k = (int)items[app_menu_resolve(app, items, n)].kind;
+      cJSON_AddStringToObject(root, "menu_row", k >= 0 && k < (int)(sizeof(ROW) / sizeof(ROW[0])) ? ROW[k] : "?");
+    }
+  }
   {  // the controller the screen labels follow, and what its face buttons do (CONTROLLER SETTINGS)
     pad_kind_t k = app_pad_kind(app);
     face_layout_t l = app_face_layout(app, k);

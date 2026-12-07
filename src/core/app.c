@@ -286,7 +286,7 @@ static void remove_session(app_t* app, int si, fx_list_t* fx) {
 
 // ------------------------------------------------------------------ public API
 
-#define STOP_REASON "Stopped from the Tidbyt controller (○)"
+#define STOP_REASON "Stopped from the Tidbyt (PS menu → STOP)"
 
 static const quick_reply_t QUICK_REPLIES[] = {
     {"KEEP GOING", "Keep going."},
@@ -345,6 +345,7 @@ void app_init(app_t* app, uint32_t now_ms) {
   str_copy(app->transport, sizeof(app->transport), "sim");
   for (int k = 0; k < PAD_KIND_COUNT; k++) app->face_layout[k] = (uint8_t)padmap_default_layout((pad_kind_t)k);
   LOG_I(TAG, "app init (max %d sessions, %d pending)", APP_MAX_SESSIONS, APP_MAX_PENDING);
+  app->menu_sel_at = -1;
 }
 
 void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id, bool decide, uint32_t now,
@@ -539,6 +540,24 @@ static void press_quick_reply(app_t* app, int pi, button_t b, fx_list_t* fx) {
   }
 }
 
+bool app_answer_permission(app_t* app, uint32_t seq, bool allow, uint32_t now, fx_list_t* fx) {
+  app->now_ms = now;
+  for (int pi = 0; pi < APP_MAX_PENDING; pi++) {
+    pending_t* p = &app->pending[pi];
+    if (!p->used || p->seq != seq) continue;
+    if (p->kind != PEND_PERMISSION) {
+      LOG_W(TAG, "web answer for #%u refused: not a yes/no permission (answer it on the Tidbyt)", (unsigned)seq);
+      return false;
+    }
+    if (allow) resolve(app, pi, hook_reply_permission_allow(NULL), "allow (web page)", fx);
+    else resolve(app, pi, hook_reply_permission_deny("Denied from the Tidbyt web page", false), "deny (web page)", fx);
+    fx_pad(fx, app->lightbar, allow ? 60 : 200);
+    return true;
+  }
+  LOG_W(TAG, "web answer for #%u: no such prompt (already answered?)", (unsigned)seq);
+  return false;
+}
+
 static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
   int pi = app->focus_pending;
   pending_t* p = &app->pending[pi];
@@ -622,6 +641,10 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
   int n = 0;
   for (int i = 0; i < APP_MAX_SESSIONS && n < max; i++)
     if (app->sessions[i].used) out[n++] = (menu_item_t){.kind = MENU_SESSION, .session = i};
+  // STOP: only here, only for the session you're looking at, only while it works (then a confirm screen).
+  const session_t* fs = app->focus_session >= 0 && app->sessions[app->focus_session].used ? &app->sessions[app->focus_session] : NULL;
+  if (fs && (fs->status == SESS_THINKING || fs->status == SESS_TOOL) && !fs->stop_requested && n < max)
+    out[n++] = (menu_item_t){.kind = MENU_STOP_SESSION, .session = app->focus_session};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_CONTROLLER, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PAIR, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_SNAKE, .session = -1};
@@ -696,6 +719,22 @@ static void set_hint(app_t* app, const char* text, uint32_t now) {
   LOG_I(TAG, "hint: %s", text);
 }
 
+int app_menu_resolve(const app_t* app, const menu_item_t* items, int n) {
+  if (n <= 0) return 0;
+  int cur = app->menu_cursor < 0 ? 0 : app->menu_cursor >= n ? n - 1 : app->menu_cursor;
+  if (app->menu_sel_at < 0 || app->menu_sel_at != app->menu_cursor) return cur;
+  if (cur < n && items[cur].kind == app->menu_sel.kind && items[cur].session == app->menu_sel.session) return cur;
+  for (int i = 0; i < n; i++)
+    if (items[i].kind == app->menu_sel.kind && items[i].session == app->menu_sel.session) return i;
+  return cur;  // the item is gone (e.g. its session ended): stay on the same row
+}
+
+static void menu_remember(app_t* app, const menu_item_t* items, int n) {
+  if (app->menu_cursor < 0 || app->menu_cursor >= n) return;
+  app->menu_sel = items[app->menu_cursor];
+  app->menu_sel_at = app->menu_cursor;
+}
+
 static void open_menu(app_t* app) {
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(app, items, APP_MENU_MAX);
@@ -703,16 +742,20 @@ static void open_menu(app_t* app) {
   for (int i = 0; i < n; i++)
     if (items[i].kind == MENU_SESSION && items[i].session == app->focus_session) app->menu_cursor = i;
   app->view = VIEW_MENU;
+  menu_remember(app, items, n);
   LOG_I(TAG, "menu open (%d items, cursor %d)", n, app->menu_cursor);
 }
 
 static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(app, items, APP_MENU_MAX);
-  if (app->menu_cursor >= n) app->menu_cursor = n - 1;
+  int was = app->menu_cursor;
+  app->menu_cursor = app_menu_resolve(app, items, n);  // rows may have moved since the last press
+  if (app->menu_cursor != was) LOG_I(TAG, "menu: rows moved, selection follows its item (%d → %d)", was, app->menu_cursor);
   if (b == BTN_UP) app->menu_cursor = (app->menu_cursor + n - 1) % n;
   else if (b == BTN_DOWN) app->menu_cursor = (app->menu_cursor + 1) % n;
-  else if (b == BTN_CIRCLE) app->view = VIEW_HOME;
+  menu_remember(app, items, n);
+  if (b == BTN_CIRCLE) app->view = VIEW_HOME;
   else if (b == BTN_CROSS) {
     const menu_item_t* it = &items[app->menu_cursor];
     if (it->kind == MENU_APP_CONTROLLER) {
@@ -729,6 +772,10 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
       else if (app->snake.state == SNAKE_PLAYING) app->snake.state = SNAKE_PAUSED;  // resume where you left it
       app->view = VIEW_SNAKE;
       LOG_I(TAG, "menu → snake (score %d)", app->snake.score);
+    } else if (it->kind == MENU_STOP_SESSION) {
+      app->focus_session = it->session;
+      app->view = VIEW_STOP;  // STOP CLAUDE?  ✕ stop · ○ back
+      LOG_I(TAG, "menu → stop screen for %s/%.8s", app->sessions[it->session].host, app->sessions[it->session].id);
     } else if (it->kind == MENU_APP_COMPUTERS) {
       app->view = VIEW_COMPUTERS;
       app->computers_cursor = 0;
@@ -927,14 +974,13 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
       int pi = oldest_pending(app, app->focus_session);
       if (pi < 0) pi = oldest_pending(app, -1);
       if (pi >= 0) open_prompt(app, pi);
-      else if (working && !fs->stop_requested) {  // a deliberate second screen: STOP CLAUDE? ✕ stop · ○ back
-        app->view = VIEW_STOP;
-        LOG_I(TAG, "stop screen for %s/%.8s", fs->host, fs->id);
-      } else if (fs) {
+      else if (fs) {  // nothing to answer. Stopping Claude is never one button away: PS menu → STOP <PROJECT>
         char tip[32];
         pad_kind_t k = app_pad_kind(app);
-        snprintf(tip, sizeof(tip), "%s = WAIT FOR ME", padmap_button_name(k, app_face_layout(app, k), BTN_SQUARE));
-        set_hint(app, fs->wait_for_me ? "WAITING FOR CLAUDE" : tip, now);
+        face_layout_t lay = app_face_layout(app, k);
+        if (working) snprintf(tip, sizeof(tip), "%s = MENU", padmap_button_name(k, lay, BTN_PS));
+        else snprintf(tip, sizeof(tip), "%s = WAIT FOR ME", padmap_button_name(k, lay, BTN_SQUARE));
+        set_hint(app, !working && fs->wait_for_me ? "WAITING FOR CLAUDE" : tip, now);
       }
     }
   }

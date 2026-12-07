@@ -8,7 +8,7 @@ import pytest
 def test_switch_pro_labels_and_settings_screen(sim):
     c = sim.state()["controller"]
     assert c["kind"] == "switch_pro" and c["connected"]
-    assert (c["layout"], c["confirm"], c["back"], c["menu"]) == ("NINTENDO", "A", "B", "HOME")
+    assert (c["layout"], c["confirm"], c["back"], c["menu"]) == ("RIGHT = YES", "A", "B", "HOME")
 
     sim.press("ps")
     sim.press("up")  # wraps to the last row: CONTROLLER SETTINGS
@@ -17,12 +17,12 @@ def test_switch_pro_labels_and_settings_screen(sim):
 
     sim.press("right")  # flip: B (bottom) confirms, like a PlayStation pad
     c = sim.state()["controller"]
-    assert (c["layout"], c["confirm"], c["back"]) == ("PLAYSTATION", "B", "A")
+    assert (c["layout"], c["confirm"], c["back"]) == ("BOTTOM = YES", "B", "A")
     sim.press("cross")  # confirm never toggles on this screen (it would move under your thumb)
-    assert sim.state()["controller"]["layout"] == "PLAYSTATION"
+    assert sim.state()["controller"]["layout"] == "BOTTOM = YES"
 
     sim.press("triangle")  # △ flips back
-    assert sim.state()["controller"]["layout"] == "NINTENDO"
+    assert sim.state()["controller"]["layout"] == "RIGHT = YES"
     sim.press("circle")
     assert sim.state()["view"] == "menu"
 

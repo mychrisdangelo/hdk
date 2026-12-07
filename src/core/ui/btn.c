@@ -9,7 +9,7 @@ void btn_draw(fb_t* fb, int x, int y, pad_kind_t kind, face_layout_t layout, but
     text_draw(fb, x + 1, y, s, c);
     return;
   }
-  switch (padmap_role_position(layout, role)) {  // shapes follow the physical button (○ confirms in JAPAN)
+  switch (padmap_role_position(layout, role)) {  // shapes follow the physical button (○ confirms in RIGHT = YES)
     case BTN_CROSS: glyph_draw(fb, x, y, GLYPH_CROSS, c); break;
     case BTN_CIRCLE: glyph_draw(fb, x, y, GLYPH_CIRCLE, c); break;
     case BTN_SQUARE: glyph_draw(fb, x, y, GLYPH_SQUARE, c); break;
