@@ -33,8 +33,10 @@ CONFIG_BLUEPAD32_MAX_DEVICES=2
 CONFIG_BLUEPAD32_PLATFORM_CUSTOM=y
 CONFIG_BTSTACK_AUDIO=n
 
-# --- HTTP
+# --- HTTP over WiFi (src/platform/esp32/http_wifi.c): every parked decision holds a socket.
+#     httpd uses 3 sockets itself → 13 for clients.
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_LWIP_MAX_SOCKETS=16
 
 # --- UART0 is the USB tether (src/platform/esp32/tether_uart.c) *and* the log stream:
 #     Bluepad32's own REPL must not read it.

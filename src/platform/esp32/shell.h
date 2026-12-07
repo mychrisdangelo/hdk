@@ -19,7 +19,8 @@ typedef struct {
   void* block;  // freed by the shell
 } shell_req_t;
 
-int shell_start(void);  // display + task; 0 on success
+// display + task; 0 on success. token = required X-Tidbyt-Token for untrusted (WiFi) requests; never logged.
+int shell_start(const char* token, const char* transport_label);
 // All posts are non-blocking and safe from any task; they return false (and log) if the queue is full.
 bool shell_post_request(transport_id_t t, uint32_t tag, const shell_req_t* req);
 bool shell_post_closed(transport_id_t t, uint32_t tag);

@@ -47,7 +47,7 @@ static void reply_error(fx_list_t* fx, uint32_t id, int status, const char* msg)
 }
 
 static char* health_json(const app_t* app, uint32_t now, bool authed) {
-  char buf[1024];
+  char buf[1536];
   if (!authed) {  // anyone on the LAN may ask "are you there?" — nothing more
     snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"version\":\"%s\",\"auth\":true,"
              "\"authed\":false}", APP_VERSION);

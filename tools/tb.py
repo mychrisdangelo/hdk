@@ -20,6 +20,7 @@ Usage:
   python3 tools/tb.py health  [--host IP | --serial]
   python3 tools/tb.py png     test/golden/*.ppm          # view golden frames as PNG
   python3 tools/tb.py hooks   [--url U] [--host NAME] [--token]   # Claude Code hooks block
+  python3 tools/tb.py connect [--url http://claude-tidbyt.local] [--scope local|project|user] [--yes]
 
 Config: copy .env.example to .env (gitignored) for WiFi credentials etc.
 Override the serial port with TIDBYT_PORT=/dev/cu.xxx.
@@ -86,6 +87,38 @@ def load_dotenv() -> dict[str, str]:
             env[k] = v
             loaded.append(k)
     log.info("loaded .env keys: %s", ", ".join(loaded) or "(none)")
+    return env
+
+
+TOKEN_FILE = ROOT / ".device-token"
+
+
+def device_token(create: bool = False) -> str | None:
+    """The API token Claude Code sends over WiFi (X-Tidbyt-Token). $TIDBYT_TOKEN / .env wins; otherwise a random
+    token kept in .device-token (gitignored, mode 600), created on first build/flash. Never logged."""
+    env_tok = load_dotenv().get("TIDBYT_TOKEN", "") if (ROOT / ".env").exists() else os.environ.get("TIDBYT_TOKEN", "")
+    if env_tok:
+        return env_tok
+    if TOKEN_FILE.exists():
+        return TOKEN_FILE.read_text().strip() or None
+    if not create:
+        return None
+    import secrets
+    TOKEN_FILE.write_text(secrets.token_hex(16) + "\n")
+    TOKEN_FILE.chmod(0o600)
+    log.info("generated a device API token -> %s (not printed; tb.py connect writes it into the hooks)", TOKEN_FILE.name)
+    return TOKEN_FILE.read_text().strip()
+
+
+def firmware_env() -> dict[str, str]:
+    """Environment for pio: WiFi creds from .env plus the API token, for extra_scripts/pre.py to bake in."""
+    env = load_dotenv()
+    for k in ["TIDBYT_WIFI_SSID", "TIDBYT_WIFI_PASSWORD", "TIDBYT_REMOTE_URL"]:
+        env.setdefault(k, "")
+    env["TIDBYT_TOKEN"] = device_token(create=True) or ""
+    log.info("firmware settings: wifi ssid %s, password %s, api token %s (values not logged)",
+             "set" if env["TIDBYT_WIFI_SSID"] else "EMPTY (WiFi off)", "set" if env["TIDBYT_WIFI_PASSWORD"] else "empty",
+             "set" if env["TIDBYT_TOKEN"] else "empty")
     return env
 
 
@@ -238,9 +271,7 @@ def cmd_deps(_: argparse.Namespace) -> None:
 
 
 def cmd_build(a: argparse.Namespace) -> None:
-    env = load_dotenv()
-    for k in ["TIDBYT_WIFI_SSID", "TIDBYT_WIFI_PASSWORD", "TIDBYT_REMOTE_URL"]:
-        env.setdefault(k, "")
+    env = firmware_env()
     proj = project_args(a)
     run(["pio", "run", "-e", a.env] + proj, env=env)
     elf = (ROOT / a.project if a.project else ROOT) / ".pio" / "build" / a.env / "firmware.bin"
@@ -253,11 +284,9 @@ def cmd_flash(a: argparse.Namespace) -> None:
     if not list(BACKUP_DIR.glob("*.bin")) and not a.no_backup_check:
         log.error("no stock backup in backups/ — run `tb.py backup` first (or pass --no-backup-check)")
         sys.exit(2)
-    env = load_dotenv()
+    env = firmware_env()
     if not env.get("TIDBYT_WIFI_SSID"):
-        log.warning("TIDBYT_WIFI_SSID unset — device will boot without WiFi")
-    for k in ["TIDBYT_WIFI_SSID", "TIDBYT_WIFI_PASSWORD", "TIDBYT_REMOTE_URL"]:
-        env.setdefault(k, "")
+        log.warning("TIDBYT_WIFI_SSID unset — device will boot without WiFi (cp .env.example .env and fill both WiFi keys)")
     port = find_port()
     run(["pio", "run", "-e", a.env, "-t", "upload", "--upload-port", port] + project_args(a), env=env)
     log.info("flash OK (env=%s, port=%s). Tip: `tb.py monitor` to watch it boot", a.env, port)
@@ -428,6 +457,15 @@ def try_host(host: str | None) -> str | None:
         return None
 
 
+def http_get(url: str, timeout: float = 5) -> bytes:
+    """GET with the device token (if we know one): needed for anything but a minimal health over WiFi."""
+    req = urllib.request.Request(url)
+    tok = device_token()
+    if tok:
+        req.add_header("X-Tidbyt-Token", tok)
+    return urllib.request.urlopen(req, timeout=timeout).read()
+
+
 def tether_request(method: str, path: str, timeout: float = 15) -> tuple[int, str, bytes]:
     """One HTTP API request straight over the USB tether (when no bridge holds the port)."""
     sys.path.insert(0, str(ROOT / "tools"))
@@ -468,7 +506,7 @@ def grab_frame(a: argparse.Namespace) -> tuple[int, int, bytes, str]:
         url = f"http://{host}/api/v1/screen.ppm"
         t0 = time.time()
         try:
-            data = urllib.request.urlopen(url, timeout=5).read()
+            data = http_get(url, timeout=10)
             log.info("GET %s -> %d bytes in %.0fms", url, len(data), (time.time() - t0) * 1000)
             parts = data.split(b"\n", 3)
             w, h = map(int, parts[1].split())
@@ -521,7 +559,7 @@ def cmd_health(a: argparse.Namespace) -> None:
     host = None if a.serial else try_host(a.host)
     if host:
         try:
-            body = urllib.request.urlopen(f"http://{host}/api/v1/health", timeout=5).read().decode()
+            body = http_get(f"http://{host}/api/v1/health").decode()
             log.info("health via http %s", host)
             print(json.dumps(json.loads(body), indent=2))
             return
@@ -570,7 +608,7 @@ STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "Su
 TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
 
 
-def hooks_config(base: str, host: str, token: bool, decide_timeout: int = 300) -> dict:
+def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int = 300) -> dict:
     """Claude Code `hooks` block pointing at a Tidbyt (device, sim or USB bridge).
 
     /hooks          status events, always answered immediately with {}
@@ -580,7 +618,9 @@ def hooks_config(base: str, host: str, token: bool, decide_timeout: int = 300) -
 
     def h(path: str, timeout: int) -> dict:
         d = {"type": "http", "url": base + path, "timeout": timeout, "headers": {"X-Tidbyt-Host": host}}
-        if token:
+        if isinstance(token, str) and token:  # WiFi: the device token itself (per-machine once pairing lands)
+            d["headers"]["X-Tidbyt-Token"] = token
+        elif token:
             d["headers"]["X-Tidbyt-Token"] = "$TIDBYT_TOKEN"
             d["allowedEnvVars"] = ["TIDBYT_TOKEN"]
         return d
@@ -625,7 +665,7 @@ def _strip_tidbyt(cfg: dict) -> int:
     return removed
 
 
-def _apply_settings(path: Path, new: dict, yes: bool, what: str) -> None:
+def _apply_settings(path: Path, new: dict, yes: bool, what: str, redact: str | None = None) -> None:
     import difflib, json, shutil
     old_text = path.read_text() if path.exists() else ""
     new_text = json.dumps(new, indent=2) + "\n" if new else ""
@@ -634,6 +674,8 @@ def _apply_settings(path: Path, new: dict, yes: bool, what: str) -> None:
         print(f"{path}: no change")
         return
     diff = "".join(difflib.unified_diff(old_text.splitlines(True), new_text.splitlines(True), str(path), str(path) + " (new)"))
+    if redact:  # the diff is shown to the user / in transcripts: never the token itself
+        diff = diff.replace(redact, "<device token>")
     print(diff or "(file will be removed)")
     if not yes:
         print(f"\nNot written. Re-run with --yes to apply ({what}).")
@@ -652,17 +694,71 @@ def _apply_settings(path: Path, new: dict, yes: bool, what: str) -> None:
     print(f"\n{what}: {path}\nRunning sessions: type /hooks to reload. New sessions pick it up automatically.")
 
 
+def _is_local(url: str) -> bool:
+    from urllib.parse import urlparse
+    return urlparse(url).hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def discover(url: str) -> dict:
+    """Find the Tidbyt at `url` (mDNS .local names resolve natively on macOS) and check it answers.
+    Returns the authed health (raises SystemExit with advice on failure)."""
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname or ""
+    try:
+        t0 = time.time()
+        ip = socket.gethostbyname(host)
+        log.info("resolved %s -> %s in %.0fms", host, ip, (time.time() - t0) * 1000)
+    except OSError as e:
+        log.error("cannot resolve %s (%s). Is the Tidbyt on this WiFi? Try `dns-sd -B _claude-tidbyt._tcp`, "
+                  "the IP on the Tidbyt's screen (PS → Home → network row), or `tb.py ip` over USB.", host, e)
+        sys.exit(1)
+    try:
+        public = json.loads(urllib.request.urlopen(url.rstrip("/") + "/api/v1/health", timeout=5).read())
+    except OSError as e:
+        log.error("%s resolves to %s but /api/v1/health failed: %s", host, ip, e)
+        sys.exit(1)
+    if public.get("name") != "claude-tidbyt":
+        log.error("%s is not a Claude Tidbyt (health: %s)", url, public)
+        sys.exit(1)
+    log.info("found Claude Tidbyt %s at %s (api %s)", public.get("version", "?"), ip, public.get("api"))
+    try:
+        health = json.loads(http_get(url.rstrip("/") + "/api/v1/health"))
+    except OSError as e:
+        log.error("authed health failed: %s", e)
+        sys.exit(1)
+    if not health.get("authed"):
+        log.error("the Tidbyt does not accept our token (.device-token / $TIDBYT_TOKEN). It was flashed from another "
+                  "checkout or token: re-flash with `tb.py flash`, or set TIDBYT_TOKEN.")
+        sys.exit(1)
+    log.info("token accepted; device wifi=%s ip=%s sessions=%s", health.get("wifi"), health.get("ip"), health.get("sessions"))
+    return health
+
+
 def cmd_connect(a: argparse.Namespace) -> None:
-    """Merge Tidbyt hooks into a Claude Code settings file (shows the diff; --yes writes)."""
+    """Merge Tidbyt hooks into a Claude Code settings file (shows the diff; --yes writes).
+
+    Over WiFi (any non-localhost URL) the device is discovered first and the hooks carry the device token as
+    a literal X-Tidbyt-Token header (settings.local.json is private to you; nothing is installed on the Mac)."""
     import json
     path = _settings_path(a.scope, a.dir)
     cfg = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
     _strip_tidbyt(cfg)  # idempotent: replace any older Tidbyt hooks
     host = a.host or socket.gethostname().split(".")[0]
-    for ev, groups in hooks_config(a.url, host, a.token)["hooks"].items():
+    token: str | bool = a.token
+    url = a.url
+    if not _is_local(url):
+        health = discover(url)
+        token = device_token()
+        if a.pin_ip and health.get("ip"):
+            from urllib.parse import urlparse
+            u = urlparse(url)
+            url = u._replace(netloc=health["ip"] + (f":{u.port}" if u.port else "")).geturl()
+            log.info("pinning the device IP in the hooks: %s (use a DHCP reservation so it never changes)", url)
+    for ev, groups in hooks_config(url, host, token)["hooks"].items():
         cfg.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
-    log.info("connect scope=%s url=%s host=%s", a.scope, a.url, host)
-    _apply_settings(path, cfg, a.yes, "connected to the Tidbyt")
+    log.info("connect scope=%s url=%s host=%s token=%s", a.scope, url, host,
+             "literal (hidden)" if isinstance(token, str) else ("$TIDBYT_TOKEN" if token else "none"))
+    _apply_settings(path, cfg, a.yes, "connected to the Tidbyt", redact=token if isinstance(token, str) else None)
 
 
 def cmd_disconnect(a: argparse.Namespace) -> None:
@@ -739,7 +835,9 @@ def main() -> None:
                             "project = <dir>/.claude/settings.json (shared via git); user = ~/.claude/settings.json (every project)")
         c.add_argument("--dir", help="project directory (default: current)")
         c.add_argument("--url", default="http://127.0.0.1:8064"); c.add_argument("--host")
-        c.add_argument("--token", action="store_true"); c.add_argument("--yes", action="store_true", help="write (default: show diff only)")
+        c.add_argument("--token", action="store_true", help="localhost only: send $TIDBYT_TOKEN (WiFi URLs always send the device token)")
+        c.add_argument("--pin-ip", action="store_true", help="WiFi: write the device's current IP instead of the .local name")
+        c.add_argument("--yes", action="store_true", help="write (default: show diff only)")
         c.set_defaults(fn=fn)
     wh = sub.add_parser("where", help="which settings files connect Claude Code to the Tidbyt")
     wh.add_argument("--dir"); wh.set_defaults(fn=cmd_where)

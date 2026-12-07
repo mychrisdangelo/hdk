@@ -11,6 +11,9 @@
 
 #include "core/app.h"
 #include "core/router.h"
+#include <cJSON.h>
+#include "http_wifi.h"
+#include "net.h"
 #include "display.h"
 #include "pad.h"
 #include "tether_uart.h"
@@ -41,6 +44,7 @@ static inflight_t s_inflight[MAX_INFLIGHT];
 static transport_reply_fn s_reply[TRANSPORT_COUNT];
 static uint32_t s_next_req = 1;
 static uint32_t s_frames, s_dropped_events;
+static bool s_wifi_configured;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -134,7 +138,8 @@ static void on_request(const shell_ev_t* ev, fx_list_t* fx) {
            ev->req.host ? ev->req.host : "-", (unsigned)ev->req.body_len);
   int before = app_pending_count(&s_app);
   http_req_t r = {.method = ev->req.method, .path = ev->req.path, .body = ev->req.body,
-                  .body_len = ev->req.body_len, .token = ev->req.token, .host = ev->req.host, .req_id = id};
+                  .body_len = ev->req.body_len, .token = ev->req.token, .host = ev->req.host, .req_id = id,
+                  .trusted = ev->transport == TRANSPORT_USB};  // the cable is physical access; WiFi never is
   router_handle(&s_app, &r, now_ms(), fx);
   if (app_pending_count(&s_app) > before)
     ESP_LOGI(TAG, "req %u parked: waiting for a button (%d waiting)", (unsigned)id, app_pending_count(&s_app));
@@ -187,13 +192,26 @@ static void update_health(void) {
   pad_info(&pi);
   tether_stats_t ts;
   tether_uart_stats(&ts);
+  net_info_t ni;
+  net_get_info(&ni);
+  http_wifi_stats_t hs;
+  http_wifi_stats(&hs);
+  char host[32] = "";
+  if (ni.mdns) snprintf(host, sizeof(host), "%s.local", NET_HOSTNAME);
+  app_set_network(&s_app, s_wifi_configured ? net_state_name(ni.state) : "", ni.ip, host);
   snprintf(s_app.health_extra, sizeof(s_app.health_extra),
            "{\"heap_internal\":%u,\"heap_psram\":%u,\"heap_min_internal\":%u,\"pad\":%s,\"battery\":%u,"
-           "\"pad_hz\":%u,\"usb_rx\":%u,\"usb_bad\":%u,\"usb_tx\":%u,\"frames\":%u,\"diag\":%s}",
+           "\"pad_hz\":%u,\"pad_gap_ms\":%u,\"usb_rx\":%u,\"usb_bad\":%u,\"usb_tx\":%u,\"frames\":%u,\"diag\":%s,"
+           "\"rssi\":%d,\"wifi_connects\":%u,\"wifi_disconnects\":%u,\"wifi_reason\":%u,"
+           "\"http_req\":%u,\"http_parked\":%u,\"http_parked_max\":%u,\"http_hangups\":%u,\"http_413\":%u,"
+           "\"http_busy\":%u,\"http_send_fail\":%u,\"http_trimmed\":%u}",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), pi.state.connected ? "true" : "false",
-           pi.state.battery, (unsigned)pi.report_hz, (unsigned)ts.rx_requests, (unsigned)ts.rx_bad,
-           (unsigned)ts.tx_answers, (unsigned)s_frames, s_app.view == VIEW_DIAG ? "true" : "false");
+           pi.state.battery, (unsigned)pi.report_hz, (unsigned)pi.max_gap_ms, (unsigned)ts.rx_requests,
+           (unsigned)ts.rx_bad, (unsigned)ts.tx_answers, (unsigned)s_frames, s_app.view == VIEW_DIAG ? "true" : "false",
+           ni.state == NET_UP ? ni.rssi : 0, (unsigned)ni.connects, (unsigned)ni.disconnects, ni.last_reason,
+           (unsigned)hs.requests, (unsigned)hs.parked_now, (unsigned)hs.parked_max, (unsigned)hs.hangups,
+           (unsigned)hs.too_large, (unsigned)hs.rejected, (unsigned)hs.send_fail, (unsigned)hs.trimmed_bytes);
 }
 
 static void shell_task(void* arg) {
@@ -222,18 +240,42 @@ static void shell_task(void* arg) {
       if ((int32_t)(t - next_frame) > 0) next_frame = t + FRAME_MS;  // fell behind: don't spiral
     }
     if ((int32_t)(t - next_stats) >= 0) {
-      ESP_LOGI(TAG, "stats: sessions=%d pending=%d frames=%u dropped_events=%u heap_int=%u psram=%u",
+      pad_info_t pi;
+      pad_info(&pi);
+      ESP_LOGI(TAG, "stats: sessions=%d pending=%d frames=%u dropped_events=%u heap_int=%u (min %u) psram=%u "
+               "wifi=%s ip=%s pad=%s %uHz max_gap=%ums",
                app_session_count(&s_app), app_pending_count(&s_app), (unsigned)s_frames, (unsigned)s_dropped_events,
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-               (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+               (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), s_app.net_state[0] ? s_app.net_state : "n/a",
+               s_app.net_ip[0] ? s_app.net_ip : "-", pi.state.connected ? "on" : "off", (unsigned)pi.report_hz,
+               (unsigned)pi.max_gap_ms);
       next_stats = t + STATS_MS;
     }
   }
 }
 
-int shell_start(void) {
+// cJSON allocates one small node per JSON value; a big hook would exhaust internal RAM (BT + WiFi + HUB75 DMA
+// live there), so the parser's allocations go to PSRAM.
+static void* psram_malloc(size_t n) {
+  void* p = heap_caps_malloc_prefer(n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!p) ESP_LOGE(TAG, "cJSON: out of memory (%u bytes)", (unsigned)n);
+  return p;
+}
+
+int shell_start(const char* token, const char* transport_label) {
+  cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
+  cJSON_InitHooks(&hooks);
   app_init(&s_app, now_ms());
-  snprintf(s_app.transport, sizeof(s_app.transport), "usb");
+  snprintf(s_app.transport, sizeof(s_app.transport), "%s", transport_label ? transport_label : "usb");
+  s_wifi_configured = transport_label && strstr(transport_label, "wifi");
+  if (token && token[0]) {
+    snprintf(s_app.token, sizeof(s_app.token), "%s", token);
+    ESP_LOGI(TAG, "auth: WiFi requests need X-Tidbyt-Token (%u chars; value not logged); USB is trusted",
+             (unsigned)strlen(token));
+  } else {
+    ESP_LOGW(TAG, "auth: NO token — the API is open to anyone who can reach it");
+  }
   s_q = xQueueCreate(32, sizeof(shell_ev_t));
   if (!s_q) {
     ESP_LOGE(TAG, "queue alloc failed");

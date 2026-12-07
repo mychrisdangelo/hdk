@@ -79,7 +79,7 @@ typedef struct {
   int menu_cursor;     // VIEW_MENU selection
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
   uint32_t pad_hz;     // controller reports/s
-  char health_extra[512];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
+  char health_extra[768];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
   // Network, kept fresh by the shell. net_state "" = this build/sim has no WiFi (no NETWORK row, no IP shown).
   char net_state[12];  // "off" | "joining" | "up"
   char net_ip[16];     // dotted quad while up, else ""
