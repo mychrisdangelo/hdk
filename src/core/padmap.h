@@ -37,6 +37,14 @@ const char* padmap_button_name(pad_kind_t kind, face_layout_t layout, button_t r
 // Nintendo face letter for a role ('A'), or 0 when the controller has shapes (draw a glyph instead).
 char padmap_face_letter(pad_kind_t kind, face_layout_t layout, button_t role);
 
+// Left stick → d-pad bits, so the stick navigates menus on every controller (a sideways Joy-Con has no d-pad;
+// Bluepad32 already rotates its stick). Axes -512..511, up = negative y. One direction at a time (the dominant
+// axis), with hysteresis: on past PADMAP_STICK_ON, off below PADMAP_STICK_OFF, so a held stick gives one press
+// and doesn't flicker on diagonals. `prev` = the bits this returned last time (the caller keeps it).
+#define PADMAP_STICK_ON 300
+#define PADMAP_STICK_OFF 180
+uint32_t padmap_stick_dirs(int lx, int ly, uint32_t prev);
+
 const char* padmap_kind_name(pad_kind_t kind);  // "DUALSENSE", "SWITCH PRO", "JOY-CON"... (screen)
 const char* padmap_kind_id(pad_kind_t kind);    // "dualsense", "switch_pro"... (logs, NVS keys, API)
 int padmap_kind_from_id(const char* id);        // -1 if unknown

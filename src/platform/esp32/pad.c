@@ -43,8 +43,14 @@ static pad_kind_t kind_of(const uni_hid_device_t* d) {
   }
 }
 
+static uint32_t s_stick_prev;  // BT thread only: the d-pad bits the left stick produced last report
+
 static uint32_t to_core(const uni_gamepad_t* gp) {
   uint32_t b = 0;
+  uint32_t stick = padmap_stick_dirs(gp->axis_x, gp->axis_y, s_stick_prev);  // the stick navigates too
+  if (stick != s_stick_prev && stick) ESP_LOGD(TAG, "stick → %s", stick == BTN_UP ? "up" : stick == BTN_DOWN ? "down" : stick == BTN_LEFT ? "left" : "right");
+  s_stick_prev = stick;
+  b |= stick;
   if (gp->dpad & DPAD_UP) b |= BTN_UP;
   if (gp->dpad & DPAD_DOWN) b |= BTN_DOWN;
   if (gp->dpad & DPAD_LEFT) b |= BTN_LEFT;

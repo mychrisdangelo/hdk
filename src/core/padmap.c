@@ -124,3 +124,15 @@ uint8_t padmap_player_leds(uint32_t rgb) {
   if (r >= 0xc0) return 0x09;                           // red: stopped / crash
   return 0x01;                                          // blue / dim: idle
 }
+
+uint32_t padmap_stick_dirs(int lx, int ly, uint32_t prev) {
+  const int ax = lx < 0 ? -lx : lx, ay = ly < 0 ? -ly : ly;
+  // keep the current direction while its axis stays past the release point
+  if ((prev & BTN_LEFT) && lx < -PADMAP_STICK_OFF) return BTN_LEFT;
+  if ((prev & BTN_RIGHT) && lx > PADMAP_STICK_OFF) return BTN_RIGHT;
+  if ((prev & BTN_UP) && ly < -PADMAP_STICK_OFF) return BTN_UP;
+  if ((prev & BTN_DOWN) && ly > PADMAP_STICK_OFF) return BTN_DOWN;
+  if (ax < PADMAP_STICK_ON && ay < PADMAP_STICK_ON) return 0;
+  if (ax >= ay) return lx < 0 ? BTN_LEFT : BTN_RIGHT;
+  return ly < 0 ? BTN_UP : BTN_DOWN;
+}

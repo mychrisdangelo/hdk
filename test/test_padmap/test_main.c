@@ -119,8 +119,24 @@ static void test_golden_button_helper(void) {
   golden_check(&fb, "btn_roles");
 }
 
+static void test_stick_navigates_like_a_dpad(void) {
+  TEST_ASSERT_EQUAL_UINT32(0, padmap_stick_dirs(0, 0, 0));
+  TEST_ASSERT_EQUAL_UINT32(0, padmap_stick_dirs(250, -250, 0));  // inside the dead zone
+  TEST_ASSERT_EQUAL_UINT32(BTN_RIGHT, padmap_stick_dirs(400, 0, 0));
+  TEST_ASSERT_EQUAL_UINT32(BTN_LEFT, padmap_stick_dirs(-511, 100, 0));
+  TEST_ASSERT_EQUAL_UINT32(BTN_UP, padmap_stick_dirs(50, -450, 0));
+  TEST_ASSERT_EQUAL_UINT32(BTN_DOWN, padmap_stick_dirs(-80, 512, 0));
+  // hysteresis: held past the release point stays on (one press per flick, not a flicker)
+  TEST_ASSERT_EQUAL_UINT32(BTN_UP, padmap_stick_dirs(0, -200, BTN_UP));
+  TEST_ASSERT_EQUAL_UINT32(0, padmap_stick_dirs(0, -150, BTN_UP));
+  // a diagonal keeps the direction it started with
+  TEST_ASSERT_EQUAL_UINT32(BTN_UP, padmap_stick_dirs(420, -400, BTN_UP));
+  TEST_ASSERT_EQUAL_UINT32(BTN_RIGHT, padmap_stick_dirs(420, -400, 0));
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_stick_navigates_like_a_dpad);
   RUN_TEST(test_defaults_nintendo_confirms_right);
   RUN_TEST(test_bottom_layout_is_identity_for_playstation);
   RUN_TEST(test_right_layout_swaps_only_confirm_and_back);
