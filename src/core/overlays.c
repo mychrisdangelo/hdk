@@ -43,7 +43,7 @@ bool app_boot_searching(const app_t* app, uint32_t now) {
   return app->boot_until && !app_time_reached(now, app->boot_until) && !app->pad.connected;
 }
 
-// Power-on: a window to pair a controller (no button on the Tidbyt: restarting it is "pair").
+// Power-on: a window to pair a controller (restarting it is "pair"; the back button also opens pairing).
 void boot_render(const app_t* app, fb_t* fb, uint32_t now) {
   int left = (int)((int32_t)(app->boot_until - now) + 999) / 1000;
   if (left < 0) left = 0;
@@ -54,7 +54,12 @@ void boot_render(const app_t* app, fb_t* fb, uint32_t now) {
   char n[8];
   snprintf(n, sizeof(n), "%d", left);
   text_draw(fb, 63 - text_width(n), 1, n, C_YELLOW);
-  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC", C_WHITE, now);
+  char how[128];  // no controller to hand? the web page's Remote drives everything
+  if (app->net_ip[0])
+    snprintf(how, sizeof(how), "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC   NO CONTROLLER? OPEN HTTP://%s",
+             app->net_ip);
+  else snprintf(how, sizeof(how), "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC");
+  text_ticker(fb, 0, 9, 64, how, C_WHITE, now);
   char press[24];
   snprintf(press, sizeof(press), "OR PRESS %s", ui_role_name(app, BTN_PS));
   text_draw(fb, 0, 17, press, C_DIM);
@@ -69,12 +74,14 @@ void boot_render(const app_t* app, fb_t* fb, uint32_t now) {
 // ---------------------------------------------------------------- dispatch
 
 bool overlay_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx) {
+  if (reset_press(app, b, now, fx)) return true;  // the back button's screens answer first
   if (!pair_waiting(app)) return false;
   pair_press(app, b, now, fx);  // CONNECT <computer>? is on top of everything: ✕ yes, ○ no
   return true;
 }
 
 void overlay_tick(app_t* app, uint32_t now) {
+  reset_tick(app, now);
   pair_tick(app, now);
   if (app->hint[0] && app_time_reached(now, app->hint_until)) {  // expired: drop it, so it can't come back at wrap
     LOG_I(TAG, "hint expired: %s", app->hint);
@@ -112,6 +119,7 @@ static void view_connect(const app_t* app, fb_t* fb, uint32_t now) {
 }
 
 bool overlay_render(const app_t* app, fb_t* fb, uint32_t now) {
+  if (reset_render(app, fb, now)) return true;
   if (app->pair.state != PAIR_WAITING) return false;
   view_connect(app, fb, now);
   return true;

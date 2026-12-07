@@ -22,14 +22,20 @@ static int ordinal(const app_t* app, int si, int* total) {
 
 // The Claude app with nothing connected yet (after a reboot, or no Claude Code pointed at us).
 //   ✸ CLAUDE                 header, like every app
-//   WAITING FOR CLAUDE CODE  (scrolls)
+//   WAITING FOR CLAUDE CODE  (scrolls; with no controller: + where the web page's Remote is)
 //   USB / 192.168.1.42 / WIFI JOINING...   how Claude Code reaches this Tidbyt
 //   PS = MENU                the way out to the other apps
 static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(60, 25, 10));
   glyph_draw(fb, 1, 1, GLYPH_SPARK, (now / 600) % 2 ? C_ORANGE : rgb(150, 70, 25));
   text_draw(fb, 8, 1, "CLAUDE", C_ORANGE);
-  text_ticker(fb, 0, 9, 64, "WAITING FOR CLAUDE CODE", C_WHITE, now);
+  // No controller: point at the web page's Remote, which drives everything (the address is on the line below).
+  char wait[96];
+  if (app->pad.connected) snprintf(wait, sizeof(wait), "WAITING FOR CLAUDE CODE");
+  else if (app->net_ip[0])
+    snprintf(wait, sizeof(wait), "WAITING FOR CLAUDE CODE - NO CONTROLLER? OPEN HTTP://%s IN A BROWSER", app->net_ip);
+  else snprintf(wait, sizeof(wait), "WAITING FOR CLAUDE CODE - NO CONTROLLER? THE WEB PAGE OVER USB HAS A REMOTE");
+  text_ticker(fb, 0, 9, 64, wait, C_WHITE, now);
   char where[80];
   rgb_t wc = C_BLUE;
   if (app->net_ip[0]) snprintf(where, sizeof(where), "%s  %s", app->net_ip, app->net_host);  // IP first: fits unscrolled

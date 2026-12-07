@@ -36,13 +36,8 @@ static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
 
 static void tick(app_t* app, uint32_t now, fx_list_t* fx) {
   // Hold to rise: held roles (through the face layout) and the analog R2. Keyboard / API presses pulse (0, 0).
-  uint32_t held = 0;
-  int r2 = 0;
-  if (app->pad.connected) {
-    pad_kind_t k = app_pad_kind(app);
-    held = padmap_to_roles(k, app_face_layout(app, k), app->pad.buttons);
-    r2 = app->pad.r2;
-  }
+  uint32_t held = app_held_roles(app, now);  // the controller's + the web Remote's
+  int r2 = app->pad.connected ? app->pad.r2 : 0;
   wisp_set_held(&app->wisp, held, r2, now);
   int ev = wisp_tick(&app->wisp, now);
   if (ev & WISP_EV_CRASH) fx_pad(fx, 0xff2030, 400);       // the rock: a long buzz

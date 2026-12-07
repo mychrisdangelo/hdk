@@ -5,6 +5,7 @@
 #include "core/app_internal.h"
 #include "core/jsontrim.h"
 #include "core/pairing.h"
+#include "core/ui/text.h"
 
 #define PERM_EXTRA "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}"
 
@@ -2099,8 +2100,8 @@ static void test_mode_strings_say_who_can_connect(void) {
   TEST_ASSERT_TRUE(strlen(small) < sizeof(small));
 }
 
-// The controller is off while the setup network is up, so you can't back out with it: setup closes by itself after
-// APP_SETUP_IDLE_MS without a join attempt (a join restarts the clock), and the screen says when.
+// Setup still closes by itself after APP_SETUP_IDLE_MS without a join attempt (a join restarts the clock): a safety
+// net for when the user turned the controller off (see the next test) or walked away.
 static void test_wifi_setup_closes_by_itself_so_the_controller_comes_back(void) {
   app.now_ms = now;
   app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "", "");
@@ -2132,6 +2133,45 @@ static void test_wifi_setup_closes_by_itself_so_the_controller_comes_back(void) 
   TEST_ASSERT_EQUAL_UINT32(0, app_setup_left_ms(&app, now));
 }
 
+// WiFi setup keeps the controller (the device quiets its link): the note says ○ closes setup and □ is the fallback
+// for a phone that can't see the network. □ turns the controller off (shell: pad_pause) until setup ends; ○ works.
+static void test_wifi_setup_keeps_the_controller_and_square_turns_it_off(void) {
+  app.now_ms = now;
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "", "");
+  app_set_network(&app, "setup", "", "");
+  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);
+  TEST_ASSERT_FALSE(app_setup_pad_off(&app));  // default: the controller stays
+  now += 20000 - now % 20000 + 6000;
+  app_on_tick(&app, now, &fx);
+  {
+    fb_t f;
+    app_render(&app, &f, now);
+    golden_check(&f, "wifi_setup_controller_stays");  // "○ CLOSES SETUP - PHONE CAN'T SEE THE NETWORK? □ ..."
+  }
+  app.now_ms = now;
+  press(BTN_SQUARE, 0);
+  TEST_ASSERT_TRUE(app_setup_pad_off(&app));
+  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);  // still on the setup screen
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));  // the setup network itself is untouched
+  now += 20000;
+  {
+    fb_t f;
+    app_render(&app, &f, now);
+    golden_check(&f, "wifi_setup_controller_off");  // the old note: off, closes by itself in m:ss
+  }
+  press(BTN_SQUARE, 0);  // again: nothing more happens
+  TEST_ASSERT_TRUE(app_setup_pad_off(&app));
+  app_set_network(&app, "off", "", "");  // setup ends (join, auto-close or the page)
+  TEST_ASSERT_FALSE(app_setup_pad_off(&app));
+  TEST_ASSERT_FALSE(app.setup_pad_off);  // cleared, so the next setup starts with the controller kept
+  // next setup: ○ closes it with the controller
+  app.now_ms = now;
+  app_set_network(&app, "setup", "", "");
+  TEST_ASSERT_FALSE(app_setup_pad_off(&app));
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(WIFI_SETUP_OFF, last_fx(FX_WIFI)->wifi_op);
+}
+
 static void test_unit_name_shows_where_two_tidbyts_could_be_confused(void) {
   TEST_ASSERT_EQUAL_STRING("TIDBYT", app.unit_name);  // unknown unit
   app_set_unit(&app, "2374");
@@ -2147,6 +2187,49 @@ static void test_unit_name_shows_where_two_tidbyts_could_be_confused(void) {
   render_golden("connect_request_unit");  // header TIDBYT 2374, CONNECT <NAME>?
 }
 
+
+// No controller: the first screens point at the web page's Remote (its address), and the Remote drives the Tidbyt
+// through POST /api/v1/input, holds included (games thrust while a page button is held, and let go by themselves).
+static void test_no_controller_screens_point_at_the_web_remote(void) {
+  app_set_network(&app, "up", "192.168.4.96", "claude-tidbyt-2478.local");
+  TEST_ASSERT_FALSE(app.pad.connected);
+  { fb_t fb; app_render(&app, &fb, 6200); golden_check(&fb, "claude_empty_no_controller"); }     // "NO CONTROLLER? OPEN"
+  { fb_t fb; app_render(&app, &fb, 10200); golden_check(&fb, "claude_empty_no_controller_url"); } // "HTTP://192.168..."
+  // the power-on pairing ticker scrolls past its instructions to the address: time the frame from the text widths
+  const char* lead = "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC   ";
+  int tw = text_width(lead) + text_width("NO CONTROLLER? OPEN HTTP://192.168.4.96");
+  uint32_t cycle = TICKER_PAUSE_MS + (uint32_t)(tw + TICKER_GAP) * TICKER_STEP_MS, t0 = cycle * 8;
+  app_boot_window(&app, t0, 30000, true);
+  { fb_t fb; app_render(&app, &fb, t0 + TICKER_PAUSE_MS + (uint32_t)text_width(lead) * TICKER_STEP_MS);
+    golden_check(&fb, "boot_pairing_no_controller_url"); }
+}
+
+static void test_web_remote_presses_and_holds(void) {
+  now = 50000;
+  // a momentary press, as before
+  TEST_ASSERT_EQUAL_INT(200, status_of(request("POST", "/api/v1/input", "{\"button\":\"ps\"}", NULL)));
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  request("POST", "/api/v1/input", "{\"button\":\"circle\"}", NULL);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  // down = a press that stays held; hold refreshes it; up lets go
+  TEST_ASSERT_EQUAL_INT(200, status_of(request("POST", "/api/v1/input", "{\"button\":\"r2\",\"action\":\"down\"}", NULL)));
+  TEST_ASSERT_EQUAL_HEX32(BTN_R2, app_held_roles(&app, 50100));
+  TEST_ASSERT_EQUAL_HEX32(0, app_held_roles(&app, 50000 + APP_REMOTE_HOLD_MS));  // the page went quiet: let go
+  now = 50500;
+  request("POST", "/api/v1/input", "{\"button\":\"r2\",\"action\":\"hold\"}", NULL);
+  TEST_ASSERT_EQUAL_HEX32(BTN_R2, app_held_roles(&app, 50000 + APP_REMOTE_HOLD_MS));  // refreshed
+  now = 50600;
+  request("POST", "/api/v1/input", "{\"button\":\"up\",\"action\":\"down\"}", NULL);
+  TEST_ASSERT_EQUAL_HEX32(BTN_R2 | BTN_UP, app_held_roles(&app, 50700));
+  now = 50800;
+  request("POST", "/api/v1/input", "{\"button\":\"r2\",\"action\":\"up\"}", NULL);
+  TEST_ASSERT_EQUAL_HEX32(BTN_UP, app_held_roles(&app, 50900));
+  request("POST", "/api/v1/input", "{\"button\":\"up\",\"action\":\"up\"}", NULL);
+  TEST_ASSERT_EQUAL_HEX32(0, app_held_roles(&app, 50900));
+  // bad input
+  TEST_ASSERT_EQUAL_INT(400, status_of(request("POST", "/api/v1/input", "{\"button\":\"cross\",\"action\":\"wiggle\"}", NULL)));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request("POST", "/api/v1/input", "{\"button\":\"jump\"}", NULL)));
+}
 
 // ================================================================ golden frames (time fixed at t=0)
 
@@ -2579,6 +2662,8 @@ int main(void) {
   RUN_TEST(test_mode_strings_say_who_can_connect);
   RUN_TEST(test_unit_name_shows_where_two_tidbyts_could_be_confused);
   // goldens
+  RUN_TEST(test_no_controller_screens_point_at_the_web_remote);
+  RUN_TEST(test_web_remote_presses_and_holds);
   RUN_TEST(test_golden_home_permission_question_menu);
   RUN_TEST(test_golden_next_quick_replies_edits_focus);
   RUN_TEST(test_exit_plan_mode_allow_echoes_the_whole_plan);
@@ -2597,6 +2682,7 @@ int main(void) {
   RUN_TEST(test_compaction_session_start_keeps_the_turn_going);
   RUN_TEST(test_background_tasks_are_kept_by_name);
   RUN_TEST(test_wifi_setup_closes_by_itself_so_the_controller_comes_back);
+  RUN_TEST(test_wifi_setup_keeps_the_controller_and_square_turns_it_off);
   RUN_TEST(test_choose_wifi_and_type_the_password_on_the_tidbyt);
   RUN_TEST(test_choose_an_open_network_joins_without_a_keyboard_and_leaving_wipes);
   return UNITY_END();

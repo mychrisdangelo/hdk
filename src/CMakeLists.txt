@@ -6,7 +6,7 @@ list(FILTER app_sources EXCLUDE REGEX ".*/src/host/.*")
 idf_component_register(
   SRCS ${app_sources}
   INCLUDE_DIRS "." "platform/esp32"
-  REQUIRES bluepad32 btstack HUB75 nvs_flash esp_timer json esp_driver_uart vfs
+  REQUIRES bluepad32 btstack HUB75 nvs_flash esp_timer json esp_driver_uart esp_driver_gpio vfs
            esp_wifi esp_netif esp_event esp_http_server)
 
 # Per-function stack frames (.su next to each object) for `python3 tools/tb.py stack`, which adds the whole call

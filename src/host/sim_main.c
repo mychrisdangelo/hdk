@@ -75,6 +75,9 @@ static conn_t conns[MAX_CONNS];
 static app_t app;
 static uint32_t next_req = 1;
 static bool term_mode;
+// The Tidbyt's back button in the sim: 'r' on the keyboard toggles it down / up (so you can hold it), fed to the
+// core every tick like the device feeds its GPIO. RESET EVERYTHING here wipes what the sim keeps, then says done.
+static bool sim_back_down, sim_wipe_pending;
 static struct termios saved_tio;
 static bool tio_saved;
 static volatile sig_atomic_t quit;
@@ -212,6 +215,16 @@ static void core_job(void* arg) {
           LOG_I(TAG, "--pair-finds: %s seen", nm);
         }
       }
+      if (sim_wipe_pending) {  // the device restarts into this; the sim does it in place
+        sim_wipe_pending = false;
+        for (int i = 0; i < APP_MAX_CLIENTS; i++) pair_forget(&app, i, j->fx);
+        app_wifi_forget(&app, j->fx);
+        for (int k = 0; k < PAD_KIND_COUNT; k++) app_set_face_layout(&app, (pad_kind_t)k, padmap_default_layout((pad_kind_t)k));
+        app.view = VIEW_HOME;
+        app_reset_done(&app, j->now);
+        LOG_W(TAG, "reset: everything wiped (computers, WiFi, layouts; controllers 'forgotten'), colour order kept");
+      }
+      app_back_button_sample(&app, sim_back_down, j->now, j->fx);
       app_on_tick(&app, j->now, j->fx);
       break;
     case JOB_PRESS:
@@ -354,6 +367,12 @@ static void run_effects(fx_list_t* fx) {
     }
     if (f->kind == FX_BT_FORGET) {
       LOG_I(TAG, "bt: all controller pairings forgotten");
+      continue;
+    }
+    if (f->kind == FX_RESET_ALL) {
+      LOG_W(TAG, "reset: RESET EVERYTHING (the device restarts and wipes; the sim wipes on the next tick)");
+      sim_back_down = false;
+      sim_wipe_pending = true;
       continue;
     }
     if (f->kind == FX_BT_PAIR) {
@@ -710,6 +729,10 @@ static void on_key(void) {
       case 'p': b = BTN_PS; break;
       case 'c': b = BTN_CREATE; break;
       case 'm': b = BTN_OPTIONS; break;  // OPTIONS / START: pauses the games
+      case 'r':  // the Tidbyt's back button: down / up (hold it to see forget / reset)
+        sim_back_down = !sim_back_down;
+        LOG_I(TAG, "back button %s (key r)", sim_back_down ? "DOWN" : "up");
+        return;
       case 'k':  // next controller kind (labels + mapping)
         sim_set_pad((pad_kind_t)((app.pad.kind + 1) % PAD_KIND_COUNT));
         return;

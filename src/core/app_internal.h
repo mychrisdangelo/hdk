@@ -72,6 +72,10 @@ bool overlay_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx);  // tru
 void overlay_tick(app_t* app, uint32_t now);
 bool overlay_render(const app_t* app, fb_t* fb, uint32_t now);  // true: it covers the whole screen
 void overlay_render_hint(const app_t* app, fb_t* fb, uint32_t now);
+// back button screens (reset_screen.c): above every other overlay
+void reset_tick(app_t* app, uint32_t now);
+bool reset_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx);
+bool reset_render(const app_t* app, fb_t* fb, uint32_t now);
 void boot_render(const app_t* app, fb_t* fb, uint32_t now);
 
 // ---- ui/view_claude.c (the Claude app's screens)

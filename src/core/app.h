@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/back_button.h"
 #include "core/fx.h"
 #include "core/hooks.h"
 #include "core/input.h"
@@ -209,6 +210,11 @@ typedef struct {
   int focus_session;   // -1 none
   int focus_pending;   // valid when view == VIEW_PROMPT
   uint32_t held;       // buttons currently held (for chords like R2+✕)
+  // The web page's Remote (POST /api/v1/input {"action":"down"|"hold"|"up"}): roles held from the page. The page
+  // re-sends "hold" while a button stays down; without it they let go by themselves at remote_until (a closed tab
+  // or a lost link never leaves a game's thrust stuck on).
+  uint32_t remote_held;
+  uint32_t remote_until;
   uint32_t seq;
   uint32_t decide_timeout_ms;
   uint32_t boot_ms;
@@ -288,6 +294,7 @@ typedef struct {
   char setup_ip[16];   // "192.168.4.1"
   char join_state[12]; // "" | "joining" | "ok" | "failed"
   uint32_t setup_since;  // when the setup network came up, or the last join attempt (setup auto-cancel clock)
+  bool setup_pad_off;    // WiFi setup: the user turned the controller off (phone couldn't see the network)
   char join_ssid[33];  // network being tried / last tried
   int n_scan;
   struct {
@@ -315,7 +322,16 @@ typedef struct {
   // Optional Tidbyt name for this unit ("DESK"), to tell Tidbyts apart; "" = none (shown as unit_name). Set from the
   // web page (POST /api/v1/tidbyt_name, token), saved by the shell (FX_TIDBYT_NAME → NVS "ctunit"/"name").
   char tidbyt_name[APP_TIDBYT_NAME_MAX + 1];
+  // The back button (core/back_button.h, core/reset_screen.c): what it shows on top of everything, and the GPIO
+  // press detector the shell feeds.
+  struct {
+    uint8_t screen;   // RST_SCREEN_*
+    uint32_t until;   // the screen goes away then
+    rb_gpio_t gpio;
+    bool gpio_ready;  // rb_gpio_init done (on the first sample)
+  } rst;
 } app_t;
+typedef enum { RST_SCREEN_NONE, RST_SCREEN_HOLD, RST_SCREEN_FORGOT, RST_SCREEN_CONFIRM, RST_SCREEN_RESETTING, RST_SCREEN_DONE } rst_screen_t;
 
 void app_init(app_t* app, uint32_t now_ms);
 // Hook from POST /hooks (decide=false: status only, replies {} immediately) or
@@ -328,6 +344,10 @@ void app_on_next_poll(app_t* app, const hook_t* h, const char* host, uint32_t re
 // One button went down; `held` = all buttons held at that moment (for chords). Buttons are ROLES
 // (BTN_CROSS = confirm, BTN_CIRCLE = back...): the API / simulator keyboard call this directly.
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now_ms, fx_list_t* fx);
+// Roles held right now: the controller's (through its face layout) plus the web Remote's (until they time out).
+// Games read this for hold-to-thrust / drive (core/app.c).
+#define APP_REMOTE_HOLD_MS 900u  // the page refreshes a held button every ~250 ms
+uint32_t app_held_roles(const app_t* app, uint32_t now);
 // A physical controller press: `raw`/`raw_held` by position as pad.c reports them, from a controller of `kind`.
 // Mapped to roles with that kind's face layout (core/padmap.h), then app_on_press. The kind travels with the
 // press (not just app->pad) so that several controllers can later each be bound to a Claude session.
@@ -406,7 +426,10 @@ void app_wifi_setup(app_t* app, bool on, fx_list_t* fx);
 // closes by itself after APP_SETUP_IDLE_MS without a join attempt, and Bluetooth comes back.
 #define APP_SETUP_IDLE_MS (5u * 60u * 1000u)
 void app_wifi_setup_tick(app_t* app, uint32_t now, fx_list_t* fx);
-uint32_t app_setup_left_ms(const app_t* app, uint32_t now);  // until setup closes by itself (0 = not counting)
+uint32_t app_setup_left_ms(const app_t* app, uint32_t now);
+// WiFi setup keeps the controller (the device quiets its Bluetooth link instead). If a phone still can't find the
+// setup network, the setup screen's □ turns the controller off for the rest of setup; this reads that choice.
+bool app_setup_pad_off(const app_t* app);  // until setup closes by itself (0 = not counting)
 // Setup page: join this network. Emits FX_WIFI(WIFI_JOIN) with the password (not kept in app_t).
 void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t* fx);
 const char* app_view_name(view_t v);
@@ -445,6 +468,13 @@ const char* app_net_mode_id(net_mode_t m);  // "none" / "wifi" / "usb" / "setup"
 void app_net_mode_text(const app_t* app, const char* sep, char* title, size_t tn, char* detail, size_t dn);
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
+// The back button. The shell either feeds the GPIO level every loop (app_back_button_sample) or, for the restart
+// path, hands over rb_on_boot's answer once the device is up (app_back_button). After a wipe it calls
+// app_reset_done so the screen says what happened.
+void app_back_button(app_t* app, rb_action_t a, uint32_t now, fx_list_t* fx);
+void app_back_button_sample(app_t* app, bool pressed, uint32_t now, fx_list_t* fx);
+void app_reset_done(app_t* app, uint32_t now);
+bool app_reset_confirming(const app_t* app, uint32_t now);  // RESET EVERYTHING? is on screen
 int app_session_count(const app_t* app);
 int app_pending_count(const app_t* app);
 const char* app_status_name(sess_status_t s);

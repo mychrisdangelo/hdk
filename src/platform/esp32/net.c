@@ -636,6 +636,21 @@ void net_enable(bool on) {
   if (radio_on()) ESP_LOGE(TAG, "WIFI ON: radio failed to start");
 }
 
+void net_wipe_saved(void) {
+  nvs_handle_t h;
+  esp_err_t e = nvs_open(NVS_NS, NVS_READWRITE, &h);
+  if (e == ESP_OK) {
+    nvs_erase_key(h, "ssid");
+    nvs_erase_key(h, "pass");
+    e = nvs_commit(h);
+    nvs_close(h);
+  }
+  if (e == ESP_OK) ESP_LOGI(TAG, "reset: saved network erased");
+  else ESP_LOGE(TAG, "reset: erasing the saved network FAILED: %s", esp_err_to_name(e));
+  nvs_flag("nobaked", 1);  // the .env network baked into the build doesn't come back either
+  nvs_flag("off", 0);      // WiFi ON (the default), so the setup network can start
+}
+
 void net_forget(void) {
   ESP_LOGI(TAG, "FORGET WIFI '%s' (from the Tidbyt's NETWORK menu; password never logged)", s_info.saved_ssid);
   nvs_handle_t h;

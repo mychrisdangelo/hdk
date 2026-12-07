@@ -62,5 +62,8 @@ void net_unit_id(char* out, size_t n);       // "2374" from the MAC (works befor
 void net_enable(bool on);
 // FORGET WIFI: erases the saved network and ignores one baked in from .env until a join works again.
 void net_forget(void);
+// RESET EVERYTHING (back button), at boot before net_start: the saved network is erased, the .env one is not used
+// as a fallback, and WiFi is back ON (the default). NVS only; no radio calls.
+void net_wipe_saved(void);
 // Shell task, ~1/s: notices when the mDNS responder lost claude-tidbyt.local to another unit (see above).
 void net_poll(void);

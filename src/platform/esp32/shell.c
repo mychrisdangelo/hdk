@@ -24,6 +24,7 @@
 #include <cJSON.h>
 #include "http_wifi.h"
 #include "net.h"
+#include "back_button_hw.h"
 #include "display.h"
 #include "pad.h"
 #include "tether_uart.h"
@@ -113,8 +114,17 @@ static void sync_net(void) {
   app_set_network(&s_app, ni.setup ? "setup" : s_wifi_configured ? net_state_name(ni.state) : "", ni.ip, host);
   // The radio rule (planning §4a), in one place. Controller search is on when: the power-on pairing window is
   // showing, PAIR CONTROLLER is open, or no controller has ever paired (so you can't get locked out) — and never
-  // while the setup network is up (BT starves it; BT is paused entirely then). pad.c searches at power-on: was = 1.
-  pad_pause(ni.setup);
+  // while the setup network is up (inquiry starves it). pad.c searches at power-on: was = 1.
+  // WiFi setup keeps the controller: its link is quieted (sniff mode, no searching, coex prefers WiFi). Only if
+  // the user chose CONTROLLER OFF on the setup screen (a phone still can't find the network) is BT paused.
+  pad_quiet(ni.setup);
+  bool pad_off = ni.setup && app_setup_pad_off(&s_app);
+  static bool pad_off_was;
+  if (pad_off != pad_off_was) {
+    ESP_LOGI(TAG, "radio rule: controller %s", pad_off ? "OFF for WiFi setup (user's choice)" : "allowed again");
+    pad_off_was = pad_off;
+  }
+  pad_pause(pad_off);
   static int was = 1;
   int want = (s_pair_open || app_boot_searching(&s_app, now_ms()) || !pad_paired_once()) && !ni.setup;
   if (want != was) {
@@ -255,6 +265,11 @@ static void run_effects(fx_list_t* fx) {
     if (f->kind == FX_DISPLAY) {
       display_set_order(DISPLAY_ORDERS[f->display_order % DISPLAY_ORDER_COUNT]);
       display_order_save(f->display_order);
+      continue;
+    }
+    if (f->kind == FX_RESET_ALL) {
+      ESP_LOGW(TAG, "RESET EVERYTHING confirmed on the Tidbyt");
+      backbtn_reset_all();  // restarts; the wipe happens at boot
       continue;
     }
     if (f->kind == FX_BT_FORGET) {
@@ -456,6 +471,7 @@ static void shell_task(void* arg) {
     }
     t = now_ms();
     s_fx.n = 0;
+    backbtn_loop(&s_app, t, &s_fx);
     app_on_tick(&s_app, t, &s_fx);
     run_effects(&s_fx);
     if ((int32_t)(t - next_health) >= 0) {
@@ -501,6 +517,7 @@ int shell_start(const char* token, const char* transport_label) {
   tidbyt_name_load();
   device_info_init();
   s_app.rng = esp_random;  // hardware RNG (true random while the radio is on) for pairing tokens
+  backbtn_boot();  // first: a confirmed RESET EVERYTHING wipes before anything saved is loaded
   clients_load();
   for (int k = 0; k < PAD_KIND_COUNT; k++) {  // CONTROLLER SETTINGS: saved face layouts per controller kind
     int l = pad_layout_load(k);

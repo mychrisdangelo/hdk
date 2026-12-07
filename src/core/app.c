@@ -75,6 +75,16 @@ void app_init(app_t* app, uint32_t now_ms) {
   app->menu_sel_at = -1;
 }
 
+uint32_t app_held_roles(const app_t* app, uint32_t now) {
+  uint32_t held = 0;
+  if (app->pad.connected) {
+    pad_kind_t k = app_pad_kind(app);
+    held = padmap_to_roles(k, app_face_layout(app, k), app->pad.buttons);
+  }
+  if (app->remote_held && !app_time_reached(now, app->remote_until)) held |= app->remote_held;
+  return held;
+}
+
 void app_on_pad_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_held, uint32_t now, fx_list_t* fx) {
   if ((unsigned)kind >= PAD_KIND_COUNT) kind = PAD_KIND_OTHER;
   face_layout_t layout = app_face_layout(app, kind);

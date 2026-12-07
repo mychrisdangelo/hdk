@@ -32,4 +32,4 @@
 // call on a stack exactly this big with a guard page under it (src/host/core_stack.c), so a path that would overflow
 // the device crashes the sim in tests too; `python3 tools/tb.py stack` estimates the device's worst static path.
 // 8 KB overflowed on hooks (router + log printf); watch stack_free_shell in /api/v1/health.
-#define SHELL_STACK_BYTES 10240
+#define SHELL_STACK_BYTES 12288  // 2026-12-07: +2 KB after About + WISP + web pairing + back button (static estimate 9328 B, over the 9216 budget at 10240)
