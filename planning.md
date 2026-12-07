@@ -10,6 +10,14 @@ Companions: [`docs/architecture.html`](docs/architecture.html) (how it fits toge
 
 ---
 
+## 0. North star (set 2026-12-06)
+
+**Drive Claude Code from the couch: one Tidbyt + one DualSense showing and controlling *multiple sessions on multiple computers*, via the device's HTTP API.** Everything else (Diagnostics beyond Controller, Arcade) is parked until this works end-to-end.
+
+Implications:
+- Multi-computer ⇒ the device must be reachable over the network: **device WiFi at home**; at work, the USB-tether **bridge can optionally listen on the LAN** and relay for other machines (subject to corporate network policy).
+- Build order: hooks + multi-session model in `core/` (proven on the simulator with many concurrent sessions) → USB tether (+ optional LAN relay) → device WiFi. Spike S1's WiFi coexistence test is back on the critical path for home use.
+
 ## 1. Goals
 
 | # | Goal | Done when |
@@ -105,6 +113,21 @@ Logging: every module logs with its own tag (`main wifi http hooks app ui bt`), 
 | GET | `/api/v1/hooks.json` | Hooks block for `settings.json`, URL pre-filled (no auth) |
 | POST | `/api/v1/pair` | `{hostname}` → held until ✕ on device → `{token}` |
 
+### Transport modes — WiFi **and** USB tether (decided 2026-12-06)
+Work use: the Mac is on a corporate VPN and the Tidbyt can't join work WiFi. Key insight: **the Tidbyt never needs the internet**, only a path to Claude Code.
+
+| Mode | Path | Mac setup | Use |
+|---|---|---|---|
+| **LAN** | Claude Code → `http://claude-tidbyt.local/hooks` (WiFi) | none (hooks only) | home, wall power, multiple machines |
+| **USB tether** | Claude Code → `http://127.0.0.1:8064/hooks` → **bridge** → USB serial → Tidbyt | one-time: bridge as a launchd agent (stdlib Python, no pyserial) installed by `tidbyt-connect` | work/VPN; localhost by default, **opt-in LAN relay** so other computers reach the device through the tethered Mac |
+
+- Same hooks, same API; only the base URL differs. `core/router` is transport-agnostic (`route(req) → resp | PENDING`), so the device gets a second shell: framed request/response over UART alongside logs.
+- Serial framing must survive interleaved log output (learned in S1): numbered/length-checked lines, e.g. `REQ <id> <len> <b64 json>` / `RES <id> …`; bridge holds the port open permanently (no resets: DTR+RTS asserted).
+- Parked requests work the same: the bridge keeps the HTTP request open until the matching `RES <id>` arrives.
+- Tether mode can turn WiFi **off** → BT gets the radio and ~30–40KB more internal RAM.
+- Not possible: sharing the Mac's internet over USB — Gen1 USB is a UART bridge chip (no USB-NIC). Not needed anyway.
+- Check at work: IT policy on USB devices; macOS has the USB-serial driver built in.
+
 ### Button grammar (draft)
 
 | Button | Everywhere | On a prompt |
@@ -140,7 +163,9 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 - [ ] Restructure `src/` → `core/` + `platform/esp32/` + `platform/host/`; `main.c` is wiring only
 - [ ] `[env:native]` + Unity; `[env:sim]`; CI runs both
 - [ ] `core/log.h` shared logging macros; heap reporter
-- [ ] Framebuffer + pixel fonts (tom-thumb 3×5 / 5×7) + sprites; golden-frame harness
+- [x] `[env:native]` + Unity + golden-frame harness (`test/golden.h`, `UPDATE_GOLDEN=1`, `tb.py png`) — platformio.ini split into `[esp32]` base + `native`
+- [x] `core/input.h` (hardware-neutral buttons), `core/ui/fb`, `core/log.h`, first view `view_diag_pad` (6 tests) — spike S1 renders through it
+- [ ] Pixel fonts (3×5 / 5×7) + sprites
 - [ ] Reducer skeleton + views: Boot, Network(IP+QR), Carousel (fake data)
 - [ ] Simulator: terminal render (half-block truecolor), `/api/v1/screen.png`, keyboard → buttons
 - [ ] sdkconfig: enable PSRAM; mDNS `claude-tidbyt.local`
@@ -151,12 +176,15 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 - [x] **See the device:** `tb.py screen` grabs the pixel-exact framebuffer (HTTP `/api/v1/screen.ppm` or serial console `screen`), `tb.py health` reads live metrics; skill `tidbyt-screen`. Serial attach no longer resets the board (DTR+RTS asserted before open).
 - [x] Boot: display ~63fps + BTstack scanning stable for minutes; internal heap 170K→118K (display)→85K (BT, before WiFi), no leak; CPU fixed to 240MHz (IDF default was 160)
 - [ ] Pair DualSense; measure report rate / max gap / edge→frame latency
-- [ ] With WiFi (`.env`): HTTP RTT under BT load (`tb.py health` loop), heap after WiFi
+- [ ] **(critical for multi-computer at home)** With WiFi (`.env`): HTTP RTT under BT load, heap after WiFi
 - [x] Isolated PIO project `spikes/s1-bluepad32/` (own sdkconfig: PSRAM on, BT controller-only BTDM, coex) reusing `src/display.cpp` + `lib/HUB75`; builds (1305 KiB)
 - [ ] Measure: input latency, heap (internal vs PSRAM), display flicker, HTTP latency under BT load
 - [ ] Go/no-go; fallback = BLE controller (8BitDo etc.) or controller-on-Mac relay
 
-### Phase 2 — HTTP + hooks (read-only status)
+### Phase 2 — hooks (read-only status) — **USB tether first, WiFi second**
+Priority: USB tether is the primary transport (works at work behind VPN *and* at home); WiFi/LAN is the secondary transport for wall-power use. Same API on both.
+- [ ] **(first)** Serial transport on device (framed REQ/RES over UART, coexisting with logs) + `tools/bridge.py` (stdlib-only, localhost:8064 ↔ serial, launchd agent)
+- [ ] Integration tests run the same contract suite against sim, device-over-WiFi and device-over-bridge
 - [ ] `core/router` + `core/hooks` (cJSON) + token check; platform http adapter
 - [ ] `tb.py record` / fixture capture of **real** hook payloads → `test/fixtures/`
 - [ ] Contract tests (pytest vs sim): every event → expected state
@@ -218,6 +246,14 @@ Ideas we want, captured with what we know so far. Promote into a phase when read
 - True token-by-token streaming would need a Mac-side process tailing `transcript_path` → violates "no setup on the Mac"; not planned.
 - Design impact: the session model should hold `tasks_done/tasks_total`, `active_subagents`, `last_message_snippet`; hooks block gains these events (all fast `{}` replies, short timeouts). Worth a "progress" view per session.
 
+### F3 — App suite (home menu)  *(parked — after the north star works)*
+The device is a small console with apps, launched from a home menu (PS button):
+- **Claude** — the main app (sessions, prompts, decisions).
+- **Diagnostics** (Options → Diagnostics): **Controller** ✅ `core/ui/view_diag_pad` (born in spike S1, unit + golden tested), Radio (WiFi/BT/report rate/latency), System (heap, uptime, version, transport), Screen test (colour bars, gradients, dead-pixel check).
+- **Arcade** — *original* games designed natively for 64×32 + DualSense (rumble/lightbar, NVS high scores); e.g. an original platformer with our own character, snake-like, breakout-like, a runner. Claude prompts interrupt games with a banner.
+  - Not doing: recreations of existing commercial games or running commercial ROMs (e.g. Mario) — off the table, and NES's 256×240 would be unreadable at 64×32 anyway.
+- Architecture: each app = a view + a reducer slice in `core/`, same golden-frame testing; a single app task still owns state.
+
 ## 7. How to get things done (cheat sheet)
 
 | I want to… | Skill | Command |
@@ -238,3 +274,6 @@ Ideas we want, captured with what we know so far. Promote into a phase when read
 - **2026-12-06** — Recon: Gen1 / ESP32-D0WD-V3 / 8MB PSRAM / stock v31953. Stock flash backed up. Confirmed Claude Code `http` hooks + `PermissionRequest`/`AskUserQuestion`/`Stop` reply semantics make the Tidbyt a direct hook endpoint. Wrote tb.py, skills, plan, architecture + presentation. Baseline `pio run -e tidbyt` builds (2m08s). Found x86-only PlatformIO cmake (Rosetta popup). Chose self-describing device + on-screen pairing for zero-setup opt-in. **Decided: C17 + simulator.** Next: Phase 1.
 - **2026-12-06** — Spike S1 started on `spike/s1-bluepad32`: Bluepad32 4.2.0 + BTstack integrated, spike firmware builds. PIO gotcha: project CMake must `list(APPEND EXTRA_COMPONENT_DIRS …)` after `project.cmake` (a `set()` hides `src/` → "Couldn't find the main target"). Added F1 (standalone LAN) and F2 (progress via hooks) to parking lot.
 - **2026-12-06** — Spike S1 on device: BT + display stable. Added pixel-exact screen grab + health over serial/HTTP (`tb.py screen|health`). Found: pyserial default open resets the ESP32 on macOS (fixed: assert DTR+RTS first); IDF default CPU 160MHz → set 240.
+- **2026-12-06** — DualSense paired (auto-connect, no picker): BT Classic HID works, 392Hz reports, max gap 19ms without WiFi. Work constraint (VPN, no device WiFi) → added **USB tether** transport via a localhost bridge; LAN mode stays for home.
+- **2026-12-06** — Started Phase 1 early: `src/core/` exists; controller visualiser promoted to Diagnostics → Controller (`core/ui/view_diag_pad`), 6 native tests incl. 2 goldens; spike renders through core. Priority clarified: USB tether before WiFi. Added F3 app suite (Claude / Diagnostics / original Arcade).
+- **2026-12-06** — North star set: multi-session, multi-computer Claude Code control is the priority; apps parked. Multi-computer needs network reach → device WiFi (home) or bridge LAN relay (work).

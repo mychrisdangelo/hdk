@@ -7,14 +7,16 @@
 #include <string.h>
 #include <uni.h>  // BUTTON_*, DPAD_*, MISC_BUTTON_*
 
+#include "core/ui/view_diag_pad.h"
 #include "display.h"
 #include "metrics.h"
 
 static const char* TAG = "render";
-#define W 64
-#define H 32
-static uint8_t s_fb[W * H * 3];
-static uint8_t s_last[W * H * 3];  // last complete frame, for /api/v1/screen.ppm
+#define W FB_W
+#define H FB_H
+static fb_t s_frame;
+#define s_fb s_frame.px
+static uint8_t s_last[FB_BYTES];  // last complete frame, for /api/v1/screen.ppm
 static portMUX_TYPE s_last_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void render_copy_frame(uint8_t* out) {
@@ -23,59 +25,44 @@ void render_copy_frame(uint8_t* out) {
   taskEXIT_CRITICAL(&s_last_mux);
 }
 
-static void px(int x, int y, uint8_t r, uint8_t g, uint8_t b) {
-  if (x < 0 || y < 0 || x >= W || y >= H) return;
-  uint8_t* p = &s_fb[(y * W + x) * 3];
-  p[0] = r; p[1] = g; p[2] = b;
-}
-static void rect(int x, int y, int w, int h, uint8_t r, uint8_t g, uint8_t b) {
-  for (int j = 0; j < h; j++)
-    for (int i = 0; i < w; i++) px(x + i, y + j, r, g, b);
-}
-// lit = full colour, unlit = dim version so the layout is always visible
-static void key(int x, int y, int w, int h, bool lit, uint8_t r, uint8_t g, uint8_t b) {
-  if (lit) rect(x, y, w, h, r, g, b);
-  else rect(x, y, w, h, r / 10, g / 10, b / 10);
-}
-static void stick(int cx, int cy, int16_t ax, int16_t ay, bool pressed) {
-  rect(cx - 4, cy - 4, 9, 9, 8, 8, 12);
-  int dx = ax * 4 / 512, dy = ay * 4 / 512;
-  if (pressed) rect(cx + dx - 1, cy + dy - 1, 3, 3, 255, 255, 255);
-  else px(cx + dx, cy + dy, 255, 210, 60);
+// Map Bluepad32 bits -> hardware-neutral core buttons (this adapter is what Phase 3 promotes to platform/esp32/gamepad.c).
+static void to_core(const pad_snapshot_t* s, pad_state_t* p) {
+  memset(p, 0, sizeof(*p));
+  p->connected = s->connected;
+  uint32_t b = 0;
+  if (s->dpad & DPAD_UP) b |= BTN_UP;
+  if (s->dpad & DPAD_DOWN) b |= BTN_DOWN;
+  if (s->dpad & DPAD_LEFT) b |= BTN_LEFT;
+  if (s->dpad & DPAD_RIGHT) b |= BTN_RIGHT;
+  if (s->buttons & BUTTON_A) b |= BTN_CROSS;
+  if (s->buttons & BUTTON_B) b |= BTN_CIRCLE;
+  if (s->buttons & BUTTON_X) b |= BTN_SQUARE;
+  if (s->buttons & BUTTON_Y) b |= BTN_TRIANGLE;
+  if (s->buttons & BUTTON_SHOULDER_L) b |= BTN_L1;
+  if (s->buttons & BUTTON_SHOULDER_R) b |= BTN_R1;
+  if (s->buttons & BUTTON_TRIGGER_L) b |= BTN_L2;
+  if (s->buttons & BUTTON_TRIGGER_R) b |= BTN_R2;
+  if (s->buttons & BUTTON_THUMB_L) b |= BTN_L3;
+  if (s->buttons & BUTTON_THUMB_R) b |= BTN_R3;
+  if (s->misc & MISC_BUTTON_SELECT) b |= BTN_CREATE;
+  if (s->misc & MISC_BUTTON_START) b |= BTN_OPTIONS;
+  if (s->misc & MISC_BUTTON_SYSTEM) b |= BTN_PS;
+  if (s->misc & MISC_BUTTON_CAPTURE) b |= BTN_MUTE;
+  p->buttons = b;
+  p->lx = s->lx; p->ly = s->ly; p->rx = s->rx; p->ry = s->ry;
+  p->l2 = s->l2; p->r2 = s->r2;
+  p->battery = s->battery;
 }
 
-static void draw(const pad_snapshot_t* p, int64_t now) {
-  memset(s_fb, 0, sizeof(s_fb));
-  // status row: wifi · bt · http activity
-  key(0, 0, 2, 2, g_metrics.wifi_up, 60, 220, 130);
-  bool blink = (now / 250000) % 2;
-  key(3, 0, 2, 2, p->connected || blink, 90, 170, 255);
-  key(6, 0, 2, 2, now - g_metrics.last_http_us < 150000, 255, 255, 255);
-  // shoulders + analog triggers
-  key(0, 4, 10, 1, p->buttons & BUTTON_SHOULDER_L, 200, 200, 210);
-  key(54, 4, 10, 1, p->buttons & BUTTON_SHOULDER_R, 200, 200, 210);
-  rect(0, 6, p->l2 * 10 / 1024, 1, 255, 138, 61);
-  rect(64 - p->r2 * 10 / 1024, 6, p->r2 * 10 / 1024, 1, 255, 138, 61);
-  // create / PS / options
-  key(22, 4, 3, 2, p->misc & MISC_BUTTON_SELECT, 200, 200, 210);
-  key(39, 4, 3, 2, p->misc & MISC_BUTTON_START, 200, 200, 210);
-  key(30, 7, 4, 3, p->misc & MISC_BUTTON_SYSTEM, 255, 138, 61);
-  // d-pad (left)
-  key(8, 12, 3, 3, p->dpad & DPAD_UP, 220, 220, 230);
-  key(8, 20, 3, 3, p->dpad & DPAD_DOWN, 220, 220, 230);
-  key(4, 16, 3, 3, p->dpad & DPAD_LEFT, 220, 220, 230);
-  key(12, 16, 3, 3, p->dpad & DPAD_RIGHT, 220, 220, 230);
-  // face buttons (right): △ top, ○ right, ✕ bottom, □ left
-  key(53, 12, 3, 3, p->buttons & BUTTON_Y, 60, 220, 130);
-  key(57, 16, 3, 3, p->buttons & BUTTON_B, 255, 90, 106);
-  key(53, 20, 3, 3, p->buttons & BUTTON_A, 90, 170, 255);
-  key(49, 16, 3, 3, p->buttons & BUTTON_X, 255, 111, 216);
-  // sticks
-  stick(24, 21, p->lx, p->ly, p->buttons & BUTTON_THUMB_L);
-  stick(39, 21, p->rx, p->ry, p->buttons & BUTTON_THUMB_R);
-  // bottom row: report rate bar (1px = 4Hz) — dips here mean radio contention
-  int hz = (int)g_metrics.report_hz;
-  rect(0, 31, hz / 4 > 64 ? 64 : hz / 4, 1, 120, 90, 255);
+static void draw(const pad_snapshot_t* snap, int64_t now) {
+  pad_state_t pad;
+  to_core(snap, &pad);
+  diag_status_t st = {
+      .wifi_up = g_metrics.wifi_up,
+      .http_active = now - g_metrics.last_http_us < 150000,
+      .report_hz = g_metrics.report_hz,
+  };
+  view_diag_pad(&s_frame, &pad, &st, (uint32_t)(now / 1000));
 }
 
 static void render_task(void* arg) {

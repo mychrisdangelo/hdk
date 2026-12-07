@@ -18,6 +18,7 @@ Usage:
   python3 tools/tb.py sim
   python3 tools/tb.py screen  [--host IP | --serial] [--scale 10]  # live 64x32 frame -> logs/screen-*.png
   python3 tools/tb.py health  [--host IP | --serial]
+  python3 tools/tb.py png     test/golden/*.ppm          # view golden frames as PNG
 
 Config: copy .env.example to .env (gitignored) for WiFi credentials etc.
 Override the serial port with TIDBYT_PORT=/dev/cu.xxx.
@@ -372,6 +373,47 @@ def write_png(path: Path, w: int, h: int, rgb: bytes) -> None:
                      + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
+def serial_screen(attempts: int = 4) -> tuple[bytes, int, int]:
+    """Collect the chunked SCR frame; tolerate interleaved log lines; merge chunks across retries."""
+    import base64, binascii
+    chunks: dict[int, bytes] = {}
+    w = h = total = n = 0
+    rx = re.compile(r"SCR (\d+) ([A-Za-z0-9+/=]+)$")
+    for attempt in range(1, attempts + 1):
+        with open_serial(find_port(), timeout=0.1) as ser:
+            ser.reset_input_buffer()
+            ser.write(b"\r\nscreen\r\n")
+            log.info("serial> screen (attempt %d)", attempt)
+            buf, end = b"", time.time() + 5
+            while time.time() < end and b"SCREND" not in buf:
+                buf += ser.read(16384)
+        for line in ANSI.sub("", buf.decode("utf-8", "replace")).splitlines():
+            line = line.strip()
+            if line.startswith("SCRBEGIN "):
+                _, w, h, total, n = line.split()
+                w, h, total, n = int(w), int(h), int(total), int(n)
+                continue
+            m = rx.match(line)
+            if not m or not n:
+                continue
+            idx = int(m.group(1))
+            expect = min(96, total - idx * 96)
+            try:
+                raw = base64.b64decode(m.group(2), validate=True)
+            except binascii.Error:
+                continue
+            if len(raw) == expect:
+                chunks[idx] = raw
+        missing = [i for i in range(n)] if not n else [i for i in range(n) if i not in chunks]
+        log.info("attempt %d: %d/%d chunks valid", attempt, n - len(missing) if n else 0, n)
+        if n and not missing:
+            rgb = b"".join(chunks[i] for i in range(n))
+            log.info("serial frame %dx%d (%d bytes) OK", w, h, len(rgb))
+            return rgb, w, h
+    log.error("could not collect a complete frame over serial after %d attempts", attempts)
+    sys.exit(1)
+
+
 def grab_frame(a: argparse.Namespace) -> tuple[int, int, bytes, str]:
     import base64, urllib.request
     host = None if a.serial else try_host(a.host)
@@ -386,27 +428,40 @@ def grab_frame(a: argparse.Namespace) -> tuple[int, int, bytes, str]:
             return w, h, parts[3], "http"
         except OSError as e:
             log.warning("HTTP screen grab failed (%s); falling back to serial", e)
-    line = serial_command("screen", "SCREEN ")
-    _, w, h, n, b64 = line.split(" ", 4)
-    rgb = base64.b64decode(b64.strip())
-    if len(rgb) != int(n):
-        log.error("serial frame length mismatch: got %d, expected %s", len(rgb), n)
-        sys.exit(1)
-    log.info("serial frame %sx%s (%d bytes) OK", w, h, len(rgb))
+    rgb, w, h = serial_screen()
     return int(w), int(h), rgb, "serial"
 
 
-def cmd_screen(a: argparse.Namespace) -> None:
-    w, h, rgb, via = grab_frame(a)
-    s = a.scale
+def save_scaled_png(out: Path, w: int, h: int, rgb: bytes, s: int) -> None:
     big = bytearray()
     for y in range(h * s):
         row = rgb[(y // s) * w * 3:(y // s + 1) * w * 3]
         for x in range(w):
             big += row[x * 3:x * 3 + 3] * s
+    write_png(out, w * s, h * s, bytes(big))
+
+
+def cmd_png(a: argparse.Namespace) -> None:
+    """Convert 64x32 PPM(s) (e.g. test/golden/*.ppm) to scaled PNGs in logs/."""
+    LOG_DIR.mkdir(exist_ok=True)
+    for f in a.ppm:
+        data = Path(f).read_bytes()
+        parts = data.split(b"\n", 3)
+        if parts[0] != b"P6":
+            log.error("%s: not a P6 PPM", f); sys.exit(1)
+        w, h = map(int, parts[1].split())
+        out = LOG_DIR / (Path(f).stem + ".png")
+        save_scaled_png(out, w, h, parts[3], a.scale)
+        log.info("%s -> %s", f, out.relative_to(ROOT))
+        print(out)
+
+
+def cmd_screen(a: argparse.Namespace) -> None:
+    w, h, rgb, via = grab_frame(a)
+    s = a.scale
     LOG_DIR.mkdir(exist_ok=True)
     out = LOG_DIR / f"screen-{dt.datetime.now():%Y%m%d-%H%M%S}.png"
-    write_png(out, w * s, h * s, bytes(big))
+    save_scaled_png(out, w, h, rgb, s)
     lit = sum(1 for i in range(0, len(rgb), 3) if max(rgb[i:i + 3]) > 40)
     log.info("screen via %s saved -> %s (%dx%d, %d/%d pixels lit >40)", via, out.relative_to(ROOT), w * s, h * s, lit, w * h)
     print(out)
@@ -449,6 +504,8 @@ def main() -> None:
     sub.add_parser("sim").set_defaults(fn=cmd_sim)
     sc = sub.add_parser("screen"); sc.add_argument("--host"); sc.add_argument("--scale", type=int, default=10)
     sc.add_argument("--serial", action="store_true", help="force USB serial instead of HTTP"); sc.set_defaults(fn=cmd_screen)
+    pn = sub.add_parser("png"); pn.add_argument("ppm", nargs="+"); pn.add_argument("--scale", type=int, default=10)
+    pn.set_defaults(fn=cmd_png)
     he = sub.add_parser("health"); he.add_argument("--host"); he.add_argument("--serial", action="store_true")
     he.set_defaults(fn=cmd_health)
     a = p.parse_args()

@@ -13,28 +13,35 @@
 static const char* TAG = "console";
 #define FB_BYTES (64 * 32 * 3)
 
+// Frame is sent as small numbered lines so log output from other tasks can interleave safely:
+//   SCRBEGIN 64 32 6144 <nchunks>
+//   SCR <idx> <base64 of 96 raw bytes>      (x nchunks; each line written in one fwrite)
+//   SCREND
+// The host validates every chunk (exact length + strict base64) and re-requests if any are missing.
+#define CHUNK_RAW 96
 static int cmd_screen(int argc, char** argv) {
   (void)argc;
   (void)argv;
   static uint8_t frame[FB_BYTES];
   render_copy_frame(frame);
-  size_t cap = 4 * ((FB_BYTES + 2) / 3) + 64, olen = 0;
-  char* line = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-  if (!line) {
-    ESP_LOGE(TAG, "screen: out of memory");
-    return 1;
+  const int nchunks = (FB_BYTES + CHUNK_RAW - 1) / CHUNK_RAW;
+  char line[200];
+  int n = snprintf(line, sizeof(line), "\nSCRBEGIN 64 32 %d %d\n", FB_BYTES, nchunks);
+  fwrite(line, 1, n, stdout);
+  for (int i = 0; i < nchunks; i++) {
+    size_t raw = FB_BYTES - i * CHUNK_RAW < CHUNK_RAW ? FB_BYTES - i * CHUNK_RAW : CHUNK_RAW, olen = 0;
+    int head = snprintf(line, sizeof(line), "SCR %d ", i);
+    if (mbedtls_base64_encode((unsigned char*)line + head, sizeof(line) - head - 2, &olen, frame + i * CHUNK_RAW, raw)) {
+      ESP_LOGE(TAG, "screen: base64 failed on chunk %d", i);
+      return 1;
+    }
+    line[head + olen] = '\n';
+    fwrite(line, 1, head + olen + 1, stdout);
+    fflush(stdout);
   }
-  int head = snprintf(line, cap, "\nSCREEN 64 32 %d ", FB_BYTES);
-  if (mbedtls_base64_encode((unsigned char*)line + head, cap - head - 2, &olen, frame, FB_BYTES) != 0) {
-    ESP_LOGE(TAG, "screen: base64 failed");
-    free(line);
-    return 1;
-  }
-  line[head + olen] = '\n';
-  fwrite(line, 1, head + olen + 1, stdout);  // one write => not interleaved with other log lines
+  fwrite("SCREND\n", 1, 7, stdout);
   fflush(stdout);
-  free(line);
-  ESP_LOGI(TAG, "screen dumped (%d bytes raw, %u b64)", FB_BYTES, (unsigned)olen);
+  ESP_LOGI(TAG, "screen dumped (%d bytes in %d chunks)", FB_BYTES, nchunks);
   return 0;
 }
 
