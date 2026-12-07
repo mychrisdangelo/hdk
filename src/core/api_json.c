@@ -40,7 +40,7 @@ char* api_state_json(const app_t* app) {
   cJSON* root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "view", app_view_name(app->view));
   if (app->view == VIEW_MENU) {  // which row is selected (tests / tools drive the menu by name)
-    menu_item_t items[APP_MENU_MAX];
+    CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack
     int n = app_menu_items(app, items, APP_MENU_MAX);
     if (n > 0) cJSON_AddStringToObject(root, "menu_row", menu_row_id(&items[app_menu_resolve(app, items, n)]));
     char path[APP_MENU_DEPTH + 1][32];  // where in the menu stack: ["home", "session:hdk", "mode"]

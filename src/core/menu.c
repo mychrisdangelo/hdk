@@ -144,7 +144,7 @@ static void menu_remember(app_t* app, const menu_item_t* items, int n) {
 static void show_level(app_t* app, menu_level_kind_t level, int si, const menu_item_t* want) {
   app->menu_level = (uint8_t)level;
   app->menu_session = (int8_t)si;
-  menu_item_t items[APP_MENU_MAX];
+  CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack (one per function: they nest)
   int n = app_menu_items(app, items, APP_MENU_MAX);
   app->menu_cursor = 0;
   for (int i = 0; want && i < n; i++)
@@ -197,7 +197,7 @@ void menu_open(app_t* app) {
   if (app->view != VIEW_MENU) app->menu_from = app->view;
   reset_to_home(app);
   app->view = VIEW_MENU;
-  menu_item_t items[APP_MENU_MAX];
+  CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack (one per function: they nest)
   int n = app_menu_items(app, items, APP_MENU_MAX);
   LOG_I(TAG, "menu open (%d items, cursor %d, from %s)", n, app->menu_cursor, app_view_name(app->menu_from));
 }
@@ -285,7 +285,7 @@ static void choose(app_t* app, const menu_item_t* it, uint32_t now, fx_list_t* f
 
 void menu_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx) {
   if (level_has_session(app->menu_level) && !level_session(app)) menu_forget_session(app, app->menu_session);
-  menu_item_t items[APP_MENU_MAX];
+  CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack (one per function: they nest)
   int n = app_menu_items(app, items, APP_MENU_MAX);
   int was = app->menu_cursor;
   app->menu_cursor = app_menu_resolve(app, items, n);  // rows may have moved since the last press
@@ -373,7 +373,7 @@ static void row_look(const app_t* app, const menu_item_t* it, uint32_t now, char
 }
 
 void menu_render(const app_t* app, fb_t* fb, uint32_t now) {
-  menu_item_t items[APP_MENU_MAX];
+  CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack (one per function: they nest)
   int n = app_menu_items(app, items, APP_MENU_MAX);
   int cur = app_menu_resolve(app, items, n);  // follows the selected item if rows moved
   // header: ✸ HOME / ✸ <SESSION> / ✸ MODE / ✸ WORD, and how many prompts wait (anywhere)
