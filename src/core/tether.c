@@ -227,6 +227,12 @@ tether_ev_t tether_rx_line(tether_rx_t* rx, const char* line, size_t len, uint32
   return ev;
 }
 
+bool tether_req_relayed(char** method) {
+  if (!method || !*method || (*method)[0] != '!') return false;
+  (*method)++;
+  return true;
+}
+
 int tether_req_split(char* msg, size_t len, char** method, char** path, char** host, char** token) {
   char* nl = memchr(msg, '\n', len);
   if (!nl) return -1;

@@ -600,12 +600,14 @@ static void tether_on_line(const char* line, size_t len) {
         free(ev.data);
         break;
       }
+      bool relayed = tether_req_relayed(&method);
+      if (relayed) LOG_W(TAG, "tether tag %u: relayed by the bridge from another machine: untrusted", (unsigned)ev.tag);
       tether_reqs[slot] = (tether_req_t){.used = true, .req_id = next_req++, .tag = ev.tag};
       LOG_I(TAG, "<- tether tag %u %s %s (%zu bytes) req %u", (unsigned)ev.tag, method, path, ev.len - (size_t)off,
             (unsigned)tether_reqs[slot].req_id);
       http_req_t req = {.method = method, .path = path, .body = (char*)ev.data + off, .body_len = ev.len - (size_t)off,
                         .token = token, .host = host, .req_id = tether_reqs[slot].req_id,
-                        .trusted = true};  // the USB cable: physical access
+                        .trusted = !relayed};  // the USB cable: physical access (relayed: a network request)
       fx_list_t fx = {.n = 0};
       core(&(job_t){.kind = JOB_REQUEST, .req = &req, .now = now_ms(), .fx = &fx});
       if (tether_reqs[slot].used) {

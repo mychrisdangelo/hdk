@@ -400,7 +400,8 @@ static void on_request(const shell_ev_t* ev, fx_list_t* fx) {
   int before = app_pending_count(&s_app);
   http_req_t r = {.method = ev->req.method, .path = ev->req.path, .body = ev->req.body,
                   .body_len = ev->req.body_len, .token = ev->req.token, .host = ev->req.host, .req_id = id,
-                  .trusted = ev->transport == TRANSPORT_USB,  // the cable is physical access; WiFi never is
+                  .trusted = ev->transport == TRANSPORT_USB && !ev->req.relayed,  // the cable is physical access; WiFi and
+                                                                           // bridge-relayed requests never are
                   .setup_link = ev->transport == TRANSPORT_WIFI && ev->req.setup_link};
   router_handle(&s_app, &r, now_ms(), fx);
   if (app_pending_count(&s_app) > before)

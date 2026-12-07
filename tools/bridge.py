@@ -49,7 +49,7 @@ class Bridge:
         self.device_hello: str | None = None
         self.started = time.time()
         self.stats = {"requests": 0, "parked": 0, "cancelled": 0, "offline_replies": 0, "timeouts": 0,
-                      "errors": 0, "compacted_bytes": 0, "reconnects": 0}
+                      "errors": 0, "compacted_bytes": 0, "reconnects": 0, "refused": 0}
         self.devlog = open(a.device_log, "a", buffering=1) if a.device_log else None
 
     # ---------------------------------------------------------------- serial lifecycle
@@ -170,6 +170,34 @@ class Bridge:
         return d
 
 
+LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+
+def guard(method: str, client_ip: str, headers, http_port: int, relay: bool) -> str | None:
+    """Why this request must be refused, or None. Stops web pages in the user's browser from driving the Tidbyt
+    through the bridge (CSRF), and DNS rebinding:
+      - Host must be this bridge by its loopback name (a rebinding page arrives with its own hostname). Relay
+        clients from other machines may use the Mac's LAN name: they are never trusted anyway.
+      - Origin, when a browser sends one, must be this same bridge (the page the bridge serves itself).
+      - POST bodies must say Content-Type: application/json, which a cross-site page cannot send without a CORS
+        preflight, and the bridge never answers preflights (no OPTIONS handler)."""
+    host = (headers.get("Host") or "").strip().lower()
+    local = client_ip in LOOPBACK
+    ok_hosts = {f"{h}{port}" for h in ("127.0.0.1", "localhost", "[::1]") for port in (f":{http_port}", "")}
+    if local and host not in ok_hosts:
+        return f"Host {host!r} is not this bridge (DNS rebinding?)"
+    origin = (headers.get("Origin") or "").strip().lower()
+    if origin and origin != f"http://{host}":
+        return f"cross-site request from Origin {origin!r}"
+    if method == "POST":
+        ctype = (headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            return f"POST needs Content-Type: application/json (got {ctype or 'none'!r})"
+    if not local and not relay:
+        return f"client {client_ip} is not on this Mac"
+    return None
+
+
 def make_handler(br: Bridge):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -211,6 +239,13 @@ def make_handler(br: Bridge):
             path = self.path.split("?", 1)[0]
             is_hook = path.startswith("/hooks")
             br.stats["requests"] += 1
+            client_ip = self.client_address[0]
+            why = guard(method, client_ip, self.headers, br.a.http_port, br.a.relay)
+            if why:
+                br.stats["refused"] += 1
+                log.warning("refused %s %s from %s: %s", method, path, client_ip, why)
+                return self.reply(403, "application/json", json.dumps({"error": "refused by the bridge", "why": why}).encode())
+            relayed = client_ip not in LOOPBACK  # another machine (--relay): the device treats it like WiFi
             if path == "/bridge/health":
                 return self.reply(200, "application/json", json.dumps(br.health()).encode())
             if not br.up:
@@ -225,10 +260,12 @@ def make_handler(br: Bridge):
                 body = br.compact(body)
             link = br.link
             tag = link.new_tag()
-            msg = tether.request_msg(method, path, self.headers.get("X-Tidbyt-Host"), self.headers.get("X-Tidbyt-Token"), body)
+            msg = tether.request_msg(method, path, self.headers.get("X-Tidbyt-Host"), self.headers.get("X-Tidbyt-Token"), body,
+                                     relayed=relayed)
             evt, box = link.send(tag, msg)
-            log.info("→ tag %d %s %s host=%s (%d bytes, %d lines)", tag, method, path,
-                     self.headers.get("X-Tidbyt-Host") or "-", len(body), -(-len(msg) // tether.CHUNK))
+            log.info("→ tag %d %s %s host=%s%s (%d bytes, %d lines)", tag, method, path,
+                     self.headers.get("X-Tidbyt-Host") or "-", f" RELAYED from {client_ip} (untrusted)" if relayed else "",
+                     len(body), -(-len(msg) // tether.CHUNK))
             deadline = t0 + {"/hooks/decide": DECIDE_TIMEOUT, "/hooks/next": NEXT_TIMEOUT}.get(path, OTHER_TIMEOUT)
             parked_logged = False
             while not evt.wait(0.25):
@@ -296,7 +333,8 @@ def main() -> None:
     srv = ThreadingHTTPServer((a.listen, a.http_port), make_handler(br))
     srv.daemon_threads = True
     log.info("bridge listening on http://%s:%d (serial %s)%s", a.listen, a.http_port, a.port or "auto",
-             " — LAN RELAY ON: other machines can reach the Tidbyt; set a device token" if a.relay else "")
+             " — LAN RELAY ON: other machines can reach the Tidbyt, as untrusted network clients (they need a paired"
+             " computer's token, exactly like WiFi)" if a.relay else "")
     print(f"bridge ready http://{a.listen}:{a.http_port}", flush=True)
     try:
         srv.serve_forever()

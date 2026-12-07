@@ -179,6 +179,20 @@ static void test_request_split(void) {
   TEST_ASSERT_EQUAL_INT(-1, tether_req_split(bad, strlen(bad), &method, &path, &host, &token));
 }
 
+// "!POST" = relayed by the bridge from another machine: stripped, reported, never trusted. Plain methods untouched.
+static void test_relayed_marker(void) {
+  char m1[] = "!POST /api/v1/answer - -\n{}";
+  char *method, *path, *host, *token;
+  TEST_ASSERT_TRUE(tether_req_split(m1, strlen(m1), &method, &path, &host, &token) > 0);
+  TEST_ASSERT_TRUE(tether_req_relayed(&method));
+  TEST_ASSERT_EQUAL_STRING("POST", method);
+  char m2[] = "POST /api/v1/answer - -\n{}";
+  TEST_ASSERT_TRUE(tether_req_split(m2, strlen(m2), &method, &path, &host, &token) > 0);
+  TEST_ASSERT_FALSE(tether_req_relayed(&method));
+  TEST_ASSERT_EQUAL_STRING("POST", method);
+  TEST_ASSERT_FALSE(tether_req_relayed(NULL));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_crc32_matches_zlib);
@@ -193,5 +207,6 @@ int main(void) {
   RUN_TEST(test_control_lines);
   RUN_TEST(test_oversized_message_rejected_without_allocating);
   RUN_TEST(test_request_split);
+  RUN_TEST(test_relayed_marker);
   return UNITY_END();
 }

@@ -121,6 +121,8 @@ static void on_line(const char* line, size_t len) {
         free(ev.data);
         return;
       }
+      r.relayed = tether_req_relayed(&method);
+      if (r.relayed) ESP_LOGW(TAG, "tag %u: relayed by the bridge from another machine: untrusted (token needed)", (unsigned)ev.tag);
       r.method = method;
       r.path = path;
       r.host = host;

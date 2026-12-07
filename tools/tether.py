@@ -33,7 +33,11 @@ def encode(kind: str, tag: int, msg: bytes) -> list[bytes]:
     return out
 
 
-def request_msg(method: str, path: str, host: str | None, token: str | None, body: bytes) -> bytes:
+def request_msg(method: str, path: str, host: str | None, token: str | None, body: bytes, relayed: bool = False) -> bytes:
+    """relayed=True marks a request the bridge took from another machine (METHOD "!POST"): the device treats it
+    as a network request (token needed), never as the trusted cable."""
+    if relayed:
+        method = "!" + method
     clean = lambda s: re.sub(r"\s+", "_", s) if s else "-"  # noqa: E731  (fields are space separated)
     return f"{method} {path} {clean(host)} {clean(token)}\n".encode() + body
 
@@ -200,9 +204,9 @@ class Link:
             self.waiters.pop(tag, None)
 
     def request(self, method: str, path: str, body: bytes = b"", host: str | None = None,
-                token: str | None = None, timeout: float = 10) -> tuple[int, str, bytes]:
+                token: str | None = None, timeout: float = 10, relayed: bool = False) -> tuple[int, str, bytes]:
         tag = self.new_tag()
-        evt, box = self.send(tag, request_msg(method, path, host, token, body))
+        evt, box = self.send(tag, request_msg(method, path, host, token, body, relayed=relayed))
         if not evt.wait(timeout):
             self.cancel(tag)
             raise TimeoutError(f"{method} {path}: no answer over tether in {timeout}s")
