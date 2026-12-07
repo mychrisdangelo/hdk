@@ -8,12 +8,17 @@
 //
 // Both start from the session's current name and come back to the menu's NAME level (○) or its session level
 // (saved). The session is held by id: if it ends meanwhile, nothing is saved and the menu goes HOME.
+//
+// The same keyboard renames a COMPUTER (PS → COMPUTERS → □ RENAME, computer_rename_open): up to 23 characters, saved
+// with pair_rename, back to COMPUTERS either way. Held by slot + approval number: if it's forgotten meanwhile, nothing
+// is saved. An empty name keeps the old one (a computer always has a name).
 #include <stdio.h>
 #include <string.h>
 
 #include "core/apps/apps.h"
 #include "core/log.h"
 #include "core/names.h"
+#include "core/pairing.h"
 #include "core/ui/widgets.h"
 #include "core/util.h"
 
@@ -23,6 +28,13 @@ static const char* TAG = "app.name";
 #define KEY_ROWS 4
 #define KEY_DONE '\x01'  // the ✓ key: save
 static const char* const KEYS[KEY_ROWS] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ .-\x01", "0123456789"};
+
+static client_t* edited_computer(app_t* app) {
+  int i = app->name_edit.client;
+  if (i < 0 || i >= APP_MAX_CLIENTS || !app->clients[i].used || app->clients[i].seq != app->name_edit.client_seq)
+    return NULL;
+  return &app->clients[i];
+}
 
 static session_t* edited_session(app_t* app) {
   for (int i = 0; i < APP_MAX_SESSIONS; i++)
@@ -45,7 +57,25 @@ static void back_to_menu(app_t* app, bool saved) {
   if (saved && app->menu_level == MENU_LEVEL_WORD) menu_pop(app);
 }
 
+static void save_computer(app_t* app, const char* name, fx_list_t* fx) {
+  app->view = VIEW_COMPUTERS;
+  client_t* c = edited_computer(app);
+  if (!c) {
+    LOG_W(TAG, "the computer was removed while it was being renamed: nothing saved");
+    return;
+  }
+  if (!name[0]) {
+    LOG_I(TAG, "empty name: computer keeps its name '%s'", c->name);
+    return;
+  }
+  if (pair_rename(app, app->name_edit.client, name, fx)) fx_pad(fx, app->lightbar, 60);
+}
+
 static void save(app_t* app, const char* name, uint32_t now, fx_list_t* fx) {
+  if (app->name_edit.computer) {
+    save_computer(app, name, fx);
+    return;
+  }
   session_t* s = edited_session(app);
   if (!s) {
     LOG_W(TAG, "session %.8s ended while it was being named: nothing saved", app->name_edit.id);
@@ -77,14 +107,35 @@ void name_keys_open(app_t* app, int si, uint32_t now) {
   app->name_edit.buf[app->name_edit.len] = 0;
   app->name_edit.kx = app->name_edit.ky = 0;
   app->name_edit.typed = false;
+  app->name_edit.max = APP_FOCUS_MAX;
+  app->name_edit.computer = false;
   app->view = VIEW_NAME_KEYS;
   LOG_I(TAG, "type a name for session %.8s (starts as '%s')", app->sessions[si].id, app->name_edit.buf);
 }
 
+void computer_rename_open(app_t* app, int slot, uint32_t now) {
+  (void)now;
+  if (slot < 0 || slot >= APP_MAX_CLIENTS || !app->clients[slot].used) return;
+  app->name_edit.computer = true;
+  app->name_edit.client = (int8_t)slot;
+  app->name_edit.client_seq = app->clients[slot].seq;
+  app->name_edit.max = APP_CLIENT_NAME_MAX;
+  app->name_edit.len = 0;
+  for (const char* cur = app->clients[slot].name; *cur && app->name_edit.len < APP_CLIENT_NAME_MAX; cur++) {
+    char c = *cur >= 'a' && *cur <= 'z' ? (char)(*cur - 32) : *cur;  // the keys are upper case (the LED font)
+    if (key_ok(c)) app->name_edit.buf[app->name_edit.len++] = c;
+  }
+  app->name_edit.buf[app->name_edit.len] = 0;
+  app->name_edit.kx = app->name_edit.ky = 0;
+  app->name_edit.typed = false;
+  app->view = VIEW_NAME_KEYS;
+  LOG_I(TAG, "rename computer '%s' on the Tidbyt (starts as '%s')", app->clients[slot].name, app->name_edit.buf);
+}
+
 static void keys_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
   (void)held;
-  if (!edited_session(app)) {
-    save(app, "", now, fx);  // logs + goes HOME
+  if (app->name_edit.computer ? !edited_computer(app) : !edited_session(app)) {
+    save(app, "", now, fx);  // logs + goes back (HOME for a session, COMPUTERS for a computer)
     return;
   }
   app->name_edit.typed = true;
@@ -100,8 +151,8 @@ static void keys_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_l
         break;
       }
       if (c == ' ' && (!app->name_edit.len || app->name_edit.buf[app->name_edit.len - 1] == ' ')) break;  // no leading / double spaces
-      if (app->name_edit.len >= APP_FOCUS_MAX) {
-        LOG_I(TAG, "name full (%d characters)", APP_FOCUS_MAX);
+      if (app->name_edit.len >= app->name_edit.max) {
+        LOG_I(TAG, "name full (%d characters)", app->name_edit.max);
         break;
       }
       app->name_edit.buf[app->name_edit.len++] = c;
@@ -114,7 +165,8 @@ static void keys_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_l
     case BTN_OPTIONS: save(app, app->name_edit.buf, now, fx); break;
     case BTN_CIRCLE:
       LOG_I(TAG, "typing a name cancelled");
-      back_to_menu(app, false);
+      if (app->name_edit.computer) app->view = VIEW_COMPUTERS;
+      else back_to_menu(app, false);
       break;
     default: break;
   }
@@ -124,16 +176,27 @@ static void keys_render(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(70, 55, 10));
   // the name so far (the end in view) + a blinking cursor; until the first press, how it works scrolls beside it
   int n = app->name_edit.len, first = n > 14 ? n - 14 : 0;
-  int x = text_draw(fb, 1, 1, app->name_edit.buf + first, C_WHITE);
-  if ((now / 500) % 2 && n < APP_FOCUS_MAX) fb_rect(fb, x, 5, 3, 1, C_YELLOW);  // the cursor
-  int rest = x + 5;
-  if (!app->name_edit.typed && rest < 52) {
-    char hint[160];
-    snprintf(hint, sizeof(hint), "TYPE A NAME - %s TYPE - %s DELETE - %s SAVE - %s CANCEL", ui_role_name(app, BTN_CROSS),
-             ui_role_name(app, BTN_SQUARE), ui_role_name(app, BTN_OPTIONS), ui_role_name(app, BTN_CIRCLE));
-    text_ticker(fb, rest, 1, 63 - rest, hint, C_YELLOW, now);
-  } else if (!n) {
-    text_draw(fb, 6, 1, "AUTOMATIC", C_FAINT);  // saving nothing = the spinner word again
+  if (app->name_edit.computer && !app->name_edit.typed && n > 8) {
+    // a computer's name is often long: until the first press, the whole line says what this is and how it works
+    char hint[200];
+    snprintf(hint, sizeof(hint), "RENAME %s - %s TYPE - %s DELETE - %s SAVE - %s CANCEL", app->name_edit.buf,
+             ui_role_name(app, BTN_CROSS), ui_role_name(app, BTN_SQUARE), ui_role_name(app, BTN_OPTIONS),
+             ui_role_name(app, BTN_CIRCLE));
+    text_ticker(fb, 1, 1, 62, hint, C_YELLOW, now);
+  } else {
+    int x = text_draw(fb, 1, 1, app->name_edit.buf + first, C_WHITE);
+    if ((now / 500) % 2 && n < app->name_edit.max) fb_rect(fb, x, 5, 3, 1, C_YELLOW);  // the cursor
+    int rest = x + 5;
+    if (!app->name_edit.typed && rest < 52) {
+      char hint[160];
+      snprintf(hint, sizeof(hint), "%s - %s TYPE - %s DELETE - %s SAVE - %s CANCEL",
+               app->name_edit.computer ? "RENAME COMPUTER" : "TYPE A NAME", ui_role_name(app, BTN_CROSS),
+               ui_role_name(app, BTN_SQUARE), ui_role_name(app, BTN_OPTIONS), ui_role_name(app, BTN_CIRCLE));
+      text_ticker(fb, rest, 1, 63 - rest, hint, C_YELLOW, now);
+    } else if (!n) {
+      // saving nothing = the spinner word again (a session) / the old name stays (a computer)
+      text_draw(fb, 6, 1, app->name_edit.computer ? "KEEP OLD NAME" : "AUTOMATIC", C_FAINT);
+    }
   }
   for (int ky = 0; ky < KEY_ROWS; ky++)
     for (int kx = 0; kx < KEY_COLS; kx++) {

@@ -1,5 +1,6 @@
 // COMPUTERS: the computers you approved on the controller (core/pairing.c owns the list and the tokens).
-// ↑/↓ select · △ then △ removes the selected one (its token stops working) · ○ back.
+// ↑/↓ select · □ renames it (the letter keyboard, apps/name_pick.c) · △ then △ removes it (its key stops working) ·
+// ○ back. The selected row also says what it is: CLAUDE CODE (its hooks were heard) / BROWSER, since this restart.
 #include <ctype.h>
 #include <stdio.h>
 
@@ -27,7 +28,6 @@ static void open(app_t* app, uint32_t now, fx_list_t* fx) {
 
 static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
   (void)held;
-  (void)now;
   int idx[APP_MAX_CLIENTS], n = 0;
   for (int i = 0; i < APP_MAX_CLIENTS; i++)
     if (app->clients[i].used) idx[n++] = i;
@@ -35,6 +35,9 @@ static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   if (b == BTN_CIRCLE) {
     app->computers_armed = false;
     menu_open(app);
+  } else if (b == BTN_SQUARE && n) {
+    app->computers_armed = false;
+    computer_rename_open(app, idx[app->computers_cursor], now);
   } else if (b == BTN_TRIANGLE && n && !app->computers_armed) {
     app->computers_armed = true;
     LOG_I(TAG, "computers: remove '%s'? (△ again)", app->clients[idx[app->computers_cursor]].name);
@@ -65,8 +68,14 @@ static void render(const app_t* app, fb_t* fb, uint32_t now) {
       int y = 9 + r * 7;
       bool sel = first + r == cur;
       if (sel) fb_rect(fb, 0, y - 1, 64, 7, C_SELECT);
-      char name[32];
-      snprintf(name, sizeof(name), "%s", app->clients[idx[first + r]].name);
+      char name[64];
+      int ci = idx[first + r];
+      uint8_t u = app->client_used[ci];
+      const char* what = (u & CLIENT_USED_HOOKS) && (u & CLIENT_USED_PAGE) ? " - CLAUDE CODE + BROWSER"
+                         : (u & CLIENT_USED_HOOKS)                         ? " - CLAUDE CODE"
+                         : (u & CLIENT_USED_PAGE)                          ? " - BROWSER"
+                                                                           : "";
+      snprintf(name, sizeof(name), "%s%s", app->clients[ci].name, sel ? what : "");
       for (char* c = name; *c; c++) *c = (char)toupper((unsigned char)*c);
       if (sel) text_ticker(fb, 1, y, 63, name, C_WHITE, now);
       else text_draw(fb, 1, y, name, C_DIM);
@@ -77,12 +86,15 @@ static void render(const app_t* app, fb_t* fb, uint32_t now) {
     text_ticker(fb, 0, 25, 64, "REMOVE IT? TRIANGLE AGAIN", C_WHITE, now);
     return;
   }
-  glyph_draw(fb, 0, 25, GLYPH_CIRCLE, C_RED);
-  text_draw(fb, 7, 25, "BACK", C_FAINT);
-  if (n) {
-    glyph_draw(fb, 30, 25, GLYPH_TRIANGLE, C_GREEN);
-    text_draw(fb, 37, 25, "REMOVE", C_FAINT);
+  if (!n) {
+    glyph_draw(fb, 0, 25, GLYPH_CIRCLE, C_RED);
+    text_draw(fb, 7, 25, "BACK", C_FAINT);
+    return;
   }
+  char foot[96];
+  snprintf(foot, sizeof(foot), "%s RENAME - %s REMOVE - %s BACK", ui_role_name(app, BTN_SQUARE),
+           ui_role_name(app, BTN_TRIANGLE), ui_role_name(app, BTN_CIRCLE));
+  text_ticker(fb, 0, 25, 64, foot, C_FAINT, now);
 }
 
 const app_def_t APP_COMPUTERS = {

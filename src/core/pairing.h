@@ -18,5 +18,10 @@ int pair_client_for_token(const app_t* app, const char* token);  // index, or -1
 int pair_client_count(const app_t* app);
 void pair_forget(app_t* app, int idx, fx_list_t* fx);
 void pair_load(app_t* app, const client_t* clients, int n);  // shell, at boot
-// A request carried this token: if it is an approved computer, remember when (the web page's "last seen").
-void pair_touch(app_t* app, const char* token, uint32_t now);
+// A request carried this token: if it is an approved computer, remember when (the web page's "last seen"), what for
+// (/hooks… = Claude Code, anything else = the web page) and the host its hooks name. RAM only.
+void pair_touch(app_t* app, const char* token, const char* host, const char* path, uint32_t now);
+// A computer's new name: trimmed, 1..APP_CLIENT_NAME_MAX printable ASCII characters (else false, nothing changes).
+bool pair_name_ok(const char* in, char* out, size_t n);
+// Rename the computer in slot idx (the page or the Tidbyt); saved with FX_CLIENTS_SAVE. false = no such / bad name.
+bool pair_rename(app_t* app, int idx, const char* name, fx_list_t* fx);

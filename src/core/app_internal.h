@@ -61,6 +61,7 @@ void menu_open_network(app_t* app, menu_kind_t want);
 void wifi_pick_open(app_t* app, uint32_t now, fx_list_t* fx);  // NETWORK → CHOOSE WIFI (apps/wifi_pick.c)
 void menu_push_forget(app_t* app);  // FORGET WIFI? confirm level, on top of NETWORK
 void name_keys_open(app_t* app, int si, uint32_t now);  // NAME → TYPE A NAME (apps/name_pick.c)
+void computer_rename_open(app_t* app, int slot, uint32_t now);  // apps/name_pick.c: COMPUTERS → □ RENAME
 void name_list_open(app_t* app, int si, uint32_t now);  // NAME → PICK A NAME
 void menu_pop(app_t* app);          // up one level
 

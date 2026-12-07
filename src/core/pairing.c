@@ -100,6 +100,8 @@ int pair_poll(app_t* app, const char* id, uint32_t now, char* out, size_t n, fx_
     memcpy(c->token, p->token, sizeof(c->token));
     c->seq = ++app->client_seq;
     app->client_seen[slot] = 0;
+    app->client_used[slot] = 0;
+    app->client_host[slot][0] = 0;
     fx_clients_save(fx);
     snprintf(out, n, "{\"state\":\"approved\",\"token\":\"%s\",\"name\":\"%s\"}", p->token, p->name);
     LOG_I(TAG, "'%s' connected (computer %d of %d; token handed over, not logged)", p->name, pair_client_count(app),
@@ -164,8 +166,13 @@ void pair_forget(app_t* app, int idx, fx_list_t* fx) {
   if (idx < 0 || idx >= APP_MAX_CLIENTS || !app->clients[idx].used) return;
   LOG_I(TAG, "removed computer '%s' (its token stops working now)", app->clients[idx].name);
   prompts_poll_release_host(app, app->clients[idx].name, "computer removed", fx);
+  // renamed? its hooks still send the original host name: release what they parked under that too
+  if (app->client_host[idx][0] && strcmp(app->client_host[idx], app->clients[idx].name))
+    prompts_poll_release_host(app, app->client_host[idx], "computer removed", fx);
   memset(&app->clients[idx], 0, sizeof(app->clients[idx]));
   app->client_seen[idx] = 0;
+  app->client_used[idx] = 0;
+  app->client_host[idx][0] = 0;
   fx_clients_save(fx);
 }
 
@@ -181,9 +188,57 @@ void pair_load(app_t* app, const client_t* clients, int n) {
   LOG_I(TAG, "%d approved computer(s) loaded", k);
 }
 
-void pair_touch(app_t* app, const char* token, uint32_t now) {
+void pair_touch(app_t* app, const char* token, const char* host, const char* path, uint32_t now) {
   int slot = pair_client_for_token(app, token);
   if (slot < 0) return;
   if (!app->client_seen[slot]) LOG_I(TAG, "computer '%s' is here (first request since boot)", app->clients[slot].name);
   app->client_seen[slot] = now ? now : 1;  // 0 = never
+  uint8_t used = path && !strncmp(path, "/hooks", 6) ? CLIENT_USED_HOOKS : CLIENT_USED_PAGE;
+  if (!(app->client_used[slot] & used))
+    LOG_I(TAG, "computer '%s' uses its key for %s", app->clients[slot].name,
+          used == CLIENT_USED_HOOKS ? "Claude Code hooks" : "the web page");
+  app->client_used[slot] |= used;
+  if (used == CLIENT_USED_HOOKS && host && *host && strcmp(app->client_host[slot], host)) {
+    snprintf(app->client_host[slot], sizeof(app->client_host[slot]), "%s", host);
+    LOG_I(TAG, "computer '%s': its hooks say host '%s'", app->clients[slot].name, app->client_host[slot]);
+  }
+}
+
+bool pair_name_ok(const char* in, char* out, size_t n) {
+  if (!in || !out || n < 2) return false;
+  while (*in == ' ') in++;  // trim the front
+  size_t k = 0;
+  for (; *in; in++) {
+    unsigned char c = (unsigned char)*in;
+    if (c < 0x20 || c > 0x7e) return false;  // printable ASCII only (the LED font, NVS, logs)
+    if (k + 1 >= n || k >= APP_CLIENT_NAME_MAX) return false;  // too long: say so, don't cut it silently
+    out[k++] = (char)c;
+  }
+  while (k && out[k - 1] == ' ') k--;  // …and the end
+  out[k] = 0;
+  return k > 0;
+}
+
+bool pair_rename(app_t* app, int idx, const char* name, fx_list_t* fx) {
+  if (idx < 0 || idx >= APP_MAX_CLIENTS || !app->clients[idx].used) {
+    LOG_W(TAG, "rename: no computer in slot %d", idx);
+    return false;
+  }
+  char clean[sizeof(app->clients[idx].name)];
+  if (!pair_name_ok(name, clean, sizeof(clean))) {
+    LOG_W(TAG, "rename of '%s' refused: need 1-%d printable characters", app->clients[idx].name, APP_CLIENT_NAME_MAX);
+    return false;
+  }
+  if (!strcmp(clean, app->clients[idx].name)) {
+    LOG_I(TAG, "rename: '%s' unchanged", clean);
+    return true;
+  }
+  // its hooks still send the old host name: remember it, so "forget" can still release what they parked
+  if (!app->client_host[idx][0] && (app->client_used[idx] & CLIENT_USED_HOOKS))
+    memcpy(app->client_host[idx], app->clients[idx].name, sizeof(app->client_host[idx]));  // both 24, terminated
+  _Static_assert(sizeof(((app_t*)0)->client_host[0]) == sizeof(((client_t*)0)->name), "host = name size");
+  LOG_I(TAG, "computer '%s' renamed '%s'", app->clients[idx].name, clean);
+  snprintf(app->clients[idx].name, sizeof(app->clients[idx].name), "%s", clean);
+  fx_clients_save(fx);
+  return true;
 }

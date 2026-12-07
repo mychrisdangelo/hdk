@@ -20,6 +20,8 @@ p{color:#d2d2de;margin:0 0 10px}.dim{color:var(--dim)}.small{font-size:13px}a{co
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0}
 .row{display:flex;align-items:center;gap:14px}.grow{flex:1;min-width:0}
 .comp .name{font:700 16px ui-monospace,Menlo,monospace}
+.comp .name.editable{cursor:text;text-decoration:underline dotted rgba(127,127,127,.6)}
+.comp .namein{font:700 16px ui-monospace,Menlo,monospace;max-width:16em}
 .sess{display:flex;gap:10px;align-items:baseline;padding:4px 0 4px 14px;border-left:2px solid var(--line);margin:6px 0 0 4px}
 .sess .p{font:600 14px ui-monospace,Menlo,monospace}.chip{font:11px ui-monospace,Menlo,monospace;background:#22222e;color:var(--yel);padding:1px 6px;border-radius:4px}
 .st{font:600 12px ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.08em;white-space:nowrap;margin-left:auto}
@@ -195,11 +197,40 @@ function sessRow(s){
   r.append(el('span','st '+(s.waiting?'needs':s.status),stName(s)+(s.waiting>1?' ('+s.waiting+')':'')));return r;
 }
 const sameHost=(name,host)=>{const a=name.toLowerCase(),b=(host||'').toLowerCase();return b&&(a===b||a.startsWith(b)||b.startsWith(a))};
+// What a computer used its key for since the Tidbyt started (the Tidbyt tells a connected browser / the USB cable).
+function compWhat(ci){if(!ci||!ci.uses)return '';const h=ci.uses.includes('hooks'),p=ci.uses.includes('page');
+  return h&&p?'Claude Code + this page':h?'Claude Code (hooks'+(ci.host&&ci.host!==ci.name?' from '+ci.host:'')+')':p?'a browser':''}
+let compEdit=null,compMsg={t:'',until:0};
+const compSay=t=>{compMsg={t,until:Date.now()+6000};$('comp-note').textContent=t};  // {i, v}: renaming computer i; the 2 s refresh leaves the field alone meanwhile
+async function compRename(i,v){
+  const r=await api('/api/v1/computers/name',{method:'POST',body:JSON.stringify({index:i,name:v})});
+  if(r.s!==200){compSay('Not renamed: '+((r.b&&r.b.error)||('the Tidbyt said '+r.s)));return false}
+  compSay('Renamed ✓');return true}
+function compNameEl(n,i){
+  const can=tok||onBridge();
+  if(compEdit&&compEdit.i===i){
+    const inp=el('input','namein');inp.value=compEdit.v;inp.maxLength=23;inp.setAttribute('aria-label','New name for '+n);
+    inp.oninput=()=>{compEdit.v=inp.value};
+    const done=async ok=>{if(!compEdit)return;const v=inp.value.trim();const was=compEdit;compEdit=null;
+      if(ok&&v&&v!==n){if(!await compRename(was.i,v)){compEdit=was}}tick()};
+    inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();done(true)}else if(e.key==='Escape'){e.preventDefault();done(false)}};
+    const sv=el('button','acc','Save');sv.onclick=()=>done(true);const cn=el('button',null,'Cancel');cn.onclick=()=>done(false);
+    const w=el('div','row');w.append(inp,sv,cn);setTimeout(()=>{inp.focus();inp.select()},0);return w}
+  const d=el('div','name',n);
+  if(can){d.classList.add('editable');d.title='Click to rename';d.tabIndex=0;
+    const go=()=>{compEdit={i,v:n};drawComputers()};d.onclick=go;d.onkeydown=e=>{if(e.key==='Enter')go()}}
+  return d}
 function drawComputers(){
+  if(compEdit&&document.activeElement&&document.activeElement.classList.contains('namein'))return;  // typing: leave it be
   const box=$('computers'),cards=[],used=new Set();
   home.computers.forEach((n,i)=>{
+    const ci=(home.computers_info||[])[i]||{};
     const c=el('div','card comp');const top=el('div','row');const a=el('div','grow');
-    a.append(el('div','name',n),el('div','dim small',ago((home.computers_seen_s||[])[i]??-1)));top.append(a);
+    const meta=[ago((home.computers_seen_s||[])[i]??-1)],w=compWhat(ci);if(w)meta.unshift(w);
+    a.append(compNameEl(n,i));if(ci.self)a.append(el('span','chip','this browser'));a.append(el('div','dim small',meta.join(' · ')));top.append(a);
+    if(!compEdit||compEdit.i!==i){const rn=el('button',null,'Rename');rn.disabled=!canAct();
+      rn.title=rn.disabled?'Connect this browser first (bottom of the page)':'Give it a name you recognise';
+      rn.onclick=()=>{compEdit={i,v:n};drawComputers()};top.append(rn)}
     const b=el('button',null,'Remove');b.disabled=!canAct();b.title=canAct()?'Forget its key on the Tidbyt':'Connect this browser first (bottom of the page)';
     b.onclick=async()=>{if(confirm('Forget '+n+' on the Tidbyt? Its hooks stay on that computer and fail silently until you run the remove command there (see Remove from a computer).')){await api('/api/v1/computers/forget',{method:'POST',body:JSON.stringify({index:i})});tick()}};
     top.append(b);c.append(top);
@@ -209,8 +240,11 @@ function drawComputers(){
   const other=home.sessions.filter((s,k)=>!used.has(k));
   if(other.length){const c=el('div','card comp');c.append(el('div','name','Other sessions'),el('div','dim small','from the USB bridge or a developer key'));
     other.forEach(s=>{const r=sessRow(s);r.querySelector('.p').textContent=where(s)+' @ '+s.host;c.append(r)});cards.push(c)}
+  const dups=dupStale();
+  if(dups.length&&tok){const c=el('div','card dim small');const t=el('button',null,'Tidy duplicates ('+dups.length+')');
+    t.onclick=tidyDups;c.append(el('div',null,'Several computers share a name. Tidy keeps the one seen most recently (and this browser) and forgets the others.'),t);cards.push(c)}
   box.replaceChildren(...(cards.length?cards:[el('div','card dim','No computers yet. Add one below (Add a computer).')]));
-  $('comp-note').textContent=home.computers.length&&!tok?'To remove a computer from here, connect this browser first (bottom of the page).':'';
+  $('comp-note').textContent=Date.now()<compMsg.until?compMsg.t:home.computers.length&&!tok?'To rename or remove a computer from here, connect this browser first (bottom of the page).':'';
 }
 function drawSteps(){
   const m=home.mode.id,b=base(),cmds=!!b;
@@ -234,13 +268,41 @@ function drawSteps(){
   $('cmd-status').textContent=get+py+'--status';
   $('req').textContent='Connect Claude Code on this computer to my Claude Tidbyt: run  curl -s '+b+'/connect.md  and follow it.';
 }
+// Same name more than once: every one but the most recently seen (and never this browser) — indexes, highest first.
+function dupStale(){
+  const info=home.computers_info||[],seen=home.computers_seen_s||[],by={};
+  home.computers.forEach((n,i)=>{(by[n]=by[n]||[]).push(i)});
+  const out=[];
+  Object.values(by).filter(g=>g.length>1).forEach(g=>{
+    const rank=i=>info[i]&&info[i].self?-2:(seen[i]??-1)<0?1e9:seen[i];
+    const keep=g.slice().sort((x,y)=>rank(x)-rank(y))[0];
+    g.forEach(i=>{if(i!==keep&&!(info[i]&&info[i].self))out.push(i)})});
+  return out.sort((x,y)=>y-x)}
+async function tidyDups(){
+  const d=dupStale();if(!d.length)return;
+  if(!confirm('Forget '+d.length+' duplicate computer'+(d.length>1?'s':'')+' on the Tidbyt? The most recently seen one with each name stays. A forgotten computer has to connect again.'))return;
+  for(const i of d)await api('/api/v1/computers/forget',{method:'POST',body:JSON.stringify({index:i})});  // highest first: indexes stay valid
+  compSay('Forgot '+d.length+' duplicate'+(d.length>1?'s':''));tick()}
+// A readable default name for this browser ("Safari on Mac") instead of "Browser MacIntel"; you can change it first.
+function uaName(){
+  const u=navigator.userAgent||'';
+  const b=/Edg\//.test(u)?'Edge':/OPR\//.test(u)?'Opera':/Firefox\/|FxiOS/.test(u)?'Firefox':/Chrome\/|CriOS/.test(u)?'Chrome':/Safari\//.test(u)?'Safari':'Browser';
+  const o=/iPhone/.test(u)?'iPhone':/iPad/.test(u)?'iPad':/Android/.test(u)?'Android':/Mac OS X|Macintosh/.test(u)?'Mac':/Windows/.test(u)?'Windows':/CrOS/.test(u)?'Chromebook':/Linux/.test(u)?'Linux':'';
+  return o?b+' on '+o:b}
+let pairName=null;
 function drawYou(){
   const pb=$('prompts'),bx=$('browser');bx.replaceChildren();
   if(!canAct()){
     const c=el('div','card');
     if(pairing){c.append(el('div',null,'On the Tidbyt: CONNECT '+pairing.name.toUpperCase()+'? Check the code, then press '+((home.controller||{}).yes||'✕')+' on the controller.'),el('div','code',pairing.code),el('div','dim small',pairing.note||'Waiting…'))}
-    else{const b=el('button','acc','Connect this browser');b.onclick=startPair;
-      c.append(el('p',null,'Connect this browser to answer Claude\'s yes/no questions here, see the screen live and remove computers. The Tidbyt asks you to approve it with '+((home.controller||{}).yes||'✕')+'.'),b)}
+    else{
+      if(document.activeElement&&document.activeElement.id==='pairname')return;  // typing its name: leave it be
+      if(pairName===null)pairName=uaName();
+      const b=el('button','acc','Connect this browser');b.onclick=startPair;
+      const inp=el('input');inp.id='pairname';inp.maxLength=23;inp.value=pairName;inp.oninput=()=>{pairName=inp.value};
+      inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();startPair()}};
+      const lab=el('label','dim small','Name it (how it shows on the Tidbyt and in Computers): ');lab.append(inp);
+      c.append(el('p',null,'Connect this browser to answer Claude\'s yes/no questions here, see the screen live and remove computers. The Tidbyt asks you to approve it with '+((home.controller||{}).yes||'✕')+'.'),lab,b)}
     bx.append(c);pb.replaceChildren(el('div','dim small','Questions show up here once this browser is connected.'));return;
   }
   const ps=(st?st.pending:[]).map(p=>{
@@ -359,7 +421,7 @@ async function tick(){
   draw();remoteDraw();
 }
 async function startPair(){
-  const name='Browser '+(navigator.platform||'');
+  const name=((pairName===null?uaName():pairName)||'').trim().slice(0,23)||uaName();
   const r=await api('/api/v1/pair',{method:'POST',body:JSON.stringify({name})});
   if(!(r.s>=200&&r.s<300&&r.b.pair_id)){alert(r.b.error||('The Tidbyt said '+r.s+': try again in a minute.'));return}
   pairing={name,code:r.b.code,id:r.b.pair_id};draw();
