@@ -454,6 +454,22 @@ The device is a small console with apps, launched from a home menu (PS button):
 | go back to stock | tidbyt-restore | `python3 tools/tb.py restore --image backups/stock-gen1-v31953-20261206.bin --yes` |
 | update plan + docs | tidbyt-docs | — |
 
+## 7b. Testing
+
+| Suite | Run | What's in it | Time |
+|---|---|---|---|
+| Unit + golden frames | `pio test -e native` (or `python3 tools/tb.py test unit`) | `test/test_app` reducer + screens · `test/test_router` HTTP API, auth per link, MCP, status page, WiFi setup · `test/test_snake` · `test/test_hooks` parser + reply JSON · `test_tether`, `test_jsontrim`, `test_diag_pad`. Shared driver: `test/harness.h` | ~5 s |
+| Integration | `python3 -m pytest -q test/integration` | the simulator over **direct / tether (USB bridge) / wifi** (`simfixtures.py`); `TIDBYT_URL=…` adds the real device. API edges, WiFi setup, the exact `curl` hooks `tb.py` writes, `tb.py connect`, `repoint.py` | ~15 s |
+| End-to-end | `python3 -m pytest -q test/e2e -k <name>` | real `claude -p` against the sim (costs API calls: run the ones you touch) | ~10 s each |
+| Device | `python3 tools/tb.py test device` | flashes a test image: only with the user's go-ahead | — |
+
+Rules:
+- **Every new feature lands with unit tests in the core** (happy path *and* failure paths: bad input, full tables, timers across the 2³² ms wrap, hostile strings), **plus an integration test if it crosses HTTP** (new endpoint, new hook, anything the bridge or WiFi carries). Bug fixes land with a regression test that fails without the fix.
+- New screens get a golden frame. Regenerate with `UPDATE_GOLDEN=1 pio test -e native` only for an intended change, then **look at it** (`python3 tools/tb.py png --scale 8 test/golden/<name>.ppm` → `logs/<name>.png`).
+- Test names say the behaviour (`test_circle_is_back_on_every_screen`), not the function.
+- The effect list holds `FX_MAX` (16) effects per call: a test that loops over many requests drains it with `fx_free(&fx)`.
+- Before a commit: unit + integration + `python3 tools/tb.py build` all pass.
+
 ## 8. Log
 
 - **2026-12-06** — Recon: Gen1 / ESP32-D0WD-V3 / 8MB PSRAM / stock v31953. Stock flash backed up. Confirmed Claude Code `http` hooks + `PermissionRequest`/`AskUserQuestion`/`Stop` reply semantics make the Tidbyt a direct hook endpoint. Wrote tb.py, skills, plan, architecture + presentation. Baseline `pio run -e tidbyt` builds (2m08s). Found x86-only PlatformIO cmake (Rosetta popup). Chose self-describing device + on-screen pairing for zero-setup opt-in. **Decided: C17 + simulator.** Next: Phase 1.
@@ -483,3 +499,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — System model written down (§4a): apps vs services vs the one shared radio. WiFi settings now come from your shell / .env over USB (`tb.py wifi`), saved to NVS on success; the phone setup network is parked (BT starves it; pause-BT-during-setup built, unproven).
 - **2026-12-06** — MCP server on the Tidbyt, step 1 ✅: POST /mcp (Streamable HTTP, JSON replies, token like the rest of the API), tools `status` + `set_focus` (finds the calling session through its PreToolUse hook). Real Claude Code e2e passes over direct/tether/WiFi; live on the device. Next: pairing by on-screen code (per-machine tokens), then a `connect` tool that writes the hooks.
 - **2026-12-06** — `.local` lookups 5 s → 0.2 s: the Tidbyt had no IPv6, so macOS waited 5 s for the AAAA answer; it now takes a link-local IPv6 (mDNS answers both). Settings use `claude-tidbyt.local` again. New skill `tidbyt-repoint` (standalone repoint.py: rewrites every Tidbyt hook + MCP entry to the current address). Status page lists the endpoints + the `claude mcp add` line (never the token). Power-on: countdown screen only if never paired; otherwise normal at once with a quiet 30 s search (paired controllers reconnect with PS any time).
+- **2026-12-06** — Test audit (§7b): unit 77 → 154 (core suite split into `test_app` / `test_router` / `test_snake` on a shared `test/harness.h`), integration 73 → 109 (API edges over direct/tether/wifi, the `curl` hooks `tb.py` writes, repoint). Bugs found and fixed, each with a regression test: long machine names (>19 chars) or session ids opened a new session on every hook; leaving PAIR CONTROLLER by PS/Create/a prompt/reset left the controller search on; "NO NEWS" / hint / elapsed timer not safe across the 2³² ms wrap (two goldens had shown NO NEWS 1193H2M); home footer still said ○ STOP (now ✕ STOP); `/status` answered on the WiFi setup network; the MCP 401 body was invalid JSON; a non-string WiFi password was taken as "open network"; MCP set_focus could label another machine's session when the host name was long.
