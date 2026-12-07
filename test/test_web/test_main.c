@@ -101,8 +101,98 @@ static void test_connect_md_names_this_tidbyt(void) {
   TEST_ASSERT_EQUAL_STRING(WEB_CONNECT_PY, body_of(send("GET", "/connect.py", NULL, NULL, NULL, false, false)));
 }
 
+static cJSON* home_via(bool trusted) {
+  fx_free(&fx);
+  uint32_t id = send("GET", "/api/v1/home", NULL, NULL, NULL, trusted, false);
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  return cJSON_Parse(body_of(id));
+}
+static const char* jstr(cJSON* o, const char* a, const char* b) {
+  cJSON* v = cJSON_GetObjectItem(o, a);
+  if (b) v = cJSON_GetObjectItem(v, b);
+  return cJSON_IsString(v) ? v->valuestring : "(missing)";
+}
+
+static void test_home_says_which_tidbyt_how_it_is_reached_and_over_which_link(void) {
+  cJSON* h = home_via(false);  // plain simulator: no WiFi in this build
+  TEST_ASSERT_EQUAL_STRING("none", jstr(h, "mode", "id"));
+  TEST_ASSERT_EQUAL_STRING("network", jstr(h, "via", NULL));
+  TEST_ASSERT_EQUAL_STRING("TIDBYT", jstr(h, "unit", "name"));
+  cJSON_Delete(h);
+  app_set_unit(&app, "2374");
+  app_set_setup(&app, "", "", "", "HomeNet", "", "");
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt-2374.local");
+  app_set_net_alias(&app, "claude-tidbyt.local", false);
+  h = home_via(false);
+  TEST_ASSERT_EQUAL_STRING("wifi", jstr(h, "mode", "id"));
+  TEST_ASSERT_EQUAL_STRING("WiFi", jstr(h, "mode", "title"));
+  TEST_ASSERT_NOT_NULL(strstr(jstr(h, "mode", "detail"), "open to computers on this network"));
+  TEST_ASSERT_EQUAL_STRING("TIDBYT 2374", jstr(h, "unit", "name"));
+  TEST_ASSERT_EQUAL_STRING("claude-tidbyt-2374.local", jstr(h, "unit", "host"));
+  TEST_ASSERT_EQUAL_STRING("claude-tidbyt.local", jstr(h, "unit", "alias"));
+  TEST_ASSERT_EQUAL_STRING("http://claude-tidbyt-2374.local", jstr(h, "url", NULL));  // its own name, never the shared one
+  cJSON_Delete(h);
+  app_set_wifi_enabled(&app, false);
+  app_set_network(&app, "off", "", "");
+  app_set_net_alias(&app, "", false);
+  h = home_via(true);  // over the USB bridge
+  TEST_ASSERT_EQUAL_STRING("usb", jstr(h, "mode", "id"));
+  TEST_ASSERT_EQUAL_STRING("usb", jstr(h, "via", NULL));
+  TEST_ASSERT_EQUAL_STRING("", jstr(h, "url", NULL));  // other computers can't reach it
+  TEST_ASSERT_NOT_NULL(strstr(jstr(h, "mode", "detail"), "WiFi is off"));
+  TEST_ASSERT_FALSE(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(h, "wifi"), "on")));
+  cJSON_Delete(h);
+}
+
+static void test_health_names_the_unit_with_and_without_a_token(void) {
+  app_set_unit(&app, "2374");
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt-2374.local");
+  snprintf(app.token, sizeof(app.token), "dev");
+  const char* b = body_of(send("GET", "/api/v1/health", NULL, NULL, NULL, false, false));
+  TEST_ASSERT_TRUE(is_json(b));
+  TEST_ASSERT_NOT_NULL(strstr(b, "\"unit\":\"TIDBYT 2374\""));
+  TEST_ASSERT_NULL(strstr(b, "\"mode\""));  // minimal: nothing else
+  b = body_of(send("GET", "/api/v1/health", NULL, NULL, "dev", false, false));
+  TEST_ASSERT_TRUE(is_json(b));
+  TEST_ASSERT_NOT_NULL(strstr(b, "\"unit\":\"TIDBYT 2374\""));
+  TEST_ASSERT_NOT_NULL(strstr(b, "\"mode\":\"wifi\""));
+  TEST_ASSERT_NOT_NULL(strstr(b, "\"mdns\":\"claude-tidbyt-2374.local\""));
+  TEST_ASSERT_NOT_NULL(strstr(b, "\"wifi_on\":true"));
+}
+
+static void test_home_reports_when_each_computer_was_last_seen(void) {
+  snprintf(app.token, sizeof(app.token), "dev");
+  client_t c[2] = {{.used = true, .name = "mac-a", .token = "0123456789abcdef0123456789abcdef", .seq = 1},
+                   {.used = true, .name = "mac-b", .token = "fedcba9876543210fedcba9876543210", .seq = 2}};
+  pair_load(&app, c, 2);
+  send("GET", "/api/v1/state", NULL, NULL, "0123456789abcdef0123456789abcdef", false, false);
+  now += 5000;
+  cJSON* h = home_via(false);
+  cJSON* seen = cJSON_GetObjectItem(h, "computers_seen_s");
+  TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(seen));
+  TEST_ASSERT_EQUAL_INT(5, cJSON_GetArrayItem(seen, 0)->valueint);
+  TEST_ASSERT_EQUAL_INT(-1, cJSON_GetArrayItem(seen, 1)->valueint);  // not since boot
+  cJSON_Delete(h);
+  send("GET", "/api/v1/state", NULL, NULL, "wrong-token-0123456789abcdef0123", false, false);  // refused: no touch
+  TEST_ASSERT_EQUAL_UINT32(0, app.client_seen[1]);
+}
+
+static void test_page_has_one_flow_to_add_remove_and_check_a_computer(void) {
+  static const char* const must[] = {"id=s-computers", "id=s-add", "id=s-remove", "id=s-check", "id=s-you",
+                                     "--dry-run", "--remove --yes", "--status", "/connect.py\" target=_blank",
+                                     "USB only.", "USB bridge", "Connect this browser", "Add a computer"};
+  for (size_t i = 0; i < sizeof(must) / sizeof(must[0]); i++) TEST_ASSERT_NOT_NULL_MESSAGE(strstr(WEB_INDEX_HTML, must[i]), must[i]);
+  TEST_ASSERT_NULL(strstr(WEB_INDEX_HTML, "id=n-admin"));  // no tabs any more
+  TEST_ASSERT_NOT_NULL(strstr(WEB_CONNECT_PY, "def status("));
+  TEST_ASSERT_NOT_NULL(strstr(WEB_CONNECT_PY, "\"--dry-run\""));
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_home_says_which_tidbyt_how_it_is_reached_and_over_which_link);
+  RUN_TEST(test_health_names_the_unit_with_and_without_a_token);
+  RUN_TEST(test_home_reports_when_each_computer_was_last_seen);
+  RUN_TEST(test_page_has_one_flow_to_add_remove_and_check_a_computer);
   RUN_TEST(test_pages_are_one_static_file_open_to_the_lan);
   RUN_TEST(test_home_summary_is_shallow);
   RUN_TEST(test_browser_answers_yes_and_no);

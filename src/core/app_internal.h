@@ -11,6 +11,7 @@
 #pragma once
 #include "core/app.h"
 #include "core/ui/fb.h"
+#include "core/ui/text.h"
 
 // ---- app.c
 static inline bool app_time_reached(uint32_t now, uint32_t deadline) { return (int32_t)(now - deadline) >= 0; }
@@ -46,6 +47,16 @@ void menu_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx);
 void menu_render(const app_t* app, fb_t* fb, uint32_t now);
 const char* menu_row_id(const menu_item_t* it);  // "session", "snake"... (/api/v1/state "menu_row")
 void menu_forget_session(app_t* app, int si);  // a session slot ended or is reused: drop menu levels on it
+// Open the menu straight on the NETWORK level (from HOME), selection on `want` (NULL: first row). For the NETWORK
+// row, and ○ from the NETWORK info screen.
+void menu_open_network(app_t* app, menu_kind_t want);
+void menu_push_forget(app_t* app);  // FORGET WIFI? confirm level, on top of NETWORK
+void menu_pop(app_t* app);          // up one level
+
+// ---- apps/network.c (the NETWORK level's rows; menu.c draws and navigates them)
+int network_menu_items(const app_t* app, menu_item_t* out, int max);  // NETWORK / FORGET level rows
+void network_row_look(const app_t* app, const menu_item_t* it, char* label, size_t n, glyph_t* g, rgb_t* c);
+void network_choose(app_t* app, const menu_item_t* it, uint32_t now, fx_list_t* fx);
 
 // ---- overlays.c
 bool overlay_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx);  // true: an overlay took the press

@@ -21,5 +21,9 @@ Problems: `python3` missing → on a Mac, `xcode-select --install`. No Tidbyt at
 same network; its address is on its screen (PS → NETWORK). "busy" → another request is waiting on the Tidbyt:
 press ○ there and retry in 10 s.
 
+If the user wants to see the changes first: the same command with `--dry-run` instead of `--yes` prints the exact
+diff (key hidden), writes nothing and doesn't pair. To check what is installed (read-only):
+`curl -s TIDBYT/connect.py | python3 - --status`
+
 To disconnect later (removes every Tidbyt hook on this computer, and the computer from the Tidbyt's list):
 `curl -s TIDBYT/connect.py | python3 - --remove --yes`

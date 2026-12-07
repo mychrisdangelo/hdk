@@ -3,6 +3,8 @@
 //   session   OPEN · STOP (while it works) · MODE · WORD
 //   MODE      the permission modes; the pick rides on the session's next YES (a hook can't set it any other way)
 //   WORD      the big word for the session (replaces the spinner word), or none
+//   NETWORK   how this Tidbyt is reachable (✕ = details) · WIFI ON/OFF · SET UP WIFI · FORGET WIFI (rows: apps/network.c)
+//   FORGET    FORGET <SSID>? NO (default) / YES
 // ↑/↓ move · ✕ choose / drill down · ○ up one level; on HOME, ○ goes back to the screen you came from.
 // The selection is remembered per level and follows its item when rows appear or vanish (app_menu_resolve).
 // Owns app->menu_* (see app.h).
@@ -41,7 +43,11 @@ static const char* mode_short(const char* m) {
   return m;
 }
 
-static bool level_has_session(uint8_t level) { return level != MENU_LEVEL_HOME; }
+static bool level_has_session(uint8_t level) {
+  return level == MENU_LEVEL_SESSION || level == MENU_LEVEL_MODE || level == MENU_LEVEL_WORD;
+}
+
+static bool is_network_kind(menu_kind_t k) { return k >= MENU_NET_STATUS && k <= MENU_FORGET_YES; }
 
 static const session_t* level_session(const app_t* app) {
   int si = app->menu_session;
@@ -71,6 +77,10 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
     case MENU_LEVEL_WORD:
       for (int i = 0; s && i < N_WORDS && n < max; i++) out[n++] = (menu_item_t){.kind = MENU_WORD_PICK, .session = si, .arg = i};
       break;
+    case MENU_LEVEL_NETWORK:
+    case MENU_LEVEL_FORGET:
+      n = network_menu_items(app, out, max);
+      break;
     default:  // HOME
       for (int i = 0; i < APP_MAX_SESSIONS && n < max; i++)
         if (app->sessions[i].used) out[n++] = (menu_item_t){.kind = MENU_SESSION, .session = i};
@@ -98,6 +108,12 @@ const char* menu_row_id(const menu_item_t* it) {
     case MENU_WORD_PICK:
       snprintf(buf, sizeof(buf), "word:%s", it->arg > 0 && it->arg < N_WORDS ? WORDS[it->arg] : "none");
       return buf;
+    case MENU_NET_STATUS: return "net:status";
+    case MENU_NET_WIFI: return "net:wifi";
+    case MENU_NET_SETUP: return "net:setup";
+    case MENU_NET_FORGET: return "net:forget";
+    case MENU_FORGET_NO: return "forget:no";
+    case MENU_FORGET_YES: return "forget:yes";
     default: break;
   }
   const app_def_t* a = apps_by_menu(it->kind);
@@ -127,7 +143,10 @@ int app_menu_path(const app_t* app, char (*out)[32], int max) {
     else if (level == MENU_LEVEL_SESSION) {
       const session_t* s = si >= 0 && si < APP_MAX_SESSIONS ? &app->sessions[si] : NULL;
       snprintf(out[d++], 32, "session:%.23s", s && s->used ? (s->project[0] ? s->project : s->id) : "?");
-    } else snprintf(out[d++], 32, "%s", level == MENU_LEVEL_MODE ? "mode" : "word");
+    } else snprintf(out[d++], 32, "%s", level == MENU_LEVEL_MODE      ? "mode"
+                                         : level == MENU_LEVEL_WORD    ? "word"
+                                         : level == MENU_LEVEL_NETWORK ? "network"
+                                                                       : "forget");
   }
   return d;
 }
@@ -167,7 +186,10 @@ static void push(app_t* app, menu_level_kind_t level, int si, const menu_item_t*
   LOG_I(TAG, "menu ↓ %s (depth %d)", path[d - 1], d);
 }
 
-static void pop(app_t* app) {
+void menu_pop(app_t* app);
+static void pop(app_t* app) { menu_pop(app); }
+
+void menu_pop(app_t* app) {
   if (!app->menu_depth) return;
   const menu_level_t* l = &app->menu_stack[--app->menu_depth];
   app->menu_level = l->kind;
@@ -202,6 +224,24 @@ void menu_open(app_t* app) {
   LOG_I(TAG, "menu open (%d items, cursor %d, from %s)", n, app->menu_cursor, app_view_name(app->menu_from));
 }
 
+void menu_open_network(app_t* app, menu_kind_t want) {
+  if (app->view != VIEW_MENU) {
+    view_t from = app->view;
+    menu_open(app);
+    if (from == VIEW_NET) app->menu_from = VIEW_HOME;  // ○ on HOME must not bounce back into NETWORK
+  } else {
+    reset_to_home(app);
+  }
+  menu_item_t net = {.kind = MENU_INFO_NETWORK, .session = -1}, w = {.kind = want, .session = -1};
+  show_level(app, MENU_LEVEL_HOME, -1, &net);  // HOME's cursor on NETWORK, for ○
+  push(app, MENU_LEVEL_NETWORK, -1, &w);
+}
+
+void menu_push_forget(app_t* app) {
+  menu_item_t no = {.kind = MENU_FORGET_NO, .session = -1};  // the safe answer is selected
+  push(app, MENU_LEVEL_FORGET, -1, &no);
+}
+
 // ○ on HOME: back to the screen the menu was opened from (an app opens again, e.g. PAIR CONTROLLER searches again).
 static void back_out(app_t* app, uint32_t now, fx_list_t* fx) {
   view_t to = app->menu_from;
@@ -223,6 +263,10 @@ static void choose(app_t* app, const menu_item_t* it, uint32_t now, fx_list_t* f
                      : NULL;
   if (a) {
     a->open(app, now, fx);
+    return;
+  }
+  if (is_network_kind(it->kind)) {
+    network_choose(app, it, now, fx);
     return;
   }
   if (it->kind != MENU_SESSION && !s) return;  // its session just ended (menu_forget_session already moved us)
@@ -315,6 +359,11 @@ static void row_look(const app_t* app, const menu_item_t* it, uint32_t now, char
     a->row(app, label, n, g, gc);
     return;
   }
+  if (is_network_kind(it->kind)) {
+    network_row_look(app, it, label, n, g, gc);
+    for (char* c = label; *c; c++) *c = (char)toupper((unsigned char)*c);
+    return;
+  }
   const session_t* s = it->session >= 0 && it->session < APP_MAX_SESSIONS ? &app->sessions[it->session] : NULL;
   *g = GLYPH_DOT;
   *gc = C_DIM;
@@ -383,7 +432,13 @@ void menu_render(const app_t* app, fb_t* fb, uint32_t now) {
   int right = waiting ? 64 - text_width(w) - 2 : 64;
   glyph_draw(fb, 0, 0, GLYPH_SPARK, C_ORANGE);
   const session_t* s = level_session(app);
-  if (app->menu_level == MENU_LEVEL_HOME || !s) {
+  if (app->menu_level == MENU_LEVEL_NETWORK || app->menu_level == MENU_LEVEL_FORGET) {
+    char title[48];
+    if (app->menu_level == MENU_LEVEL_NETWORK) snprintf(title, sizeof(title), "NETWORK");
+    else snprintf(title, sizeof(title), "FORGET WIFI?");  // the YES row names the network
+    for (char* c = title; *c; c++) *c = (char)toupper((unsigned char)*c);
+    text_draw_clip(fb, 7, 0, title, C_WHITE, 7, right);
+  } else if (app->menu_level == MENU_LEVEL_HOME || !s) {
     text_draw(fb, 7, 0, "HOME", C_WHITE);
   } else {
     char title[48];

@@ -35,7 +35,8 @@ static void error(fx_list_t* fx, uint32_t id, int status, const char* msg) {
   json_reply(fx, id, status, r);
 }
 
-// This Tidbyt's address as other computers should use it: the mDNS name, else the IP.
+// This Tidbyt's address as other computers should use it: its own mDNS name (claude-tidbyt-2374.local: unique, so
+// hooks never land on the other Tidbyt when two share a network), else the IP.
 static void base_url(const app_t* app, char* out, size_t n) {
   snprintf(out, n, "http://%s", app->net_host[0] ? app->net_host : app->net_ip[0] ? app->net_ip : "claude-tidbyt.local");
 }
@@ -62,11 +63,31 @@ static char* connect_md(const app_t* app) {
   return out;
 }
 
-static cJSON* home_json(const app_t* app) {
+// GET /api/v1/home: what the page shows anyone who can reach it. "via" = the link THIS request came over ("usb":
+// the USB bridge on the Mac; "network": WiFi or the simulator's HTTP), so the page can say which it is on.
+static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
   cJSON* r = cJSON_CreateObject();
   cJSON_AddStringToObject(r, "version", APP_VERSION);
+  cJSON* u = cJSON_AddObjectToObject(r, "unit");
+  cJSON_AddStringToObject(u, "id", app->unit_id);
+  cJSON_AddStringToObject(u, "name", app->unit_name);
+  cJSON_AddStringToObject(u, "host", app->net_host);    // its own .local name (unique)
+  cJSON_AddStringToObject(u, "alias", app->net_alias);  // "claude-tidbyt.local" while it holds it
+  cJSON_AddBoolToObject(u, "alias_taken", app->net_alias_taken);
+  net_mode_t m = app_net_mode(app);
+  char title[24], detail[128];
+  app_net_mode_text(app, " \xc2\xb7 ", title, sizeof(title), detail, sizeof(detail));  // " · "
+  cJSON* mo = cJSON_AddObjectToObject(r, "mode");
+  cJSON_AddStringToObject(mo, "id", app_net_mode_id(m));
+  cJSON_AddStringToObject(mo, "title", title);
+  cJSON_AddStringToObject(mo, "detail", detail);
+  cJSON_AddStringToObject(r, "via", req->trusted ? "usb" : "network");
+  char url[64] = "";  // where OTHER computers reach it ("" = they can't: USB only / setting up / connecting)
+  if (m == NET_MODE_WIFI && app->net_ip[0]) base_url(app, url, sizeof(url));
+  cJSON_AddStringToObject(r, "url", url);
   cJSON* w = cJSON_AddObjectToObject(r, "wifi");
   cJSON_AddStringToObject(w, "state", app->net_state);
+  cJSON_AddBoolToObject(w, "on", app->wifi_enabled);
   cJSON_AddStringToObject(w, "ip", app->net_ip);
   cJSON_AddStringToObject(w, "ssid", app->wifi_ssid);
   cJSON_AddStringToObject(w, "name", app->net_host);
@@ -87,6 +108,10 @@ static cJSON* home_json(const app_t* app) {
   cJSON* cs = cJSON_AddArrayToObject(r, "computers");  // names only, in slot order (index = slot rank)
   for (int i = 0; i < APP_MAX_CLIENTS; i++)
     if (app->clients[i].used) cJSON_AddItemToArray(cs, cJSON_CreateString(app->clients[i].name));
+  cJSON* seen = cJSON_AddArrayToObject(r, "computers_seen_s");  // same order: seconds since its last request, -1 never
+  for (int i = 0; i < APP_MAX_CLIENTS; i++)
+    if (app->clients[i].used)
+      cJSON_AddItemToArray(seen, cJSON_CreateNumber(app->client_seen[i] ? (double)((now - app->client_seen[i]) / 1000) : -1));
   cJSON* c = cJSON_AddObjectToObject(r, "controller");
   cJSON_AddBoolToObject(c, "connected", app->pad.connected);
   cJSON_AddStringToObject(c, "name", app->pad_name);
@@ -129,7 +154,7 @@ bool web_handle(app_t* app, const http_req_t* req, bool authed, uint32_t now, fx
     return true;
   }
   if (get && !strcmp(p, "/api/v1/home")) {
-    json_reply(fx, req->req_id, 200, home_json(app));
+    json_reply(fx, req->req_id, 200, home_json(app, req, now));
     return true;
   }
   if (!strcmp(p, "/api/v1/answer")) {

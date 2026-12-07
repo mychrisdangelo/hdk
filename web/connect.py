@@ -3,12 +3,16 @@
 
 Asks the Tidbyt to pair (you approve with ✕ on its controller), then writes Claude Code hooks (curl commands)
 into ~/.claude/settings.json (every project) or one project's .claude/settings.local.json. Standard library
-only. Never prints the token. Dry run unless --yes. --remove takes every Tidbyt hook off this computer (all
-settings files) and removes the computer from the Tidbyt's list.
-  curl -s http://claude-tidbyt.local/connect.py | python3 - --url http://claude-tidbyt.local --yes
+only. Never prints the token. Dry run unless --yes (--dry-run: the exact changes as a diff, key hidden, writes
+nothing, doesn't pair). --remove takes every Tidbyt hook off this computer (all settings files) and removes the
+computer from the Tidbyt's list. --status (read-only) lists the settings files with Tidbyt hooks, where they point,
+and whether that Tidbyt answers and still knows this computer.
+  curl -s http://claude-tidbyt-2374.local/connect.py | python3 - --url http://claude-tidbyt-2374.local --yes
+  … | python3 - --url http://claude-tidbyt-2374.local --dry-run   (show the changes, write nothing)
+  … | python3 - --status              (what is installed here, read-only)
   … | python3 - --remove --yes        (disconnect)
 """
-import argparse, json, os, re, shlex, shutil, socket, sys, tempfile, time, urllib.error, urllib.request
+import argparse, difflib, json, os, re, shlex, shutil, socket, sys, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
 
 STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop"]
@@ -188,6 +192,49 @@ def forget_me(url, token):
         log(f"couldn't reach the Tidbyt at {url} ({e}); remove this computer on its Admin page if it's still listed")
 
 
+REDACTED = "KEY-HIDDEN-made-when-you-press-X"  # stands in for the token in --dry-run output
+
+
+def show_diff(path, before, after):
+    """Unified diff of a settings file, as JSON text (keys never shown: they're redacted before this)."""
+    a = json.dumps(before, indent=2).splitlines() if before is not None else []
+    b = json.dumps(after, indent=2).splitlines()
+    print(f"\n--- {path} (now{'' if before is not None else ': does not exist'})\n+++ {path} (after)")
+    for line in list(difflib.unified_diff(a, b, lineterm="", n=1))[2:]:
+        print("  " + line)
+
+
+def status(files, home):
+    """Read-only: which settings files have Tidbyt hooks, where they point, is that Tidbyt there, does it know us."""
+    print("Tidbyt hooks on this computer (read-only check; nothing is changed):")
+    found = []
+    for f in files:
+        cfg = load(f)
+        if not cfg:
+            continue
+        pairs = found_tokens_and_urls(cfg)
+        n = sum(1 for gs in (cfg.get("hooks") or {}).values() for g in gs for h in g.get("hooks", []) if is_tidbyt(h))
+        if not n:
+            continue
+        print(f"  {f}: {n} Tidbyt hook(s)")
+        for url, tok in pairs:
+            found.append(url)
+            try:
+                h = get(url + "/api/v1/health", tok, timeout=4)
+                unit = h.get("unit") or "a Claude Tidbyt"
+                known = "knows this computer" if h.get("authed") else "does NOT know this computer any more (removed there): run --remove"
+                print(f"    → {url}: {unit} answers, {known}")
+            except (OSError, ValueError) as e:
+                print(f"    → {url}: not reachable ({getattr(e, 'reason', e)}); hooks fail silently until it is")
+    if not found:
+        print("  none: this computer is not connected to a Tidbyt")
+    cj = home / ".claude.json"
+    data = load(cj)
+    if isinstance(data, dict) and isinstance(data.get("mcpServers"), dict) and "tidbyt" in data["mcpServers"]:
+        print(f"  {cj}: an old Tidbyt MCP server entry (connect or --remove clears it)")
+    return found
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--url", default="http://claude-tidbyt.local")
@@ -197,12 +244,20 @@ def main():
     p.add_argument("--host", default=socket.gethostname().split(".")[0], help="name shown on the Tidbyt")
     p.add_argument("--yes", action="store_true", help="do it (default: dry run)")
     p.add_argument("--remove", action="store_true", help="disconnect: remove every Tidbyt hook on this computer")
+    p.add_argument("--dry-run", action="store_true", help="show the exact changes (diff, key hidden); write nothing, don't pair")
+    p.add_argument("--status", action="store_true", help="read-only: list Tidbyt hooks on this computer and check them")
     p.add_argument("--home", default=str(Path.home()), help=argparse.SUPPRESS)  # tests
     a = p.parse_args()
     base = a.url.rstrip("/")
     home = Path(a.home)
     files = tidbyt_files(home, [a.dir])
     path = files[0] if a.scope == "user" else Path(a.dir) / ".claude" / "settings.local.json"
+    if a.dry_run:
+        a.yes = False
+        log("dry run: nothing will be written")
+    if a.status:
+        status(files, home)
+        return
 
     if a.remove:
         print("Disconnect this computer from the Tidbyt:")
@@ -224,7 +279,7 @@ def main():
         sys.exit(f"[tidbyt-connect] no Tidbyt at {base} ({e}). Same network? Its address is on its screen (PS → NETWORK).")
     if health.get("name") != "claude-tidbyt" or not health.get("pair"):
         sys.exit(f"[tidbyt-connect] {base} is not a Claude Tidbyt that can pair (firmware too old?)")
-    log(f"found Claude Tidbyt {health.get('version')} at {base}")
+    log(f"found Claude Tidbyt {health.get('unit') or ''} {health.get('version')} at {base}")
 
     print(f"Connect '{a.host}' to the Tidbyt at {base}:")
     print(f"  {path}: Tidbyt hooks ({'every project' if a.scope == 'user' else 'this project'}), everything else kept")
@@ -238,7 +293,13 @@ def main():
             return
     drop_old_mcp(home, False)
     if not a.yes:
-        print("\nDry run: nothing changed. Add --yes to pair and connect.")
+        before = load(path)
+        after = json.loads(json.dumps(before or {}))
+        strip(after)
+        for ev, groups in hooks_config(base, a.host, REDACTED).items():
+            after.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
+        show_diff(path, before, after)
+        print("\nDry run: nothing changed, nothing paired. Run with --yes to pair (✕ on the Tidbyt) and write this.")
         return
 
     token = pair(base, a.host)

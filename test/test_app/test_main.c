@@ -405,7 +405,7 @@ static void test_circle_is_back_on_every_screen(void) {
   press(BTN_CIRCLE, 0);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // STOP CLAUDE? → Home, nothing stopped
   TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
-  static const menu_kind_t apps[] = {MENU_APP_SNAKE, MENU_APP_PAIR, MENU_INFO_NETWORK};
+  static const menu_kind_t apps[] = {MENU_APP_SNAKE, MENU_APP_PAIR};  // NETWORK: test_network_row_opens_the_network_level
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
   for (size_t i = 0; i < sizeof(apps) / sizeof(apps[0]); i++) {
     open_app(apps[i]);
@@ -1524,31 +1524,188 @@ static void test_dustrun_shows_the_bang_when_a_prompt_waits_and_switch_labels(vo
   render_golden("dustrun_app_title_switch");
 }
 
-// ================================================================ NETWORK (info only)
+// ================================================================ NETWORK (mode + WIFI ON/OFF, SET UP, FORGET)
 
-static void test_network_row_is_info_only(void) {
+// The device on WiFi, as the shell reports it.
+static void wifi_up(void) {
+  app_set_unit(&app, "2374");
+  app_set_setup(&app, "", "", "", "HomeNet", "", "");
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt-2374.local");
+  app_set_net_alias(&app, "claude-tidbyt.local", false);
+}
+
+static const char* menu_path_last(void) {
+  static char path[APP_MENU_DEPTH + 1][32];
+  int d = app_menu_path(&app, path, APP_MENU_DEPTH + 1);
+  return path[d - 1];
+}
+
+static void test_network_row_opens_the_network_level(void) {
   menu_item_t items[APP_MENU_MAX];
-  TEST_ASSERT_EQUAL_INT(7, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  int base = app_menu_items(&app, items, APP_MENU_MAX);  // sim / no WiFi: no NETWORK row
   app_set_network(&app, "joining", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(8, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[6].kind);
-  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
-  press(BTN_PS, 0);
-  press(BTN_UP, 0);  // wraps to the last row (Controller settings)…
-  press(BTN_UP, 0);  // …then NETWORK
-  TEST_ASSERT_EQUAL_INT(6, app.menu_cursor);
-  render_golden("claude_menu_network");
-  press(BTN_CROSS, 0);  // ✕ on NETWORK = info screen; never touches the radio or the controller
-  TEST_ASSERT_EQUAL(VIEW_NET, app.view);
+  TEST_ASSERT_EQUAL_INT(base + 1, app_menu_items(&app, items, APP_MENU_MAX));
+  wifi_up();
+  render_golden("claude_empty_wifi");  // boot screen: address to type into Claude, unit id in the footer
+  open_app(MENU_INFO_NETWORK);  // ✕ on NETWORK: its own menu level, never the radio or the controller
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_STRING("network", menu_path_last());
   TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));
   TEST_ASSERT_EQUAL_INT(0, count_fx(FX_BT_PAIR));
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(4, n);
+  TEST_ASSERT_EQUAL(MENU_NET_STATUS, items[0].kind);
+  TEST_ASSERT_EQUAL(MENU_NET_WIFI, items[1].kind);
+  TEST_ASSERT_EQUAL(MENU_NET_SETUP, items[2].kind);
+  TEST_ASSERT_EQUAL(MENU_NET_FORGET, items[3].kind);
+  TEST_ASSERT_EQUAL_INT(0, app.menu_cursor);  // on the status row
+  render_golden("network_menu");
+  press(BTN_CROSS, 0);  // ✕ on the status row: the details screen
+  TEST_ASSERT_EQUAL(VIEW_NET, app.view);
   render_golden("network_info");
   press(BTN_CROSS, 0);  // nothing to do here but go back
   TEST_ASSERT_EQUAL(VIEW_NET, app.view);
-  press(BTN_CIRCLE, 0);
+  press(BTN_CIRCLE, 0);  // ○ → the NETWORK level again
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_STRING("network", menu_path_last());
+  press(BTN_CIRCLE, 0);  // ○ → HOME, on the NETWORK row
+  TEST_ASSERT_EQUAL_STRING("home", menu_path_last());
+  n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[app_menu_resolve(&app, items, n)].kind);
+  press(BTN_CIRCLE, 0);  // ○ on HOME → out of the menu (not back into NETWORK)
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));
 }
+
+static void test_wifi_off_and_on_from_the_tidbyt(void) {
+  wifi_up();
+  open_app(MENU_INFO_NETWORK);
+  menu_select(MENU_NET_WIFI, -1);
+  render_golden("network_menu_wifi_on");
+  press(BTN_CROSS, 0);  // WIFI ON → OFF
+  TEST_ASSERT_EQUAL_INT(1, count_fx(FX_WIFI));
+  TEST_ASSERT_EQUAL(WIFI_OFF, last_fx(FX_WIFI)->wifi_op);
+  TEST_ASSERT_FALSE(app.wifi_enabled);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);  // stays on the row
+  app_set_network(&app, "off", "", "");  // the shell: radio off
+  app_set_net_alias(&app, "", false);
+  TEST_ASSERT_EQUAL(NET_MODE_USB, app_net_mode(&app));
+  render_golden("network_menu_usb_only");
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL(MENU_NET_WIFI, items[app_menu_resolve(&app, items, n)].kind);
+  menu_select(MENU_NET_STATUS, -1);
+  press(BTN_CROSS, 0);
+  render_golden("network_info_usb_only");
+  press(BTN_CIRCLE, 0);
+  menu_select(MENU_NET_WIFI, -1);
+  fx_free(&fx);
+  press(BTN_CROSS, 0);  // OFF → ON
+  TEST_ASSERT_EQUAL(WIFI_ON, last_fx(FX_WIFI)->wifi_op);
+  TEST_ASSERT_TRUE(app.wifi_enabled);
+}
+
+static void test_forget_wifi_asks_first(void) {
+  wifi_up();
+  open_app(MENU_INFO_NETWORK);
+  menu_select(MENU_NET_FORGET, -1);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("forget", menu_path_last());
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(2, n);
+  TEST_ASSERT_EQUAL(MENU_FORGET_NO, items[app_menu_resolve(&app, items, n)].kind);  // the safe answer is selected
+  render_golden("network_forget_confirm");
+  press(BTN_CROSS, 0);  // NO
+  TEST_ASSERT_EQUAL_STRING("network", menu_path_last());
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));
+  TEST_ASSERT_EQUAL_STRING("HomeNet", app.wifi_ssid);
+  menu_select(MENU_NET_FORGET, -1);
+  press(BTN_CROSS, 0);
+  press(BTN_CIRCLE, 0);  // ○ on the confirm = no
+  TEST_ASSERT_EQUAL_STRING("network", menu_path_last());
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));
+  menu_select(MENU_NET_FORGET, -1);
+  press(BTN_CROSS, 0);
+  menu_select(MENU_FORGET_YES, -1);
+  press(BTN_CROSS, 0);  // YES
+  TEST_ASSERT_EQUAL_INT(1, count_fx(FX_WIFI));
+  TEST_ASSERT_EQUAL(WIFI_FORGET, last_fx(FX_WIFI)->wifi_op);
+  TEST_ASSERT_NULL(last_fx(FX_WIFI)->body);  // no password travels
+  TEST_ASSERT_EQUAL_STRING("", app.wifi_ssid);
+  TEST_ASSERT_EQUAL_STRING("network", menu_path_last());
+  n = app_menu_items(&app, items, APP_MENU_MAX);  // nothing saved, WiFi on: status + SET UP WIFI
+  TEST_ASSERT_EQUAL_INT(2, n);
+  TEST_ASSERT_EQUAL(MENU_NET_SETUP, items[1].kind);
+}
+
+static void test_set_up_wifi_from_the_network_menu(void) {
+  app_set_network(&app, "off", "", "");
+  open_app(MENU_INFO_NETWORK);
+  menu_select(MENU_NET_SETUP, -1);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);
+  TEST_ASSERT_EQUAL(WIFI_SETUP_ON, last_fx(FX_WIFI)->wifi_op);
+  press(BTN_CIRCLE, 0);  // ○ closes setup → back on the NETWORK level, on SET UP WIFI
+  TEST_ASSERT_EQUAL(WIFI_SETUP_OFF, last_fx(FX_WIFI)->wifi_op);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_STRING("network", menu_path_last());
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL(MENU_NET_SETUP, items[app_menu_resolve(&app, items, n)].kind);
+}
+
+static void test_mode_strings_say_who_can_connect(void) {
+  char t[24], d[128];
+  app_net_mode_text(&app, " - ", t, sizeof(t), d, sizeof(d));  // no WiFi in this build (plain sim)
+  TEST_ASSERT_EQUAL(NET_MODE_NONE, app_net_mode(&app));
+  TEST_ASSERT_EQUAL_STRING("none", app_net_mode_id(app_net_mode(&app)));
+  TEST_ASSERT_EQUAL_STRING("Simulator", t);
+  wifi_up();
+  app_net_mode_text(&app, " · ", t, sizeof(t), d, sizeof(d));
+  TEST_ASSERT_EQUAL_STRING("wifi", app_net_mode_id(app_net_mode(&app)));
+  TEST_ASSERT_EQUAL_STRING("WiFi", t);
+  TEST_ASSERT_EQUAL_STRING("HomeNet · open to computers on this network", d);
+  app_set_network(&app, "joining", "", "claude-tidbyt-2374.local");
+  app_net_mode_text(&app, " · ", t, sizeof(t), d, sizeof(d));
+  TEST_ASSERT_EQUAL_STRING("HomeNet · connecting...", d);
+  app_set_network(&app, "off", "", "");
+  app_set_wifi_enabled(&app, false);
+  app_net_mode_text(&app, " · ", t, sizeof(t), d, sizeof(d));
+  TEST_ASSERT_EQUAL_STRING("usb", app_net_mode_id(app_net_mode(&app)));
+  TEST_ASSERT_EQUAL_STRING("USB only", t);
+  TEST_ASSERT_EQUAL_STRING("this Mac (bridge) · for debugging · WiFi is off", d);
+  app_set_wifi_enabled(&app, true);
+  app_set_setup(&app, "", "", "", "", "", "");
+  app_net_mode_text(&app, " · ", t, sizeof(t), d, sizeof(d));
+  TEST_ASSERT_EQUAL_STRING("this Mac (bridge) · for debugging · no WiFi set up", d);
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "", "");
+  app_set_network(&app, "setup", "", "");
+  app_net_mode_text(&app, " · ", t, sizeof(t), d, sizeof(d));
+  TEST_ASSERT_EQUAL_STRING("setup", app_net_mode_id(app_net_mode(&app)));
+  TEST_ASSERT_EQUAL_STRING("Setting up WiFi", t);
+  TEST_ASSERT_NOT_NULL(strstr(d, "CLAUDE-TIDBYT-2374"));
+  TEST_ASSERT_NULL(strstr(d, "48271936"));  // the setup password is only on the LEDs
+  char small[8];  // tiny buffers truncate, never overflow
+  app_net_mode_text(&app, " · ", small, sizeof(small), small, sizeof(small));
+  TEST_ASSERT_TRUE(strlen(small) < sizeof(small));
+}
+
+static void test_unit_name_shows_where_two_tidbyts_could_be_confused(void) {
+  TEST_ASSERT_EQUAL_STRING("TIDBYT", app.unit_name);  // unknown unit
+  app_set_unit(&app, "2374");
+  TEST_ASSERT_EQUAL_STRING("TIDBYT 2374", app.unit_name);
+  app_set_unit(&app, "ABCDEFGHIJKLMNOPQRSTUVWXYZ");  // hostile / too long: clipped, never overflows
+  TEST_ASSERT_TRUE(strlen(app.unit_name) < sizeof(app.unit_name));
+  app_set_unit(&app, "2374");
+  app_set_network(&app, "off", "", "");
+  render_golden("claude_empty_usb_only_unit");  // idle screen: USB ONLY + unit id in the footer
+  snprintf(app.token, sizeof(app.token), "dev");
+  send("POST", "/api/v1/pair", "{\"name\":\"Chriss-MacBook-Air\"}", NULL, NULL, false, false);
+  TEST_ASSERT_TRUE(app.pair.state == PAIR_WAITING);
+  render_golden("connect_request_unit");  // header TIDBYT 2374, CONNECT <NAME>?
+}
+
 
 // ================================================================ golden frames (time fixed at t=0)
 
@@ -1698,7 +1855,12 @@ int main(void) {
   RUN_TEST(test_dustrun_drives_from_the_held_controller_and_rumbles_on_a_hit);
   RUN_TEST(test_dustrun_time_up_rumbles_and_the_menu_starts_a_new_race);
   RUN_TEST(test_dustrun_shows_the_bang_when_a_prompt_waits_and_switch_labels);
-  RUN_TEST(test_network_row_is_info_only);
+  RUN_TEST(test_network_row_opens_the_network_level);
+  RUN_TEST(test_wifi_off_and_on_from_the_tidbyt);
+  RUN_TEST(test_forget_wifi_asks_first);
+  RUN_TEST(test_set_up_wifi_from_the_network_menu);
+  RUN_TEST(test_mode_strings_say_who_can_connect);
+  RUN_TEST(test_unit_name_shows_where_two_tidbyts_could_be_confused);
   // goldens
   RUN_TEST(test_golden_home_permission_question_menu);
   RUN_TEST(test_golden_wait_for_me_quick_replies_edits_focus);

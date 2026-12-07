@@ -2,6 +2,7 @@
 // they never block and report side effects through fx_list_t for the shell to execute.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "core/fx.h"
@@ -113,20 +114,24 @@ typedef enum {
   MENU_SESSION_OPEN, MENU_SESSION_STOP, MENU_SESSION_MODE, MENU_SESSION_WORD,
   // MODE / WORD pickers (arg = index into the list)
   MENU_MODE_PICK, MENU_WORD_PICK,
+  // NETWORK's submenu (core/apps/network.c): how this Tidbyt is reachable + WiFi on/off, set up, forget
+  MENU_NET_STATUS, MENU_NET_WIFI, MENU_NET_SETUP, MENU_NET_FORGET,
+  // FORGET WIFI? confirm
+  MENU_FORGET_NO, MENU_FORGET_YES,
 } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // the session this row is about (-1: none)
   int arg;      // MENU_MODE_PICK / MENU_WORD_PICK: which entry
 } menu_item_t;
-typedef enum { MENU_LEVEL_HOME, MENU_LEVEL_SESSION, MENU_LEVEL_MODE, MENU_LEVEL_WORD } menu_level_kind_t;
+typedef enum { MENU_LEVEL_HOME, MENU_LEVEL_SESSION, MENU_LEVEL_MODE, MENU_LEVEL_WORD, MENU_LEVEL_NETWORK, MENU_LEVEL_FORGET } menu_level_kind_t;
 typedef struct {     // a parent level, saved while you're in a submenu
   uint8_t kind;      // menu_level_kind_t
   int8_t session;    // SESSION / MODE / WORD levels: whose
   int cursor, sel_at;
   menu_item_t sel;
 } menu_level_t;
-#define APP_MENU_DEPTH 3                  // HOME → session → MODE / WORD
+#define APP_MENU_DEPTH 3                  // HOME → session → MODE / WORD · HOME → NETWORK → FORGET WIFI?
 #define APP_MENU_MAX (APP_MAX_SESSIONS + 9)  // the longest level: sessions + the apps (apps/registry.c)
 
 typedef struct {
@@ -165,6 +170,7 @@ typedef struct {
   bool forget_armed;   // VIEW_PAIR: △ pressed once; △ again forgets every controller
   uint32_t forgot_at;  // when pairings were last forgotten (screen confirms for a few seconds)
   client_t clients[APP_MAX_CLIENTS];  // approved computers (shell loads them at boot)
+  uint32_t client_seen[APP_MAX_CLIENTS];  // RAM only (not in the NVS blob): last request with its token, ms; 0 = not since boot
   uint32_t client_seq;
   pair_req_t pair;     // connect request in flight (drawn on top of everything while waiting)
   int computers_cursor;  // VIEW_COMPUTERS selection
@@ -180,7 +186,14 @@ typedef struct {
   // Network, kept fresh by the shell. net_state "" = this build/sim has no WiFi (no NETWORK row, no IP shown).
   char net_state[12];  // "off" | "joining" | "up" | "setup" (the Tidbyt's own setup network is on)
   char net_ip[16];     // dotted quad while up, else ""
-  char net_host[32];   // mDNS name, e.g. "claude-tidbyt.local"
+  char net_host[40];   // this unit's own mDNS name, e.g. "claude-tidbyt-2374.local" (unique: use it in hooks)
+  char net_alias[32];  // "claude-tidbyt.local" while this unit also holds the friendly name, else ""
+  bool net_alias_taken;  // another Tidbyt on the network answers claude-tidbyt.local (mDNS probe lost)
+  bool wifi_enabled;   // WIFI ON/OFF in NETWORK (NVS on the device); off = USB only, radio free for Bluetooth
+  // This unit's identity: the last 4 hex digits of its MAC (like the setup network CLAUDE-TIDBYT-2374).
+  // "" = unknown (tests, plain sim). app_set_unit fills the derived names.
+  char unit_id[8];     // "2374"
+  char unit_name[20];  // "TIDBYT 2374" (just "TIDBYT" when unknown)
   // WiFi setup (§4c). The password typed on the setup page is never stored here: it goes straight to an
   // FX_WIFI effect and the shell's network code (NVS), and is never logged or returned.
   char wifi_ssid[33];  // network the Tidbyt is set up to join ("" = none saved)
@@ -266,6 +279,29 @@ void app_wifi_setup(app_t* app, bool on, fx_list_t* fx);
 // Setup page: join this network. Emits FX_WIFI(WIFI_JOIN) with the password (not kept in app_t).
 void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t* fx);
 const char* app_view_name(view_t v);
+
+// ---- unit identity + connection mode (core/apps/network.c)
+// Shell → app at boot: this unit's id (4 hex digits of its MAC). Fills unit_id / unit_name.
+void app_set_unit(app_t* app, const char* id);
+// Shell → app: the friendly name claude-tidbyt.local — alias = "claude-tidbyt.local" while this unit holds it,
+// "" otherwise; taken = another Tidbyt holds it (mDNS conflict lost).
+void app_set_net_alias(app_t* app, const char* alias, bool taken);
+// Shell → app: the saved WIFI ON/OFF setting.
+void app_set_wifi_enabled(app_t* app, bool on);
+// NETWORK menu: WIFI ON / OFF (FX_WIFI WIFI_ON / WIFI_OFF; the shell saves it) and FORGET WIFI (WIFI_FORGET).
+void app_wifi_enable(app_t* app, bool on, fx_list_t* fx);
+void app_wifi_forget(app_t* app, fx_list_t* fx);
+// How computers reach this Tidbyt right now — one mode, shown on the NETWORK screens and the web page:
+//   NONE  this build has no WiFi (the plain simulator: direct HTTP)
+//   WIFI  WiFi on with a saved network (up, or connecting): open to computers on that network
+//   USB   WiFi off or never set up: only the Mac on the USB cable (bridge), for debugging
+//   SETUP the Tidbyt's own setup network is on
+typedef enum { NET_MODE_NONE, NET_MODE_WIFI, NET_MODE_USB, NET_MODE_SETUP } net_mode_t;
+net_mode_t app_net_mode(const app_t* app);
+const char* app_net_mode_id(net_mode_t m);  // "none" / "wifi" / "usb" / "setup"
+// The mode in words: title ("WiFi", "USB only", "Setting up WiFi", "Simulator") and detail
+// ("HomeNet · open to computers on this network"), parts joined with `sep` (" · " on the web, " - " on the LEDs).
+void app_net_mode_text(const app_t* app, const char* sep, char* title, size_t tn, char* detail, size_t dn);
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
 int app_session_count(const app_t* app);

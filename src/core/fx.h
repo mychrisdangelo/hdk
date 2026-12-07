@@ -10,6 +10,7 @@
 //                    body/body_len (owned)          its transport (USB tether / WiFi)      response / tether line
 //   FX_PAD           r g b rumble_ms                lightbar colour (+ rumble) on the pad  logs it
 //   FX_WIFI          wifi_op ssid body=password     net_setup / net_join (NVS on success)  fake network
+//                    (WIFI_ON/OFF/FORGET)           net_enable / net_forget (NVS)
 //   FX_BT_PAIR       on (rumble_ms != 0)            PAIR CONTROLLER open/closed → sync_net  logs it
 //                                                   (the radio rule decides the BT search)
 //   FX_BT_FORGET     —                              delete every controller bond           logs it
@@ -27,7 +28,9 @@
 #include <stdint.h>
 
 typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT, FX_DISPLAY } fx_kind_t;
-typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
+// WIFI_ON / WIFI_OFF: the NETWORK menu's WIFI ON/OFF (saved; off = USB only, radio off). WIFI_FORGET: erase the
+// saved network (and ignore one baked in from .env) → USB only until set up again. Never from the LAN.
+typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN, WIFI_ON, WIFI_OFF, WIFI_FORGET } wifi_op_t;
 typedef struct {
   fx_kind_t kind;
   // FX_REPLY

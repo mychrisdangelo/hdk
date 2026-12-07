@@ -18,3 +18,5 @@ int pair_client_for_token(const app_t* app, const char* token);  // index, or -1
 int pair_client_count(const app_t* app);
 void pair_forget(app_t* app, int idx, fx_list_t* fx);
 void pair_load(app_t* app, const client_t* clients, int n);  // shell, at boot
+// A request carried this token: if it is an approved computer, remember when (the web page's "last seen").
+void pair_touch(app_t* app, const char* token, uint32_t now);
