@@ -5,6 +5,7 @@
 #include "core/app_internal.h"
 #include "core/jsontrim.h"
 #include "core/pairing.h"
+#include "core/ui/text.h"
 
 #define PERM_EXTRA "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}"
 
@@ -2185,6 +2186,49 @@ static void test_unit_name_shows_where_two_tidbyts_could_be_confused(void) {
 }
 
 
+// No controller: the first screens point at the web page's Remote (its address), and the Remote drives the Tidbyt
+// through POST /api/v1/input, holds included (games thrust while a page button is held, and let go by themselves).
+static void test_no_controller_screens_point_at_the_web_remote(void) {
+  app_set_network(&app, "up", "192.168.4.96", "claude-tidbyt-2478.local");
+  TEST_ASSERT_FALSE(app.pad.connected);
+  { fb_t fb; app_render(&app, &fb, 6200); golden_check(&fb, "claude_empty_no_controller"); }     // "NO CONTROLLER? OPEN"
+  { fb_t fb; app_render(&app, &fb, 10200); golden_check(&fb, "claude_empty_no_controller_url"); } // "HTTP://192.168..."
+  // the power-on pairing ticker scrolls past its instructions to the address: time the frame from the text widths
+  const char* lead = "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC   ";
+  int tw = text_width(lead) + text_width("NO CONTROLLER? OPEN HTTP://192.168.4.96");
+  uint32_t cycle = TICKER_PAUSE_MS + (uint32_t)(tw + TICKER_GAP) * TICKER_STEP_MS, t0 = cycle * 8;
+  app_boot_window(&app, t0, 30000, true);
+  { fb_t fb; app_render(&app, &fb, t0 + TICKER_PAUSE_MS + (uint32_t)text_width(lead) * TICKER_STEP_MS);
+    golden_check(&fb, "boot_pairing_no_controller_url"); }
+}
+
+static void test_web_remote_presses_and_holds(void) {
+  now = 50000;
+  // a momentary press, as before
+  TEST_ASSERT_EQUAL_INT(200, status_of(request("POST", "/api/v1/input", "{\"button\":\"ps\"}", NULL)));
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  request("POST", "/api/v1/input", "{\"button\":\"circle\"}", NULL);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  // down = a press that stays held; hold refreshes it; up lets go
+  TEST_ASSERT_EQUAL_INT(200, status_of(request("POST", "/api/v1/input", "{\"button\":\"r2\",\"action\":\"down\"}", NULL)));
+  TEST_ASSERT_EQUAL_HEX32(BTN_R2, app_held_roles(&app, 50100));
+  TEST_ASSERT_EQUAL_HEX32(0, app_held_roles(&app, 50000 + APP_REMOTE_HOLD_MS));  // the page went quiet: let go
+  now = 50500;
+  request("POST", "/api/v1/input", "{\"button\":\"r2\",\"action\":\"hold\"}", NULL);
+  TEST_ASSERT_EQUAL_HEX32(BTN_R2, app_held_roles(&app, 50000 + APP_REMOTE_HOLD_MS));  // refreshed
+  now = 50600;
+  request("POST", "/api/v1/input", "{\"button\":\"up\",\"action\":\"down\"}", NULL);
+  TEST_ASSERT_EQUAL_HEX32(BTN_R2 | BTN_UP, app_held_roles(&app, 50700));
+  now = 50800;
+  request("POST", "/api/v1/input", "{\"button\":\"r2\",\"action\":\"up\"}", NULL);
+  TEST_ASSERT_EQUAL_HEX32(BTN_UP, app_held_roles(&app, 50900));
+  request("POST", "/api/v1/input", "{\"button\":\"up\",\"action\":\"up\"}", NULL);
+  TEST_ASSERT_EQUAL_HEX32(0, app_held_roles(&app, 50900));
+  // bad input
+  TEST_ASSERT_EQUAL_INT(400, status_of(request("POST", "/api/v1/input", "{\"button\":\"cross\",\"action\":\"wiggle\"}", NULL)));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request("POST", "/api/v1/input", "{\"button\":\"jump\"}", NULL)));
+}
+
 // ================================================================ golden frames (time fixed at t=0)
 
 static void test_golden_home_permission_question_menu(void) {
@@ -2616,6 +2660,8 @@ int main(void) {
   RUN_TEST(test_mode_strings_say_who_can_connect);
   RUN_TEST(test_unit_name_shows_where_two_tidbyts_could_be_confused);
   // goldens
+  RUN_TEST(test_no_controller_screens_point_at_the_web_remote);
+  RUN_TEST(test_web_remote_presses_and_holds);
   RUN_TEST(test_golden_home_permission_question_menu);
   RUN_TEST(test_golden_next_quick_replies_edits_focus);
   RUN_TEST(test_exit_plan_mode_allow_echoes_the_whole_plan);

@@ -44,11 +44,9 @@ static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
 static void tick(app_t* app, uint32_t now, fx_list_t* fx) {
   // Hold to burn: a real controller reports what is held (roles, through its face layout) + the left stick.
   // Keyboard / API presses carry no release, so the game pulses them instead (held 0).
-  uint32_t held = 0;
+  uint32_t held = app_held_roles(app, now);  // the controller's + the web Remote's
   int stick = 0;
   if (app->pad.connected) {
-    pad_kind_t k = app_pad_kind(app);
-    held = padmap_to_roles(k, app_face_layout(app, k), app->pad.buttons);
     stick = app->pad.lx < -PAD_AXIS_MAX / 2 ? -1 : app->pad.lx > PAD_AXIS_MAX / 2 ? 1 : 0;
   }
   lander_set_held(&app->lander, held, stick, now);
