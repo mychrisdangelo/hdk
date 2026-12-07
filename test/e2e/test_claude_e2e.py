@@ -177,7 +177,7 @@ def test_focus_skill_sets_the_word(sim, workdir):
     """/tidbyt-focus tests → the skill finds the Tidbyt URL in the project's hooks and labels THIS session."""
     (workdir / ".claude" / "skills").mkdir(parents=True)
     shutil.copytree(ROOT / ".claude" / "skills" / "tidbyt-focus", workdir / ".claude" / "skills" / "tidbyt-focus")
-    (workdir / ".claude" / "settings.local.json").write_text(json.dumps(hooks_config(sim.base, "e2e-mac", token=False)))
+    (workdir / ".claude" / "settings.local.json").write_text(json.dumps(hooks_config(sim.base, "e2e-mac", token=sim.token or False)))
     proc = subprocess.Popen([CLAUDE, "-p", "/tidbyt-focus tests", "--allowedTools", "Bash", "--model", MODEL,
                              "--output-format", "json"], cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     seen = None  # watch while it runs: `claude -p` ends its session (SessionEnd) when it exits

@@ -16,12 +16,32 @@ Requested word: $ARGUMENTS
    (the Tidbyt goes back to its spinner words). Keep it short: the device shows at most 16 characters, upper case.
 2. **No URL above?** Tell the user this session isn't connected to a Tidbyt (the `tidbyt-connect` skill sets
    that up) and stop.
-3. **Send it** (one Bash call; include the token header only if `$TIDBYT_TOKEN` is set):
+3. **Send it** with this one Bash call (replace `WORD` only). It reads the Tidbyt URL and token from the same
+   hook settings at run time, so the token is never printed or shown:
    ```
-   curl -sS -m 5 -X POST "<URL>/api/v1/focus" -H 'Content-Type: application/json' \
-     ${TIDBYT_TOKEN:+-H "X-Tidbyt-Token: $TIDBYT_TOKEN"} \
-     -d '{"session_id":"<this session>","label":"<WORD>"}'
+   python3 - "WORD" <<'PY'
+   import json, os, sys, urllib.request
+   files = ["${CLAUDE_PROJECT_DIR}/.claude/settings.local.json", "${CLAUDE_PROJECT_DIR}/.claude/settings.json",
+            os.path.expanduser("~/.claude/settings.json")]
+   for f in files:
+       try: hooks = json.load(open(f)).get("hooks", {})
+       except Exception: continue
+       for group in hooks.get("PermissionRequest", []):
+           for h in group.get("hooks", []):
+               if h.get("url", "").endswith("/hooks/decide"):
+                   base, hdr = h["url"][: -len("/hooks/decide")], dict(h.get("headers", {}))
+                   tok = hdr.get("X-Tidbyt-Token", "")
+                   if tok.startswith("$"): tok = os.environ.get(tok.lstrip("${").rstrip("}"), "")
+                   req = urllib.request.Request(base + "/api/v1/focus", method="POST",
+                       data=json.dumps({"session_id": "${CLAUDE_SESSION_ID}", "label": sys.argv[1]}).encode(),
+                       headers={"Content-Type": "application/json", **({"X-Tidbyt-Token": tok} if tok else {})})
+                   try: print(urllib.request.urlopen(req, timeout=5).read().decode())
+                   except urllib.error.HTTPError as e: print("HTTP", e.code, e.read().decode()[:200])
+                   except OSError as e: print("unreachable:", e)
+                   sys.exit()
+   print("not connected")
+   PY
    ```
 4. **Report** in one line: `{"ok":true,"focus":"TESTS"}` → "The Tidbyt now shows TESTS for this session."
-   Anything else (no answer, 401, 404) → say what came back; a 404 means the Tidbyt's firmware is older than
-   this feature.
+   Anything else → say what came back: `unreachable` = the Tidbyt is off or not on this network; `HTTP 401` =
+   the token in the hooks is out of date (re-run `tidbyt-connect`); `HTTP 404` = the Tidbyt's firmware predates this feature.
