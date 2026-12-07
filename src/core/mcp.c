@@ -125,7 +125,7 @@ static char* tools_call(app_t* app, const char* host, const cJSON* id, const cJS
   if (!name) return rpc_error(id, -32602, "tools/call needs a tool name");
   LOG_I(TAG, "tools/call %s (host %s)", name, host[0] ? host : "-");
   if (!strcmp(name, "status")) {
-    char text[1536];
+    static char text[1536];  // static: keep the shell task's stack small
     status_text(app, text, sizeof(text));
     return tool_result(id, text, 0);
   }
