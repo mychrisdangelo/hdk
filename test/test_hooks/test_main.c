@@ -146,8 +146,93 @@ static void test_parse_mode_and_background_tasks(void) {
   free(b);
 }
 
+static hook_t parse_str(const char* body) {
+  hook_t h;
+  const char* err = NULL;
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, hook_parse(body, strlen(body), &h, &err), err ? err : "");
+  return h;
+}
+
+static void test_parse_summary_only_when_it_adds_something(void) {
+  hook_t h = parse_str("{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s\",\"tool_name\":\"Bash\","
+                       "\"tool_input\":{\"command\":\"ls\",\"description\":\"ls\"}}");
+  TEST_ASSERT_EQUAL_STRING("ls", h.detail);
+  TEST_ASSERT_EQUAL_STRING("", h.summary);  // same as the command: nothing to add
+  hook_free(&h);
+  h = parse_str("{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s\",\"tool_name\":\"Write\","
+                "\"tool_input\":{\"file_path\":\"/a/b/notes.txt\",\"content\":\"x\"}}");
+  TEST_ASSERT_EQUAL_STRING("notes.txt", h.detail);  // file paths: the basename is what fits
+  hook_free(&h);
+  h = parse_str("{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s\",\"tool_name\":\"mcp__x__y\","
+                "\"tool_input\":{\"n\":1,\"weird_key\":\"first string wins\"}}");
+  TEST_ASSERT_EQUAL_STRING("first string wins", h.detail);  // unknown tools: first string field
+  hook_free(&h);
+}
+
+static void test_parse_caps_questions_options_and_lengths(void) {
+  char body[4096] = "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s\",\"tool_name\":\"AskUserQuestion\","
+                    "\"tool_input\":{\"questions\":[";
+  for (int q = 0; q < 6; q++) {
+    strcat(body, q ? ",{" : "{");
+    strcat(body, "\"question\":\"Q?\",\"header\":\"a header much longer than the screen\",\"options\":[");
+    for (int o = 0; o < 6; o++)
+      strcat(body, o ? ",{\"label\":\"an option label that is far too long for the display\"}" : "{\"label\":\"A\"}");
+    strcat(body, "]}");
+  }
+  strcat(body, "]}}");
+  hook_t h = parse_str(body);
+  TEST_ASSERT_EQUAL_INT(HOOK_MAX_QUESTIONS, h.n_questions);
+  TEST_ASSERT_EQUAL_INT(HOOK_MAX_OPTIONS, h.questions[3].n_options);
+  TEST_ASSERT_EQUAL_INT(sizeof(h.questions[0].header) - 1, strlen(h.questions[0].header));
+  TEST_ASSERT_EQUAL_INT(sizeof(h.questions[0].options[1]) - 1, strlen(h.questions[0].options[1]));
+  hook_free(&h);
+}
+
+static void test_reply_question_keeps_quotes_and_unicode_intact(void) {
+  const char* input = "{\"questions\":[{\"question\":\"Say \\\"hi\\\" \\u2014 \\u00fcn\\u00efcode?\",\"options\":[]}],"
+                      "\"answers\":{\"stale\":\"x\"}}";
+  const char* answers[] = {"a \"b\" \\ c"};
+  char* s = hook_reply_question(input, answers, 1);
+  cJSON* r = cJSON_Parse(s);
+  TEST_ASSERT_NOT_NULL(r);
+  cJSON* ans = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "updatedInput"), "answers");
+  TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(ans));  // stale answers from the input are replaced
+  TEST_ASSERT_EQUAL_STRING("a \"b\" \\ c", cJSON_GetObjectItem(ans, "Say \"hi\" \xe2\x80\x94 \xc3\xbc" "n\xc3\xaf" "code?")->valuestring);
+  cJSON_Delete(r);
+  free(s);
+  TEST_ASSERT_NULL(hook_reply_question("{not json", answers, 1));  // caller falls back to {}
+}
+
+static void test_reply_stop_and_continue_shapes(void) {
+  char* s = hook_reply_stop(HOOK_POST_TOOL_USE, "why");
+  cJSON* r = cJSON_Parse(s);
+  TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(r, "continue")));
+  TEST_ASSERT_EQUAL_STRING("why", cJSON_GetObjectItem(r, "stopReason")->valuestring);
+  TEST_ASSERT_NULL(cJSON_GetObjectItem(r, "hookSpecificOutput"));  // only PreToolUse also denies the tool
+  cJSON_Delete(r);
+  free(s);
+  s = hook_reply_continue("Run the \"tests\"");
+  r = cJSON_Parse(s);
+  TEST_ASSERT_EQUAL_STRING("block", cJSON_GetObjectItem(r, "decision")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("Run the \"tests\"", cJSON_GetObjectItem(r, "reason")->valuestring);
+  cJSON_Delete(r);
+  free(s);
+  s = hook_reply_permission_deny(NULL, true);
+  TEST_ASSERT_NOT_NULL(strstr(s, "\"interrupt\":true"));
+  TEST_ASSERT_NOT_NULL(strstr(s, "\"message\":"));  // always says why
+  free(s);
+  s = hook_reply_permission_allow("[not json");  // a broken rule never blocks the allow
+  TEST_ASSERT_NOT_NULL(strstr(s, "\"behavior\":\"allow\""));
+  TEST_ASSERT_NULL(strstr(s, "updatedPermissions"));
+  free(s);
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_parse_summary_only_when_it_adds_something);
+  RUN_TEST(test_parse_caps_questions_options_and_lengths);
+  RUN_TEST(test_reply_question_keeps_quotes_and_unicode_intact);
+  RUN_TEST(test_reply_stop_and_continue_shapes);
   RUN_TEST(test_parse_common_fields);
   RUN_TEST(test_parse_details_per_event);
   RUN_TEST(test_parse_permission_keeps_suggestions);

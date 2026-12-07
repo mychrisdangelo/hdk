@@ -41,6 +41,9 @@ def test_unauthenticated_hooks_are_refused_at_once_and_never_shown(net):
     ("GET", "/api/v1/state", None),
     ("GET", "/api/v1/screen.ppm", None),
     ("POST", "/api/v1/reset", b""),
+    ("POST", "/api/v1/focus", b'{"session_id":"s","label":"x"}'),
+    ("POST", "/mcp", b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'),
+    ("GET", "/api/v1/wifi", None),
 ])
 def test_control_endpoints_need_the_token(net, method, path, body):
     assert net.request(method, path, body, token=None)[0] == 401
