@@ -557,10 +557,10 @@ def cmd_screen(a: argparse.Namespace) -> None:
 def cmd_display(a: argparse.Namespace) -> None:
     """This unit's LED colour order over USB: some Gen1 panels have green and blue swapped (orange looks purple)."""
     import json
-    if a.swap_gb is None:
+    if a.order is None:
         st, _, out = tether_request("GET", "/api/v1/display")
     else:
-        st, _, out = tether_request("POST", "/api/v1/display", body=json.dumps({"swap_gb": a.swap_gb == "on"}).encode())
+        st, _, out = tether_request("POST", "/api/v1/display", body=json.dumps({"order": a.order}).encode())
     print(out.decode(errors="replace"))
     if st != 200:
         sys.exit(1)
@@ -1064,8 +1064,10 @@ def main() -> None:
     br.add_argument("bridge_args", nargs=argparse.REMAINDER); br.set_defaults(fn=cmd_bridge)
     he = sub.add_parser("health"); he.add_argument("--host"); he.add_argument("--serial", action="store_true")
     he.set_defaults(fn=cmd_health)
-    dp = sub.add_parser("display", help="this unit's LED colour order over USB (green/blue swapped panels)")
-    dp.add_argument("--swap-gb", choices=["on", "off"]); dp.set_defaults(fn=cmd_display)
+    dp = sub.add_parser("display", help="this unit's LED colour order over USB (panels wired differently)")
+    dp.add_argument("--order", choices=["rgb", "rbg", "grb", "gbr", "brg", "bgr"],
+                    help="which colour each panel wire gets: rgb = normal; brg fixes orange-shows-purple panels")
+    dp.set_defaults(fn=cmd_display)
     a = p.parse_args()
     log.info("tb %s", " ".join(sys.argv[1:]))
     if a.cmd in PORT_COMMANDS:

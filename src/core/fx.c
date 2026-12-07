@@ -69,9 +69,11 @@ void fx_pad_layout(fx_list_t* fx, uint8_t pad_kind, uint8_t face_layout) {
   f->face_layout = face_layout;
 }
 
-void fx_display(fx_list_t* fx, bool swap_gb) {
+const char* const DISPLAY_ORDERS[DISPLAY_ORDER_COUNT] = {"rgb", "rbg", "grb", "gbr", "brg", "bgr"};
+
+void fx_display(fx_list_t* fx, uint8_t order) {
   fx_t* f = fx_slot(fx, FX_DISPLAY);
-  if (f) f->swap_gb = swap_gb;
+  if (f) f->display_order = order;
 }
 
 void fx_wifi(fx_list_t* fx, wifi_op_t op, const char* ssid, const char* password) {

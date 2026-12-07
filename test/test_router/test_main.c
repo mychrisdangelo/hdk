@@ -378,17 +378,18 @@ static void test_circle_on_the_setup_screen_closes_setup(void) {
 static void test_display_colour_order_is_a_saved_setting(void) {
   uint32_t id = request_trusted("GET", "/api/v1/display", NULL);
   TEST_ASSERT_EQUAL_INT(200, status_of(id));
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"swap_gb\":false"));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"order\":\"rgb\""));
   fx_free(&fx);
-  id = request_trusted("POST", "/api/v1/display", "{\"swap_gb\":true}");
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"swap_gb\":true"));
-  TEST_ASSERT_TRUE(app.display_swap_gb);
+  id = request_trusted("POST", "/api/v1/display", "{\"order\":\"brg\"}");
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"order\":\"brg\""));
+  TEST_ASSERT_EQUAL_STRING("brg", DISPLAY_ORDERS[app.display_order]);
   int saved = 0;
-  for (int i = 0; i < fx.n; i++) saved += fx.v[i].kind == FX_DISPLAY && fx.v[i].swap_gb;
+  for (int i = 0; i < fx.n; i++) saved += fx.v[i].kind == FX_DISPLAY && !strcmp(DISPLAY_ORDERS[fx.v[i].display_order], "brg");
   TEST_ASSERT_EQUAL_INT(1, saved);
-  TEST_ASSERT_EQUAL_INT(400, status_of(request_trusted("POST", "/api/v1/display", "{\"swap_gb\":1}")));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request_trusted("POST", "/api/v1/display", "{\"order\":\"rgbx\"}")));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request_trusted("POST", "/api/v1/display", "{\"swap_gb\":true}")));
   snprintf(app.token, sizeof(app.token), "s3cret");  // on WiFi it needs the token like every control endpoint
-  TEST_ASSERT_EQUAL_INT(401, status_of(send("POST", "/api/v1/display", "{\"swap_gb\":false}", NULL, NULL, false, false)));
+  TEST_ASSERT_EQUAL_INT(401, status_of(send("POST", "/api/v1/display", "{\"order\":\"rgb\"}", NULL, NULL, false, false)));
 }
 
 int main(void) {

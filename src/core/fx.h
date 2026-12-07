@@ -15,7 +15,7 @@
 //   FX_BT_FORGET     —                              delete every controller bond           logs it
 //   FX_CLIENTS_SAVE  —                              app->clients → NVS "ctauth"/"clients"  keeps them in memory
 //   FX_PAD_LAYOUT    pad_kind face_layout           NVS "ctpad"/"lay_<kind>"               keeps it in memory
-//   FX_DISPLAY       swap_gb                        panel colour order now + NVS "ctdisp"    logs it
+//   FX_DISPLAY       display_order                  panel colour order now + NVS "ctdisp"    logs it
 //
 // Rules: at most FX_MAX effects per call (a full list drops — and logs — the rest; a dropped reply's body is
 // freed and its request then times out at the transport). Bodies are malloc'd and owned by the list until the
@@ -44,8 +44,8 @@ typedef struct {
   char ssid[33];
   // FX_PAD_LAYOUT: persist this kind's face layout (shell: NVS on the device)
   uint8_t pad_kind, face_layout;
-  // FX_DISPLAY: this panel's green/blue order
-  bool swap_gb;
+  // FX_DISPLAY: this panel's colour order (DISPLAY_ORDERS index)
+  uint8_t display_order;
 } fx_t;
 
 #define FX_MAX 16
@@ -62,6 +62,9 @@ void fx_bt_pair(fx_list_t* fx, bool on);
 void fx_bt_forget(fx_list_t* fx);
 void fx_clients_save(fx_list_t* fx);
 void fx_pad_layout(fx_list_t* fx, uint8_t pad_kind, uint8_t face_layout);
-void fx_display(fx_list_t* fx, bool swap_gb);
+void fx_display(fx_list_t* fx, uint8_t order);
+// Panel colour orders: which source channel each wire gets. "brg" = send (b, r, g). Index 0 = normal.
+#define DISPLAY_ORDER_COUNT 6
+extern const char* const DISPLAY_ORDERS[DISPLAY_ORDER_COUNT];  // "rgb","rbg","grb","gbr","brg","bgr"
 void fx_wifi(fx_list_t* fx, wifi_op_t op, const char* ssid, const char* password);
 void fx_free(fx_list_t* fx);  // frees reply bodies, wipes + frees WiFi passwords, empties the list

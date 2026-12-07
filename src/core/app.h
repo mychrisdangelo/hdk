@@ -172,7 +172,7 @@ typedef struct {
   // Face-button layout per controller kind (face_layout_t), CONTROLLER SETTINGS app; the shell loads the saved
   // ones at boot (app_set_face_layout) and saves changes (FX_PAD_LAYOUT). Defaults: padmap_default_layout().
   uint8_t face_layout[PAD_KIND_COUNT];
-  bool display_swap_gb;  // this unit's LED panel has green and blue swapped (per unit; shell loads it from NVS)
+  uint8_t display_order;  // this unit's LED panel wiring: DISPLAY_ORDERS index (0 = rgb); shell loads it from NVS
   uint32_t pad_hz;     // controller reports/s
   char health_extra[1024];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
   // Network, kept fresh by the shell. net_state "" = this build/sim has no WiFi (no NETWORK row, no IP shown).

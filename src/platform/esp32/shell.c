@@ -118,28 +118,30 @@ static void sync_net(void) {
 }
 
 // Approved computers (pairing): one NVS blob "ctauth"/"clients". Tokens never logged.
-// This unit's panel colour order (NVS "ctdisp"/"swap_gb"); some Gen1 panels have green and blue swapped.
-static void display_order_save(bool swap) {
+// This unit's panel colour order (NVS "ctdisp"/"order", a DISPLAY_ORDERS index); some Gen1 panels are wired
+// differently.
+static void display_order_save(uint8_t order) {
   nvs_handle_t h;
   esp_err_t e = nvs_open("ctdisp", NVS_READWRITE, &h);
   if (e == ESP_OK) {
-    e = nvs_set_u8(h, "swap_gb", swap ? 1 : 0);
+    nvs_erase_key(h, "swap_gb");  // the first version of this setting
+    e = nvs_set_u8(h, "order", order);
     if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
   }
-  if (e == ESP_OK) ESP_LOGI(TAG, "colour order saved (swap_gb=%d)", swap);
+  if (e == ESP_OK) ESP_LOGI(TAG, "colour order saved: %s", DISPLAY_ORDERS[order % DISPLAY_ORDER_COUNT]);
   else ESP_LOGE(TAG, "colour order not saved: %s", esp_err_to_name(e));
 }
 
-static bool display_order_load(void) {
+static uint8_t display_order_load(void) {
   nvs_handle_t h;
   uint8_t v = 0;
   if (nvs_open("ctdisp", NVS_READONLY, &h) == ESP_OK) {
-    if (nvs_get_u8(h, "swap_gb", &v) != ESP_OK) v = 0;
+    if (nvs_get_u8(h, "order", &v) != ESP_OK || v >= DISPLAY_ORDER_COUNT) v = 0;
     nvs_close(h);
   }
-  ESP_LOGI(TAG, "colour order loaded: %s", v ? "green/blue swapped" : "normal");
-  return v != 0;
+  ESP_LOGI(TAG, "colour order loaded: %s", DISPLAY_ORDERS[v]);
+  return v;
 }
 
 static void clients_save(void) {
@@ -187,8 +189,8 @@ static void run_effects(fx_list_t* fx) {
       continue;
     }
     if (f->kind == FX_DISPLAY) {
-      display_set_swap_gb(f->swap_gb);
-      display_order_save(f->swap_gb);
+      display_set_order(DISPLAY_ORDERS[f->display_order % DISPLAY_ORDER_COUNT]);
+      display_order_save(f->display_order);
       continue;
     }
     if (f->kind == FX_BT_FORGET) {
@@ -440,8 +442,8 @@ int shell_start(const char* token, const char* transport_label) {
   } else {
     ESP_LOGI(TAG, "HUB75 display initialised");
   }
-  s_app.display_swap_gb = display_order_load();
-  display_set_swap_gb(s_app.display_swap_gb);
+  s_app.display_order = display_order_load();
+  display_set_order(DISPLAY_ORDERS[s_app.display_order]);
   frame_dedupe_reset(&s_shown);
   // Above httpd (prio 5, also core 1): rendering + the reducer are short; a large hook body being read/trimmed by
   // httpd must not delay a frame.

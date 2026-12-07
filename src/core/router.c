@@ -96,24 +96,27 @@ static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_lis
 }
 
 // POST /api/v1/focus {"session_id": "...", "label": "TESTS"}  — label "" clears it.
-// GET / POST {"swap_gb": bool} /api/v1/display: this unit's LED colour order (some Gen1 panels have green and
-// blue swapped: orange shows purple, blue shows green). Saved on the device; `tb.py display --swap-gb on|off`.
+// GET / POST {"order": "rgb"|"rbg"|"grb"|"gbr"|"brg"|"bgr"} /api/v1/display: this unit's LED colour order (some
+// Gen1 panels are wired differently: orange shows purple, blue shows green). Saved on the device;
+// `tb.py display --order brg` (USB). "brg" = the wires get (blue, red, green) of each pixel.
 static void handle_display(app_t* app, const http_req_t* req, bool post, fx_list_t* fx) {
   if (post) {
     cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
-    const cJSON* v = cJSON_GetObjectItemCaseSensitive(root, "swap_gb");
-    if (!cJSON_IsBool(v)) {
-      cJSON_Delete(root);
-      reply_error(fx, req->req_id, 400, "need {\"swap_gb\": true|false}");
+    const cJSON* v = cJSON_GetObjectItemCaseSensitive(root, "order");
+    int k = -1;
+    for (int i = 0; cJSON_IsString(v) && i < DISPLAY_ORDER_COUNT; i++)
+      if (!strcmp(v->valuestring, DISPLAY_ORDERS[i])) k = i;
+    cJSON_Delete(root);
+    if (k < 0) {
+      reply_error(fx, req->req_id, 400, "need {\"order\": \"rgb\"|\"rbg\"|\"grb\"|\"gbr\"|\"brg\"|\"bgr\"}");
       return;
     }
-    app->display_swap_gb = cJSON_IsTrue(v);
-    cJSON_Delete(root);
-    LOG_I(TAG, "display colour order: green/blue %s", app->display_swap_gb ? "swapped" : "normal");
-    fx_display(fx, app->display_swap_gb);
+    app->display_order = (uint8_t)k;
+    LOG_I(TAG, "display colour order: %s", DISPLAY_ORDERS[k]);
+    fx_display(fx, app->display_order);
   }
   char out[48];
-  snprintf(out, sizeof(out), "{\"ok\":true,\"swap_gb\":%s}", app->display_swap_gb ? "true" : "false");
+  snprintf(out, sizeof(out), "{\"ok\":true,\"order\":\"%s\"}", DISPLAY_ORDERS[app->display_order % DISPLAY_ORDER_COUNT]);
   reply_json(fx, req->req_id, 200, dup_str(out));
 }
 

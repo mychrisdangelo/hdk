@@ -213,7 +213,7 @@ static void run_effects(fx_list_t* fx) {
       continue;
     }
     if (f->kind == FX_DISPLAY) {
-      LOG_I(TAG, "display: green/blue %s (the device saves it; the sim screen is unaffected)", f->swap_gb ? "swapped" : "normal");
+      LOG_I(TAG, "display: colour order %s (the device saves it; the sim screen is unaffected)", DISPLAY_ORDERS[f->display_order % DISPLAY_ORDER_COUNT]);
       continue;
     }
     if (f->kind == FX_PAD_LAYOUT) {  // the device saves this to NVS; the sim keeps it for this run only

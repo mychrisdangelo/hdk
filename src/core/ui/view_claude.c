@@ -171,7 +171,7 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
     if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
     else if (s->bg_tasks > 0) room = 8 * 4 < hx - 2;
     if (room) {
-      (void)hx;  // no STOP hint here: stopping lives in the PS menu (STOP <PROJECT>), never one button away
+      (void)hx;  // no STOP hint here: stopping lives in the session submenu (PS → session → STOP CLAUDE), never one button away
     }
   }
 

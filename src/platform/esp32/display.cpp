@@ -122,11 +122,17 @@ extern "C" bool __wrap_i2s_parallel_is_previous_buffer_free() {
 
 // ---------------------------------------------------------------- timed push
 static display_stats_t s_stats;  // render task only (display_stats is called from the same task)
-static volatile bool s_swap_gb;   // some Gen1 panels have G and B swapped; set from NVS / the API
+// Panel wiring: which source channel (0 r, 1 g, 2 b) each wire gets. Some Gen1 panels are wired differently.
+static volatile uint8_t s_ord[3] = {0, 1, 2};
 
-void display_set_swap_gb(bool on) {
-  s_swap_gb = on;
-  ESP_LOGI(TAG, "colour order: %s", on ? "R B G (green/blue swapped panel)" : "R G B");
+void display_set_order(const char *order) {  // "rgb", "brg", ...
+  uint8_t o[3];
+  for (int i = 0; i < 3; i++) {
+    char c = order && order[i] ? order[i] : "rgb"[i];
+    o[i] = c == 'r' ? 0 : c == 'g' ? 1 : 2;
+  }
+  for (int i = 0; i < 3; i++) s_ord[i] = o[i];
+  ESP_LOGI(TAG, "colour order: %c%c%c", "rgb"[o[0]], "rgb"[o[1]], "rgb"[o[2]]);
 }
 
 void display_push(const uint8_t *rgb) {
@@ -135,8 +141,7 @@ void display_push(const uint8_t *rgb) {
   for (int y = 0; y < 32; y++)
     for (int x = 0; x < 64; x++) {
       const uint8_t *p = &rgb[(y * 64 + x) * 3];
-      if (s_swap_gb) _matrix->drawPixelRGB888(x, y, p[0], p[2], p[1]);
-      else _matrix->drawPixelRGB888(x, y, p[0], p[1], p[2]);
+      _matrix->drawPixelRGB888(x, y, p[s_ord[0]], p[s_ord[1]], p[s_ord[2]]);
     }
   int64_t t1 = esp_timer_get_time();
   _matrix->flipDMABuffer();
