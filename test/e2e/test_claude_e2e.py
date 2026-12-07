@@ -201,24 +201,3 @@ def test_focus_skill_sets_the_word(sim, workdir):
     sid = result.get("session_id")
     if sid:  # the word landed on the session that ran the skill, not some other one
         assert seen["session_id"] == sid, (seen, sid)
-
-
-@pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
-def test_mcp_server_set_focus(sim, workdir):
-    """Real Claude Code talks to the Tidbyt's own MCP server (/mcp): lists the tools, calls set_focus, and the
-    word lands on the session that made the call (found through its PreToolUse hook)."""
-    headers = {"X-Tidbyt-Host": "e2e-mac", **({"X-Tidbyt-Token": sim.token} if sim.token else {})}
-    cfg = workdir / "mcp.json"
-    cfg.write_text(json.dumps({"mcpServers": {"tidbyt": {"type": "http", "url": sim.base + "/mcp", "headers": headers}}}))
-    proc = run_claude(sim, workdir, "Use the tidbyt MCP server's set_focus tool to set the word to tests. Then reply DONE.",
-                      extra=("--mcp-config", str(cfg), "--allowedTools", "mcp__tidbyt__set_focus,mcp__tidbyt__status"))
-    seen = None
-    end = time.time() + 120
-    while time.time() < end and proc.poll() is None:
-        for s in sim.state()["sessions"]:
-            if s["focus"] == "TESTS":
-                seen = s
-        time.sleep(0.3)
-    out, err = proc.communicate(timeout=60)
-    assert seen, f"focus never set. claude rc={proc.returncode} out={out[-600:]} err={err[-600:]}"
-    assert seen["host"] == "e2e-mac"

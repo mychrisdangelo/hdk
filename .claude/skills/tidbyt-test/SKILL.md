@@ -7,13 +7,13 @@ description: Run the Claude Tidbyt test suites — host unit tests (Unity, nativ
 - Everything that runs on the Mac: `python3 tools/tb.py test` (unit + integration)
 - Just unit (+ golden frames): `pio test -e native` (≈5 s). One suite: `pio test -e native -f test_router`.
   - `test/test_app` reducer + screens (button grammar, prompts, quick replies, focus, apps, timers, goldens)
-  - `test/test_router` HTTP API: auth per link, bad input, status page, WiFi setup endpoints, MCP server
+  - `test/test_router` HTTP API: auth per link, bad input, status page, WiFi setup endpoints; `test/test_web` browser pages
   - `test/test_snake`, `test/test_hooks` (parser + reply JSON), `test_tether`, `test_jsontrim`, `test_diag_pad`
   - shared driver for app/router: `test/harness.h` (`post`, `hook`, `press`, `reply_for`, `render_golden`, …)
 - Just integration: `python3 -m pytest -q test/integration` (≈15 s; builds the sim first)
   - params: `direct` (sim over HTTP, no token), `tether` (sim behind bridge.py over a pty, trusted), `wifi`
     (sim `--wifi --token`: untrusted link like device WiFi), and `device` when `TIDBYT_URL` is set.
-  - `test_api_edges.py` (MCP, focus, malformed input, full prompt table, hostile names), `test_tb_hooks.py`
+  - `test_api_edges.py` (focus, malformed input, full prompt table, hostile names), `test_tb_hooks.py`
     (the `curl … || true` hooks tb.py writes, connect/disconnect), `test_repoint.py`, `test_wifi*.py`, …
 - Real Tidbyt over WiFi: `TIDBYT_URL=http://claude-tidbyt.local python3 tools/tb.py test integration` (token from
   `$TIDBYT_TOKEN` / `.device-token`); over USB: start the bridge and use `TIDBYT_URL=http://127.0.0.1:8064`.

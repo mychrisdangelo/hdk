@@ -60,7 +60,7 @@ void http_wifi_stats(http_wifi_stats_t* out) { *out = s_stats; }
 static const char* status_line(int status) {
   switch (status) {
     case 200: return "200 OK";
-    case 202: return "202 Accepted";            // pairing started, MCP notifications
+    case 202: return "202 Accepted";            // pairing started
     case 400: return "400 Bad Request";
     case 403: return "403 Forbidden";           // WiFi changes from the LAN
     case 409: return "409 Conflict";            // pairing busy, prompt already answered

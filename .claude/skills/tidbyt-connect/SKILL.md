@@ -22,7 +22,10 @@ Nothing is installed on the Mac: connecting = HTTP hooks in a Claude Code settin
    - **Pairing (no token on this Mac, or `--pair`):** `tb.py connect --url … --yes` asks the Tidbyt; it shows
      CONNECT <THIS MAC>? CODE 1234 and tb.py prints the same code. Tell the user to check the code and press ✕ on
      the controller (○ refuses). The computer gets its own token, written straight into the hooks (never printed).
-     Add `--mcp` to also add the Tidbyt MCP server for every project. Remove a computer: PS → COMPUTERS, △ △.
+     Remove a computer: Admin page → Remove, or PS → COMPUTERS, △ △. (There is no MCP server any more; connect
+     removes a leftover `tidbyt` MCP entry.)
+   - **Other computers, no repo:** the Tidbyt's Admin page gives a one-line Terminal command
+     (`curl -s http://claude-tidbyt.local/connect.py | python3 - --url http://claude-tidbyt.local --yes`; `--remove --yes` to undo).
 3. Running sessions: tell the user to type `/hooks` to reload. New sessions pick it up automatically.
 4. Verify: the Tidbyt shows this session on the next prompt.
 

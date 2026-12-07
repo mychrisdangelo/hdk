@@ -6,7 +6,6 @@
 #include "core/auth.h"
 #include "core/status_page.h"
 #include "core/app_internal.h"
-#include "core/mcp.h"
 #include "core/pairing.h"
 #include "core/web.h"
 #include "core/setup_page.h"
@@ -53,7 +52,7 @@ static void reply_json(fx_list_t* fx, uint32_t id, int status, char* body) {
 
 static void reply_error(fx_list_t* fx, uint32_t id, int status, const char* msg) {
   char buf[200], esc[160];
-  size_t k = 0;  // JSON-escape: messages may quote things (the MCP 401 quotes the --header to add)
+  size_t k = 0;  // JSON-escape: messages may quote things 
   for (const char* s = msg; *s && k + 2 < sizeof(esc); s++) {
     if (*s == '"' || *s == '\\') esc[k++] = '\\';
     esc[k++] = *s;
@@ -198,21 +197,6 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
     int st = pair_poll(app, req->path + 13, now, out, sizeof(out), fx);
     reply_json(fx, req->req_id, st, dup_str(out));
     memset(out, 0, sizeof(out));  // may have held the token
-    return;
-  }
-  if (!strcmp(req->path, "/mcp") && !req->setup_link) {  // MCP server (Streamable HTTP, JSON replies, no SSE)
-    if (!authed) {
-      reply_error(fx, req->req_id, 401, "unauthorized: add the MCP server with --header \"X-Tidbyt-Token: …\"");
-      return;
-    }
-    if (!post) {
-      reply_error(fx, req->req_id, 405, "POST JSON-RPC to /mcp (no SSE stream)");
-      return;
-    }
-    int st = 200;
-    char* out = mcp_handle(app, req->host ? req->host : "", req->body, req->body_len, now, &st);
-    if (st == 202) fx_push_reply(fx, req->req_id, 202, "application/json", dup_str(""), 0);
-    else reply_json(fx, req->req_id, st, out);
     return;
   }
   // status page: LAN + USB, no token. Not on the setup network (only WiFi setup answers there; "/" is the setup page).

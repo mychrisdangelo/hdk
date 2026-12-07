@@ -133,8 +133,8 @@ char* status_page_html(const app_t* app) {
            "controller. Remove one: PS \u2192 COMPUTERS.</div>");
   // Endpoints: what this Tidbyt serves. The token is never on this page (anyone on the network can open it).
   static const char* const EP[][3] = {
-      {"/", "this page", "open"},
-      {"/mcp", "MCP server (tools: status, set_focus)", "token"},
+      {"/", "home page (Claude, Admin)", "open"},
+      {"/status", "this page", "open"},
       {"/hooks", "Claude Code hooks: session status", "token"},
       {"/hooks/decide", "Claude Code hooks: permissions, questions, wait-for-me", "token"},
       {"/api/v1/health", "version, WiFi, sessions (more with the token)", "open"},
@@ -155,12 +155,7 @@ char* status_page_html(const app_t* app) {
     sb_s(&b, EP[i][2]);
     sb_s(&b, "</span></div>");
   }
-  sb_s(&b, "<div class=dim style='margin-top:10px'>Add the MCP server on a Mac (token: <code>.device-token</code> in the "
-           "repo until on-screen pairing lands):</div><code style='display:block;white-space:pre-wrap;margin-top:4px'>"
-           "claude mcp add --transport http --scope user tidbyt http://");
-  sb_esc(&b, addr);
-  sb_s(&b, "/mcp --header \"X-Tidbyt-Token: &lt;token&gt;\"</code>"
-           "<div class=dim style='margin-top:8px'>Token-protected endpoints need the <code>X-Tidbyt-Token</code> header. "
+  sb_s(&b, "<div class=dim style='margin-top:8px'>Token-protected endpoints need the <code>X-Tidbyt-Token</code> header. "
            "WiFi can't be changed from here.</div></div>");
   sb_s(&b, "<p class=dim style='font-size:12px;margin-top:20px'>Read-only overview.</p></body></html>");
   return b.p;

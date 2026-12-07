@@ -38,14 +38,14 @@ def test_connect_py_from_the_tidbyt_pairs_and_writes_hooks(sim, tmp_path):  # no
     assert dry.returncode == 0 and "Dry run" in dry.stdout, dry.stderr
     t = press_later(sim, "cross")
     r = subprocess.run([sys.executable, str(script), "--url", sim.base, "--scope", "user", "--home", str(home),
-                        "--host", "mac-web", "--yes", "--mcp"], capture_output=True, text=True, timeout=90)
+                        "--host", "mac-web", "--yes"], capture_output=True, text=True, timeout=90)
     t.join()
     assert r.returncode == 0, r.stdout[-600:] + r.stderr[-600:]
     cfg = json.loads((home / ".claude" / "settings.json").read_text())
     assert cfg["permissions"] == {"allow": ["Bash(ls)"]}  # kept
     tok = re.search(r"X-Tidbyt-Token: ([0-9a-f]{32})", json.dumps(cfg)).group(1)
     assert tok not in r.stdout + r.stderr
-    assert json.loads((home / ".claude.json").read_text())["mcpServers"]["tidbyt"]["url"] == sim.base + "/mcp"
+    assert not (home / ".claude.json").exists()  # no MCP server any more
     assert sim.request("GET", "/api/v1/state", token=tok)[0] == 200
     # the generated hook command really reaches the Tidbyt
     cmd = cfg["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
