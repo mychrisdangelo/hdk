@@ -17,6 +17,9 @@
 //   FX_CLIENTS_SAVE  —                              app->clients → NVS "ctauth"/"clients"  keeps them in memory
 //   FX_PAD_LAYOUT    pad_kind face_layout           NVS "ctpad"/"lay_<kind>"               keeps it in memory
 //   FX_DISPLAY       display_order                  panel colour order now + NVS "ctdisp"    logs it
+//   FX_RESET_ALL     —                              mark "wipe" in NVS + restart; the boot   forgets clients,
+//                                                   wipes WiFi, computers, controllers,      WiFi, layouts;
+//                                                   layouts (keeps the colour order)          app_reset_done
 //
 // Rules: at most FX_MAX effects per call (a full list drops — and logs — the rest; a dropped reply's body is
 // freed and its request then times out at the transport). Bodies are malloc'd and owned by the list until the
@@ -27,7 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT, FX_DISPLAY } fx_kind_t;
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT, FX_DISPLAY, FX_RESET_ALL } fx_kind_t;
 // WIFI_ON / WIFI_OFF: the NETWORK menu's WIFI ON/OFF (saved; off = USB only, radio off). WIFI_FORGET: erase the
 // saved network (and ignore one baked in from .env) → USB only until set up again. Never from the LAN.
 typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN, WIFI_ON, WIFI_OFF, WIFI_FORGET, WIFI_SCAN, WIFI_SCAN_END } wifi_op_t;
@@ -67,6 +70,7 @@ void fx_bt_forget(fx_list_t* fx);
 void fx_clients_save(fx_list_t* fx);
 void fx_pad_layout(fx_list_t* fx, uint8_t pad_kind, uint8_t face_layout);
 void fx_display(fx_list_t* fx, uint8_t order);
+void fx_reset_all(fx_list_t* fx);  // RESET EVERYTHING confirmed (back button)
 // Panel colour orders: which source channel each wire gets. "brg" = send (b, r, g). Index 0 = normal.
 #define DISPLAY_ORDER_COUNT 6
 extern const char* const DISPLAY_ORDERS[DISPLAY_ORDER_COUNT];  // "rgb","rbg","grb","gbr","brg","bgr"

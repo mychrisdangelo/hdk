@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/back_button.h"
 #include "core/fx.h"
 #include "core/hooks.h"
 #include "core/input.h"
@@ -263,7 +264,16 @@ typedef struct {
     bool show;            // △: show the typed password instead of dots
     uint32_t typed_at;    // the last character shows for a moment before it turns into a dot
   } wpick;
+  // The back button (core/back_button.h, core/reset_screen.c): what it shows on top of everything, and the GPIO
+  // press detector the shell feeds.
+  struct {
+    uint8_t screen;   // RST_SCREEN_*
+    uint32_t until;   // the screen goes away then
+    rb_gpio_t gpio;
+    bool gpio_ready;  // rb_gpio_init done (on the first sample)
+  } rst;
 } app_t;
+typedef enum { RST_SCREEN_NONE, RST_SCREEN_HOLD, RST_SCREEN_FORGOT, RST_SCREEN_CONFIRM, RST_SCREEN_RESETTING, RST_SCREEN_DONE } rst_screen_t;
 
 void app_init(app_t* app, uint32_t now_ms);
 // Hook from POST /hooks (decide=false: status only, replies {} immediately) or
@@ -370,6 +380,13 @@ const char* app_net_mode_id(net_mode_t m);  // "none" / "wifi" / "usb" / "setup"
 void app_net_mode_text(const app_t* app, const char* sep, char* title, size_t tn, char* detail, size_t dn);
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
+// The back button. The shell either feeds the GPIO level every loop (app_back_button_sample) or, for the restart
+// path, hands over rb_on_boot's answer once the device is up (app_back_button). After a wipe it calls
+// app_reset_done so the screen says what happened.
+void app_back_button(app_t* app, rb_action_t a, uint32_t now, fx_list_t* fx);
+void app_back_button_sample(app_t* app, bool pressed, uint32_t now, fx_list_t* fx);
+void app_reset_done(app_t* app, uint32_t now);
+bool app_reset_confirming(const app_t* app, uint32_t now);  // RESET EVERYTHING? is on screen
 int app_session_count(const app_t* app);
 int app_pending_count(const app_t* app);
 const char* app_status_name(sess_status_t s);

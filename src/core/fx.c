@@ -62,6 +62,8 @@ void fx_bt_forget(fx_list_t* fx) { fx_slot(fx, FX_BT_FORGET); }
 
 void fx_clients_save(fx_list_t* fx) { fx_slot(fx, FX_CLIENTS_SAVE); }
 
+void fx_reset_all(fx_list_t* fx) { fx_slot(fx, FX_RESET_ALL); }
+
 void fx_pad_layout(fx_list_t* fx, uint8_t pad_kind, uint8_t face_layout) {
   fx_t* f = fx_slot(fx, FX_PAD_LAYOUT);
   if (!f) return;

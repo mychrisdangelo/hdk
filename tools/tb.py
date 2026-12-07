@@ -431,7 +431,9 @@ def cmd_backup(a: argparse.Namespace) -> None:
             baud = a.baud if attempt < 3 else 115200  # slow down after repeated failures
             port = find_port()  # the USB device may have re-enumerated
             tmp = f.with_suffix(".tmp")
-            rc = subprocess.call(["esptool.py", "--port", port, "--baud", str(baud), "read_flash",
+            # --after no_reset: stay in the ROM loader between chunks. A hard reset per chunk boots the app dozens of
+            # times in a row, which the back button's restart counting would read as quick presses.
+            rc = subprocess.call(["esptool.py", "--port", port, "--baud", str(baud), "--after", "no_reset", "read_flash",
                                   hex(i * a.chunk), hex(a.chunk), str(tmp)], cwd=ROOT,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if rc == 0 and tmp.exists() and tmp.stat().st_size == a.chunk:
