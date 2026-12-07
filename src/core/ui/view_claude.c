@@ -96,8 +96,8 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
 // Header bar; "+N" on the right when N other prompts are waiting.
 static void prompt_header(fb_t* fb, const char* title, rgb_t fg, rgb_t bg, int others, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, bg);
-  char more[8] = "";
-  if (others > 0) snprintf(more, sizeof(more), "+%d", others);
+  char more[16] = "";  // sized for any int so GCC -Wformat-truncation stays quiet on the device build
+  if (others > 0) snprintf(more, sizeof(more), "+%d", others > 99 ? 99 : others);
   int mw = text_width(more);
   text_ticker(fb, 1, 1, 62 - (mw ? mw + 2 : 0), title, fg, now);
   if (mw) text_draw(fb, 63 - mw, 1, more, C_MAGENTA);
