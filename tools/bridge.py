@@ -134,6 +134,17 @@ class Bridge:
             return out
         return body
 
+    def record(self, path: str, body: bytes) -> None:
+        """--record DIR: keep raw hook bodies (to turn real payloads into fixtures; contains your prompts!)."""
+        try:
+            ev = json.loads(body).get("hook_event_name", "unknown")
+        except ValueError:
+            ev = "unparseable"
+        self.stats["recorded"] = self.stats.get("recorded", 0) + 1
+        f = Path(self.a.record) / f"{self.stats['recorded']:04d}-{ev}{'-decide' if path.endswith('decide') else ''}.json"
+        f.write_bytes(body)
+        log.info("recorded %s", f.name)
+
     def health(self) -> dict:
         d = {"bridge": True, "port": self.port, "device": self.up, "device_hello": self.device_hello,
              "uptime_s": round(time.time() - self.started), "relay": self.a.relay, **self.stats}
@@ -185,6 +196,8 @@ def make_handler(br: Bridge):
                 if is_hook:
                     return self.reply(200, "application/json", b"{}")
                 return self.reply(503, "application/json", b'{"error":"tidbyt not connected","bridge":true}')
+            if is_hook and br.a.record:
+                br.record(path, body)
             if is_hook:
                 body = br.compact(body)
             link = br.link
@@ -239,10 +252,13 @@ def main() -> None:
     ap.add_argument("--max-field", type=int, default=1024, help="trim hook strings longer than this (0 = never)")
     ap.add_argument("--log", default=str(ROOT / "logs" / "bridge.log"))
     ap.add_argument("--device-log", default=str(ROOT / "logs" / "device.log"))
+    ap.add_argument("--record", metavar="DIR", help="save every raw hook body to DIR (private: contains prompts)")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
     if a.relay:
         a.listen = "0.0.0.0"
+    if a.record:
+        Path(a.record).mkdir(parents=True, exist_ok=True)
 
     Path(a.log).parent.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s [%(name)s] %(levelname)s %(message)s", "%H:%M:%S")

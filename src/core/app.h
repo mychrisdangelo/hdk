@@ -23,6 +23,9 @@ typedef struct {
   char tool[24];
   char detail[160];     // what it's doing / last message
   uint16_t subagents;
+  char mode[20];        // Claude Code permission mode (last seen)
+  int16_t bg_tasks;     // background tasks at last Stop; -1 unknown
+  uint32_t turn_ms;     // when the current turn started (UserPromptSubmit), for the elapsed timer
   uint32_t created_ms, updated_ms;
 } session_t;
 

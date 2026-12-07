@@ -70,6 +70,8 @@ static void test_status_flow_replies_immediately(void) {
   TEST_ASSERT_EQUAL(SESS_THINKING, app.sessions[0].status);
   post("/hooks", "stop", "mac-a");
   TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
+  TEST_ASSERT_EQUAL_STRING("auto", app.sessions[0].mode);
+  TEST_ASSERT_EQUAL_INT(2, app.sessions[0].bg_tasks);
   post("/hooks", "session_end", "mac-a");
   TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
 }
@@ -256,7 +258,11 @@ static void test_golden_views(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   post("/hooks", "pre_tool_use_bash", "mac-a");
   post("/hooks", "session_start", "mac-b");
-  render_golden("claude_home_tool");
+  { fb_t fb; app_render(&app, &fb, 23000); golden_check(&fb, "claude_home_tool"); }  // 22s into the turn
+  post("/hooks", "stop", "mac-b");
+  press(BTN_R1, 0);  // → mac-b: done, 2 background tasks
+  render_golden("claude_home_done_bg");
+  press(BTN_R1, 0);
   post("/hooks/decide", "permission_request_bash", "mac-a");
   render_golden("claude_permission");
   post("/hooks/decide", "pre_tool_use_ask", "mac-b");

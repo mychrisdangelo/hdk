@@ -161,7 +161,8 @@ static int get_or_create_session(app_t* app, const char* host, const char* id, u
   s->used = true;
   str_copy(s->host, sizeof(s->host), host);
   str_copy(s->id, sizeof(s->id), id);
-  s->created_ms = s->updated_ms = now;
+  s->created_ms = s->updated_ms = s->turn_ms = now;
+  s->bg_tasks = -1;
   s->status = SESS_IDLE;
   LOG_I(TAG, "new session %s/%.8s (slot %d)", s->host, s->id, si);
   if (app->focus_session < 0) app->focus_session = si;
@@ -272,6 +273,11 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
   }
 
   bool waiting = session_pending_count(app, si) > 0;
+  if (h->permission_mode[0] && strcmp(s->mode, h->permission_mode)) {
+    LOG_I(TAG, "session %.8s mode %s -> %s", s->id, s->mode[0] ? s->mode : "?", h->permission_mode);
+    str_copy(s->mode, sizeof(s->mode), h->permission_mode);
+  }
+  if (h->background_tasks >= 0) s->bg_tasks = (int16_t)h->background_tasks;
   switch (h->kind) {
     case HOOK_SESSION_START:
       s->status = SESS_IDLE;
@@ -279,6 +285,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
       break;
     case HOOK_USER_PROMPT_SUBMIT:
       s->status = waiting ? SESS_NEEDS_YOU : SESS_THINKING;
+      s->turn_ms = now;
       s->tool[0] = 0;
       str_copy(s->detail, sizeof(s->detail), h->detail);
       break;

@@ -123,6 +123,29 @@ static void test_reply_question_echoes_input_with_answers(void) {
   hook_free(&h);
 }
 
+static void test_parse_mode_and_background_tasks(void) {
+  hook_t h;
+  const char* err;
+  size_t n;
+  char* b = fixture("real/cc-2.1.337-print/002-PreToolUse", &n);
+  TEST_ASSERT_EQUAL_INT(0, hook_parse(b, n, &h, &err));
+  TEST_ASSERT_EQUAL_STRING("default", h.permission_mode);  // recorded from a real -p session
+  TEST_ASSERT_EQUAL_INT(-1, h.background_tasks);           // only Stop reports them
+  hook_free(&h);
+  free(b);
+  b = fixture("real/cc-2.1.337-print/005-Stop", &n);
+  TEST_ASSERT_EQUAL_INT(0, hook_parse(b, n, &h, &err));
+  TEST_ASSERT_EQUAL_INT(0, h.background_tasks);  // real: "background_tasks": []
+  hook_free(&h);
+  free(b);
+  b = fixture("stop", &n);
+  TEST_ASSERT_EQUAL_INT(0, hook_parse(b, n, &h, &err));
+  TEST_ASSERT_EQUAL_STRING("auto", h.permission_mode);
+  TEST_ASSERT_EQUAL_INT(2, h.background_tasks);
+  hook_free(&h);
+  free(b);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_parse_common_fields);
@@ -130,6 +153,7 @@ int main(void) {
   RUN_TEST(test_parse_permission_keeps_suggestions);
   RUN_TEST(test_parse_ask_user_question);
   RUN_TEST(test_parse_rejects_garbage);
+  RUN_TEST(test_parse_mode_and_background_tasks);
   RUN_TEST(test_reply_allow_and_always);
   RUN_TEST(test_reply_deny_has_message);
   RUN_TEST(test_reply_question_echoes_input_with_answers);

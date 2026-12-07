@@ -38,6 +38,8 @@ typedef struct {
   char tool_name[32];
   char detail[160];           // human summary: command / file / prompt / message
   char notification_type[24];
+  char permission_mode[20];   // "default" "auto" "acceptEdits" "plan" "bypassPermissions"…; "" if absent
+  int background_tasks;       // Stop: length of background_tasks[]; -1 when the event doesn't say
   // AskUserQuestion
   int n_questions;
   hook_question_t questions[HOOK_MAX_QUESTIONS];

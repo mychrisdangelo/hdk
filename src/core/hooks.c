@@ -93,6 +93,9 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
   str_copy(h->cwd_base, sizeof(h->cwd_base), path_basename(jstr(root, "cwd")));
   str_copy(h->tool_name, sizeof(h->tool_name), jstr(root, "tool_name"));
 
+  str_copy(h->permission_mode, sizeof(h->permission_mode), jstr(root, "permission_mode"));
+  const cJSON* bg = cJSON_GetObjectItemCaseSensitive(root, "background_tasks");
+  h->background_tasks = cJSON_IsArray(bg) ? cJSON_GetArraySize(bg) : -1;
   const cJSON* in = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
   if (cJSON_IsObject(in)) {
     summarize_tool_input(in, h->detail, sizeof(h->detail));

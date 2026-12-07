@@ -56,6 +56,25 @@ static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
   text_ticker(fb, 0, 26, 64, app->transport[0] ? "CONNECT A CLAUDE CODE SESSION" : "", C_FAINT, now);
 }
 
+// Claude Code's permission mode as a short coloured badge (like the terminal's "⏵⏵ auto mode on").
+static const char* mode_badge(const char* m, rgb_t* c) {
+  if (!m[0] || !strcmp(m, "default")) return NULL;
+  if (!strcmp(m, "auto")) { *c = C_AMBER; return "AUTO"; }
+  if (!strcmp(m, "acceptEdits")) { *c = rgb(175, 135, 255); return "EDITS"; }
+  if (!strcmp(m, "plan")) { *c = rgb(72, 200, 200); return "PLAN"; }
+  if (!strcmp(m, "bypassPermissions")) { *c = C_RED; return "BYPASS"; }
+  *c = C_DIM;
+  return m;  // unknown future mode: show it raw (the font upper-cases)
+}
+
+// "22S" / "3M" / "2H" — time since the turn started, like the terminal spinner's "(22s · …)".
+static void fmt_elapsed(uint32_t ms, char* out, size_t n) {
+  uint32_t s = ms / 1000;
+  if (s < 60) snprintf(out, n, "%uS", (unsigned)s);
+  else if (s < 3600) snprintf(out, n, "%uM", (unsigned)(s / 60));
+  else snprintf(out, n, "%uH", (unsigned)(s / 3600));
+}
+
 static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
   int si = app->focus_session;
   if (si < 0 || !app->sessions[si].used) {
@@ -65,32 +84,51 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
   const session_t* s = &app->sessions[si];
   int total, pos = ordinal(app, si, &total);
   char buf[48];
-  // row 0: project · n/N
-  snprintf(buf, sizeof(buf), "%d/%d", pos + 1, total);
-  int cw = text_width(buf);
-  text_draw(fb, 64 - cw, 0, buf, C_DIM);
-  text_ticker(fb, 0, 0, 64 - cw - 3, s->project[0] ? s->project : "SESSION", C_WHITE, now);
+  // row 0: project · mode badge
+  rgb_t mc;
+  const char* badge = mode_badge(s->mode, &mc);
+  int bw = badge ? text_width(badge) : 0;
+  if (badge) text_draw(fb, 64 - bw, 0, badge, mc);
+  text_ticker(fb, 0, 0, 64 - (bw ? bw + 3 : 0), s->project[0] ? s->project : "SESSION", C_WHITE, now);
   fb_rect(fb, 0, 6, 64, 1, C_FAINT);
-  // row 1: status icon + label
+  // row 1: status icon + label · elapsed while working
   rgb_t sc = status_rgb(s->status);
-  bool pulse = (s->status == SESS_THINKING || s->status == SESS_TOOL || s->status == SESS_NEEDS_YOU) && (now / 300) % 2;
+  bool working = s->status == SESS_THINKING || s->status == SESS_TOOL || s->status == SESS_NEEDS_YOU;
+  bool pulse = working && (now / 300) % 2;
   glyph_t g = s->status == SESS_DONE ? GLYPH_CHECK : s->status == SESS_NEEDS_YOU ? GLYPH_BANG : GLYPH_SPARK;
   glyph_draw(fb, 0, 9, g, pulse ? rgb_dim(sc, 50) : sc);
+  int ew = 0;
+  if (working) {
+    char el[12];
+    fmt_elapsed(now > s->turn_ms ? now - s->turn_ms : 0, el, sizeof(el));
+    ew = text_width(el);
+    text_draw(fb, 64 - ew, 9, el, C_DIM);
+  }
   status_label(s, buf, sizeof(buf));
-  text_ticker(fb, 7, 9, 57, buf, sc, now);
+  text_ticker(fb, 7, 9, 57 - (ew ? ew + 2 : 0), buf, sc, now);
   // row 2: detail ticker
   text_ticker(fb, 0, 16, 64, s->detail, C_DIM, now);
-  // row 3: host (+ subagents)
-  if (s->subagents) snprintf(buf, sizeof(buf), "%s +%dAG", s->host, s->subagents);
-  else snprintf(buf, sizeof(buf), "%s", s->host);
-  text_ticker(fb, 0, 22, 64, buf, C_FAINT, now);
-  // bottom: page dots (left), waiting badge (right)
-  for (int i = 0; i < total && i < 12; i++) fb_rect(fb, i * 3, 31, 2, 1, i == pos ? C_ORANGE : C_FAINT);
+  // row 3: host (+ subagents) · background tasks · waiting prompts
+  int right = 64;
   int waiting = app_pending_count(app);
   if (waiting) {
     snprintf(buf, sizeof(buf), "%d!", waiting);
-    text_draw(fb, 64 - text_width(buf), 26, buf, (now / 500) % 2 ? C_MAGENTA : rgb(120, 20, 90));
+    right -= text_width(buf);
+    text_draw(fb, right, 23, buf, (now / 500) % 2 ? C_MAGENTA : rgb(120, 20, 90));
+    right -= 3;
   }
+  if (s->bg_tasks > 0) {
+    snprintf(buf, sizeof(buf), "%dBG", s->bg_tasks);
+    right -= text_width(buf);
+    text_draw(fb, right, 23, buf, C_BLUE);
+    right -= 3;
+  }
+  if (s->subagents) snprintf(buf, sizeof(buf), "%s +%dAG", s->host, s->subagents);
+  else snprintf(buf, sizeof(buf), "%s", s->host);
+  text_ticker(fb, 0, 23, right, buf, C_FAINT, now);
+  // bottom: which session you're on — only when there is more than one
+  if (total > 1)
+    for (int i = 0; i < total && i < 12; i++) fb_rect(fb, i * 5, 31, 3, 1, i == pos ? C_ORANGE : C_FAINT);
 }
 
 // Header bar; "+N" on the right when N other prompts are waiting.

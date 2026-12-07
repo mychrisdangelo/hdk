@@ -72,6 +72,8 @@ static char* state_json(const app_t* app) {
     cJSON_AddStringToObject(o, "tool", s->tool);
     cJSON_AddStringToObject(o, "detail", s->detail);
     cJSON_AddNumberToObject(o, "subagents", s->subagents);
+    cJSON_AddStringToObject(o, "mode", s->mode);
+    cJSON_AddNumberToObject(o, "bg_tasks", s->bg_tasks);
     cJSON_AddBoolToObject(o, "focused", i == app->focus_session);
     cJSON_AddItemToArray(ss, o);
   }
