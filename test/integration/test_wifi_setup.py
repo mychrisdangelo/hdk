@@ -108,7 +108,7 @@ def test_menu_network_is_info_only(setup_sim):
 
 def test_status_page_without_token(setup_sim):
     lan, _ = setup_sim
-    st, html = call(lan + "/")
+    st, html = call(lan + "/status")
     assert st == 200 and "Claude Tidbyt" in html and "Claude sessions" in html
     for ep in ("/mcp", "/hooks/decide", "/api/v1/state", "claude mcp add"):  # endpoints advertised…
         assert ep in html, ep

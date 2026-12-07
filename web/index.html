@@ -1,0 +1,195 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Claude Tidbyt</title>
+<style>
+:root{--bg:#0b0b10;--panel:#14141c;--line:#2a2a36;--fg:#e6e6ee;--dim:#9090a0;--or:#ff8a3d;--blue:#5aa9ff;--green:#3ddc84;--pink:#ff6fd8;--yel:#ffd23d;--red:#ff5a6a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 ui-sans-serif,-apple-system,"Helvetica Neue",sans-serif}
+.mono,h1,h2,nav,.kick,code,pre{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+header{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:28px;padding:14px max(5vw,calc((100vw - 1040px)/2 + 5vw));background:rgba(11,11,16,.88);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.logo{font:700 17px ui-monospace,Menlo,monospace;letter-spacing:.02em}.logo b{color:var(--or)}
+nav a{color:var(--dim);text-decoration:none;margin-right:20px;font-size:14px;letter-spacing:.08em;text-transform:uppercase}
+nav a:hover{color:var(--fg)}nav a.on{color:var(--fg);box-shadow:0 2px 0 var(--or)}
+#meta{margin-left:auto;font:12px ui-monospace,Menlo,monospace;color:var(--dim)}
+main{max-width:1040px;margin:0 auto;padding:4vh 5vw 8vh}
+.kick{font-size:13px;color:var(--or);letter-spacing:.14em;text-transform:uppercase;margin:0 0 10px}
+h1{font-size:46px;line-height:1.08;margin:0 0 16px}h1 b{color:var(--or)}
+h2{font-size:20px;margin:44px 0 14px}h2::before{content:"▚ ";color:var(--or)}
+p{color:#d2d2de;margin:0 0 12px}.dim{color:var(--dim)}.small{font-size:13px}a{color:var(--or)}
+.hero{display:grid;grid-template-columns:1.05fr 1fr;gap:4vw;align-items:center}
+.panel{background:#050507;border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:0 0 60px rgba(255,138,61,.08)}
+.panel canvas{width:100%;display:block;image-rendering:pixelated}.cap{font:12px ui-monospace,Menlo,monospace;color:var(--dim);margin-top:8px;display:flex;justify-content:space-between}
+.live{color:var(--green)}.live::before{content:"● "}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.grid3 .card{margin:0}
+.step{font:700 30px ui-monospace,Menlo,monospace;color:var(--or)}.grid3 b{display:block;margin:2px 0 4px}
+.row{display:flex;align-items:center;gap:14px}.grow{flex:1;min-width:0}
+.sess .name{font:600 16px ui-monospace,Menlo,monospace}.chip{font:11px ui-monospace,Menlo,monospace;background:#22222e;color:var(--yel);padding:2px 7px;border-radius:4px;margin-left:8px}
+.st{font:600 12px ui-monospace,Menlo,monospace;text-transform:uppercase;letter-spacing:.08em;white-space:nowrap}
+.st::before{content:"● "}.st.needs{color:var(--pink);animation:p 1s steps(2) infinite}.st.tool,.st.thinking{color:var(--or)}.st.done{color:var(--green)}.st.idle{color:var(--dim)}
+@keyframes p{50%{opacity:.35}}
+.sess.needs{border-color:var(--pink)}
+code{font-size:.88em;background:#1d1d28;padding:1px 6px;border-radius:4px;color:#ffd9bf}
+pre{background:#0e0e14;border:1px solid var(--line);border-radius:8px;padding:12px 14px;white-space:pre-wrap;font-size:13px;color:#d8d8e4;margin:8px 0}
+button{font:700 14px ui-monospace,Menlo,monospace;border:0;border-radius:7px;padding:10px 18px;cursor:pointer;background:#2a2a36;color:var(--fg)}
+button:hover{filter:brightness(1.15)}button:disabled{opacity:.4;cursor:default}
+button.acc{background:var(--or);color:#111}button.yes{background:var(--blue);color:#06101c}button.no{background:var(--red);color:#1c0608}
+ol{padding-left:22px}ol li{margin:12px 0;color:#d2d2de}
+.code{font:800 44px ui-monospace,Menlo,monospace;letter-spacing:10px;color:var(--yel);margin:10px 0}
+.hide{display:none}
+@media(max-width:760px){.hero,.grid3{grid-template-columns:1fr}h1{font-size:34px}#meta{margin-left:0}}
+</style></head><body>
+<header><span class=logo><b>✷</b> Claude Tidbyt</span><nav><a href="#/" id=n-home>Home</a><a href="#/claude" id=n-claude>Claude</a><a href="#/admin" id=n-admin>Admin</a></nav><span id=meta></span></header>
+<main>
+
+<section id=p-home>
+<div class=hero>
+<div><div class=kick>Claude Code · across the room</div>
+<h1>Your sessions, <b>on the wall.</b></h1>
+<p>This Tidbyt shows every Claude Code session you connect: what it's doing right now, and the moment it needs you.</p>
+<p class=dim>Answer Claude's yes/no questions from the couch with the controller (<b style="color:var(--blue)">✕</b> yes · <b style="color:var(--red)">○</b> back), or right here on the <a href="#/claude">Claude page</a>.</p></div>
+<div class=panel><canvas id=led width=512 height=256></canvas><div class=cap><span id=led-cap>64 × 32 LEDs</span><span id=led-live></span></div></div>
+</div>
+<h2>Sessions</h2><div id=home-sessions></div>
+<h2>Get started</h2>
+<div class=grid3>
+<div class=card><div class=step>1</div><b>Connect this browser</b><span class="dim small">On the <a href="#/claude">Claude page</a>. Approve it with ✕ on the controller.</span></div>
+<div class=card><div class=step>2</div><b>Connect a computer</b><span class="dim small">One copy-paste into Claude Code: steps on the <a href="#/admin">Admin page</a>.</span></div>
+<div class=card><div class=step>3</div><b>Work as usual</b><span class="dim small">Every session on a connected computer shows up here by itself.</span></div>
+</div>
+</section>
+
+<section id=p-claude class=hide>
+<div class=kick>Claude</div>
+<div id=claude-pair></div>
+<div id=claude-live class=hide>
+<h2>Waiting for you</h2><div id=claude-prompts></div>
+<h2>Sessions</h2><div id=claude-sessions></div>
+</div>
+</section>
+
+<section id=p-admin class=hide>
+<div class=kick>Admin</div>
+<h2>Add a computer</h2>
+<div class=card><ol>
+<li>The computer must be on the same network as the Tidbyt (this page opens at <code id=addr1></code> there).</li>
+<li>In a Claude Code session on that computer, paste:
+<pre id=req></pre><button class=acc id=cp>Copy</button></li>
+<li>Claude shows a 4-digit code and the Tidbyt shows <b>CONNECT &lt;COMPUTER&gt;?</b> with the same code. If they match, press <b>✕</b> on the controller.</li>
+<li>Choose <b>every project</b> when Claude asks, so that <b>all</b> Claude Code sessions on that computer connect (or just this project).
+Sessions already running: type <code>/hooks</code> in them once. New sessions connect by themselves.</li>
+</ol><p class="dim small">Several sessions at once? Nothing more to do: each session appears separately; the controller's L1/R1 (or the PS menu) switch between them.</p></div>
+<h2>Computers</h2><div id=admin-computers></div>
+<h2>This Tidbyt</h2><div class=card id=admin-device></div>
+<h2>For developers</h2><div class="card small"><div class=dim>MCP server (tools: status, set_focus), needs a computer token:</div>
+<pre>claude mcp add --transport http --scope user tidbyt http://<span id=addr2></span>/mcp --header "X-Tidbyt-Token: &lt;token&gt;"</pre>
+<div class=dim>API: <code>/api/v1/health</code> · <code>/api/v1/state</code> · <code>/hooks</code> · <code>/hooks/decide</code> · <code>/mcp</code> · <code>/api/v1/pair</code> · <code>/connect.md</code> · <code>/status</code></div></div>
+</section>
+
+</main>
+<script>
+const $=id=>document.getElementById(id), K='tidbyt_token';
+let tok=localStorage.getItem(K)||'', home=null, st=null, pairing=null;
+const el=(t,cls,txt)=>{const e=document.createElement(t);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e};
+async function api(path,opt={}){
+  opt.headers=Object.assign({'Content-Type':'application/json'},tok?{'X-Tidbyt-Token':tok}:{});
+  const r=await fetch(path,opt);let b={};try{b=await r.json()}catch(e){}
+  if(r.status===401&&tok){tok='';localStorage.removeItem(K)}  // removed on the Tidbyt: connect again
+  return {s:r.status,b};
+}
+function stName(s){return s.waiting?'needs you':s.status==='tool'?'working':s.status}
+function sessRow(s){
+  const c=el('div','card row sess'+(s.waiting?' needs':''));
+  const a=el('div','grow'),n=el('div','name',s.project);if(s.focus)n.append(el('span','chip',s.focus.toUpperCase()));
+  a.append(n,el('div','dim small','@ '+s.host));
+  c.append(a,el('span','st '+(s.waiting?'needs':s.status),stName(s)+(s.waiting>1?' ('+s.waiting+')':'')));return c;
+}
+function list(box,items,empty){box.replaceChildren(...(items.length?items:[el('div','card dim',empty)]))}
+function route(){
+  const p=(location.hash.replace('#/','')||'home');
+  for(const n of['home','claude','admin']){$('p-'+n).classList.toggle('hide',n!==p);$('n-'+n).classList.toggle('on',n===p)}
+  draw();
+}
+function draw(){
+  if(!home)return;
+  const addr=location.host;$('addr1').textContent=addr;$('addr2').textContent=addr;
+  $('req').textContent='Connect Claude Code on this computer to my Claude Tidbyt: run  curl -s http://'+addr+'/connect.md  and follow it.';
+  $('meta').textContent=home.version+(home.wifi&&home.wifi.ip?' · WiFi '+home.wifi.ip:'');
+  list($('home-sessions'),home.sessions.map(sessRow),'No Claude Code sessions yet: connect a computer (Admin).');
+  // Claude page
+  $('claude-live').classList.toggle('hide',!tok);
+  const cp=$('claude-pair');cp.replaceChildren();
+  if(!tok){
+    const c=el('div','card');
+    if(pairing){c.append(el('div',null,'On the Tidbyt: CONNECT '+pairing.name.toUpperCase()+'? — check the code, then press ✕ on the controller.'),el('div','code',pairing.code),el('div','dim small',pairing.note||'Waiting…'))}
+    else{const b=el('button','acc','Connect this browser');b.onclick=startPair;
+      c.append(el('p',null,'To see live sessions and answer Claude\'s yes/no questions here, connect this browser. The Tidbyt will ask you to approve it with ✕ on the controller.'),b)}
+    cp.append(c);
+  }
+  if(tok&&st){
+    const ps=st.pending.map(p=>{
+      const c=el('div','card');const s=st.sessions.find(x=>x.session_id===p.session_id)||{};
+      c.append(el('div','dim small',(s.project||'?')+' @ '+p.host+' — '+(p.kind==='permission'?'wants to use '+p.tool:p.kind==='question'?'is asking a question':'finished; wants a follow-up')),
+               el('pre',null,p.summary||p.detail||''));
+      if(p.kind==='permission'){const r=el('div','row');const y=el('button','yes','Yes'),n=el('button','no','No');
+        y.onclick=()=>answer(p.seq,true,c);n.onclick=()=>answer(p.seq,false,c);r.append(y,n);c.append(r)}
+      else c.append(el('div','dim small','Answer this one on the Tidbyt with the controller.'));
+      return c});
+    list($('claude-prompts'),ps,'Nothing waiting. Questions show up here the moment Claude asks.');
+    list($('claude-sessions'),home.sessions.map(sessRow),'No sessions connected yet.');
+  }
+  // Admin
+  const comps=home.computers.map((n,i)=>{const c=el('div','card row');c.append(el('div','grow',n));
+    if(tok){const b=el('button',null,'Remove');b.onclick=async()=>{if(confirm('Remove '+n+'? Its Claude sessions stop showing until it connects again.')){await api('/api/v1/computers/forget',{method:'POST',body:JSON.stringify({index:i})});tick()}};c.append(b)}
+    return c});
+  list($('admin-computers'),comps,'None yet. Add one above.');
+  const d=$('admin-device');d.replaceChildren(el('div',null,'Firmware '+home.version),el('div','dim small','WiFi: '+(home.wifi&&home.wifi.ip?home.wifi.ip+' on '+home.wifi.ssid:'not connected (USB only)')),
+    el('div','dim small','Controller: '+(home.controller&&home.controller.connected?home.controller.name:'none connected — hold PS + Create (DualSense) or the sync button (Switch) after restarting the Tidbyt')));
+}
+async function tick(){
+  try{const h=await api('/api/v1/home');if(h.s===200)home=h.b;
+    if(tok){const s=await api('/api/v1/state');if(s.s===200)st=s.b}
+  }catch(e){$('meta').textContent='Tidbyt not reachable…'}
+  draw();
+}
+async function startPair(){
+  const name='Browser '+(navigator.platform||'');
+  const r=await api('/api/v1/pair',{method:'POST',body:JSON.stringify({name})});
+  if(!(r.s>=200&&r.s<300&&r.b.pair_id)){alert(r.b.error||('The Tidbyt said '+r.s+': try again in a minute.'));return}
+  pairing={name,code:r.b.code,id:r.b.pair_id};draw();
+  for(let i=0;i<70&&pairing;i++){
+    await new Promise(z=>setTimeout(z,1000));
+    const p=await api('/api/v1/pair/'+pairing.id);
+    if(p.b.state==='approved'){tok=p.b.token;localStorage.setItem(K,tok);pairing=null;tick();return}
+    if(p.b.state==='denied'||p.b.state==='expired'||p.s===404){pairing.note='Not approved ('+(p.b.state||'expired')+'). Reload to try again.';draw();pairing=null;return}
+  }
+}
+async function answer(seq,allow,card){
+  card.querySelectorAll('button').forEach(b=>b.disabled=true);
+  const r=await api('/api/v1/answer',{method:'POST',body:JSON.stringify({seq,allow})});
+  if(r.s!==200)card.append(el('div','dim small','Already answered (on the controller or in the terminal).'));
+  tick();
+}
+$('cp').onclick=()=>{const t=$('req').textContent,b=$('cp');
+  const ok=()=>{b.textContent='Copied ✓';setTimeout(()=>b.textContent='Copy',2000)};
+  if(navigator.clipboard&&isSecureContext)navigator.clipboard.writeText(t).then(ok);
+  else{const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();try{document.execCommand('copy');ok()}catch(e){}a.remove()}};
+// LED panel: the Tidbyt's real screen once this browser is connected; a pixel spark until then
+const cv=$('led'),cx=cv.getContext('2d');
+function dots(px){cx.fillStyle='#050507';cx.fillRect(0,0,512,256);
+  for(let y=0;y<32;y++)for(let x=0;x<64;x++){const i=(y*64+x)*3,r=px[i],g=px[i+1],b=px[i+2],on=r+g+b>24;
+    cx.fillStyle=on?`rgb(${r},${g},${b})`:'#16161e';cx.beginPath();cx.arc(x*8+4,y*8+4,on?3.4:2.6,0,7);cx.fill()}}
+const demo=new Image(),demoPx=new Uint8Array(64*32*3);  // a real Tidbyt frame (a permission prompt), 437 B PNG
+demo.onload=()=>{const c=document.createElement('canvas');c.width=64;c.height=32;const x=c.getContext('2d');x.drawImage(demo,0,0);
+  const d=x.getImageData(0,0,64,32).data;for(let i=0;i<2048;i++){demoPx[i*3]=d[i*4];demoPx[i*3+1]=d[i*4+1];demoPx[i*3+2]=d[i*4+2]}led()};
+demo.src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAABfElEQVR42u1Xy00EMQydM3fOnLhwoAFqoAAoYqmAhqiICvZIC8tIkSzznv3GCcNnV7GijNexPX7P8Ui73F3dnvVa2uP08g4K6OwDp82ShdsR7JxE+ITvXTggq0B4ap8sT0jTZp4YADC0CSAkD9hi8oSd8xQ7NtiBDECR+7Dub3UgLE6wuDkDxXu8zwyc91doyj+Q4/FjXU0Bo1lA8Z6QBHx8Hs4viuHY0B+TCp0L4jy8h4omQsQGGETRgol6B3YEcKEdgBnI9Ky4ro5V7rTIkwKY8qdyOLyuy3Tbi/7+Z68/BNrbw3p87JfAzEkUVIQakiLI4sw6toNRQA/+9Q4LAGHOKoAuXsc6oAFU+vDbAMKXZTPAPlnn61d9ypRBeX47+b0tOzLdy83DEyim8xHbfVST68d7270yAgDsWfVQVmjPdpa14rYYTAcGpjyj31gEAN7umWacPwggO6p0AICFAEIMO3fAz8PmFQqLFvOQdWB8Bi7h3/3mmt/qPeUTwGLoujE7nMQAAAAASUVORK5CYII=';
+let ledBusy=false,ledAt=0;
+async function led(){
+  if(document.hidden||$('p-home').classList.contains('hide'))return;
+  if(!tok){dots(demoPx);$('led-live').textContent='';$('led-cap').textContent='example · connect this browser to go live';return}
+  if(ledBusy||performance.now()-ledAt<1000)return;ledBusy=true;ledAt=performance.now();
+  try{const r=await fetch('/api/v1/screen.ppm',{headers:{'X-Tidbyt-Token':tok}});
+    if(r.ok){const b=new Uint8Array(await r.arrayBuffer());let n=0,o=0;while(n<3&&o<b.length)if(b[o++]===10)n++;  // P6\n64 32\n255\n
+      dots(b.subarray(o));$('led-live').className='live';$('led-live').textContent='live';$('led-cap').textContent='the Tidbyt right now'}}
+  catch(e){}ledBusy=false}
+setInterval(led,250);led();
+addEventListener('hashchange',route);route();tick();setInterval(tick,2000);
+</script></body></html>
