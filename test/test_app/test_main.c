@@ -616,7 +616,7 @@ static void test_mode_pick_rides_on_the_next_yes(void) {
   menu_select(MENU_MODE_PICK, -1);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(3, n);
+  TEST_ASSERT_EQUAL_INT(4, n);  // DEFAULT · ACCEPT EDITS · PLAN · AUTO
   app.menu_cursor = 2;  // PLAN
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);  // back up to the session
@@ -632,6 +632,144 @@ static void test_mode_pick_rides_on_the_next_yes(void) {
   id = post("/hooks/decide", "permission_request_bash", "mac-a");
   press(BTN_CROSS, 0);
   TEST_ASSERT_NULL(strstr(body_of(id), "setMode"));
+}
+
+// MODE without a permission prompt (auto mode never asks): the main agent's next safe tool step is made to ask, and
+// that PermissionRequest is answered at once with allow + setMode. Verified against real Claude Code (test/e2e).
+#define READ_IN "\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/x/proj/a.txt\"}"
+static void test_mode_applies_at_the_next_safe_tool_step(void) {
+  hook("/hooks", "SessionStart", "m1", "mac-a", "\"permission_mode\":\"auto\"");
+  snprintf(app.sessions[0].mode_next, sizeof(app.sessions[0].mode_next), "plan");
+  uint32_t id = hook("/hooks", "PreToolUse", "m1", "mac-a", READ_IN ",\"permission_mode\":\"auto\"");
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"permissionDecision\":\"ask\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "plan mode"));
+  id = hook("/hooks/decide", "PermissionRequest", "m1", "mac-a", READ_IN);
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));  // never parked: answered at once
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"setMode\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"plan\""));
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].mode_next);
+  TEST_ASSERT_EQUAL_STRING("plan", app.sessions[0].mode);
+  id = hook("/hooks", "PreToolUse", "m1", "mac-a", READ_IN ",\"permission_mode\":\"plan\"");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));  // done: no more asks
+}
+
+// The forced ask only ever lands on a read-only tool inside the project, in the main agent: anything else would
+// be approved without you seeing it. Those wait for your YES (the old path).
+static void test_mode_switch_never_auto_approves_anything_that_matters(void) {
+  hook("/hooks", "SessionStart", "m1", "mac-a", "\"permission_mode\":\"default\"");
+  snprintf(app.sessions[0].mode_next, sizeof(app.sessions[0].mode_next), "acceptEdits");
+  const char* unsafe[] = {
+      "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"rm -rf build\"}",
+      "\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"/x/proj/a.txt\",\"content\":\"x\"}",
+      "\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/etc/passwd\"}",
+      "\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/x/proj/../../etc/passwd\"}",
+      "\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"/x/project2/a.txt\"}",
+      "\"tool_name\":\"WebFetch\",\"tool_input\":{\"url\":\"https://example.com\"}",
+      READ_IN ",\"agent_id\":\"sub1\"",  // a subagent's step
+  };
+  for (size_t i = 0; i < sizeof(unsafe) / sizeof(unsafe[0]); i++) {
+    uint32_t id = hook("/hooks", "PreToolUse", "m1", "mac-a", unsafe[i]);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("{}", body_of(id), unsafe[i]);
+  }
+  // a real prompt for Bash parks as always; YES carries the mode
+  uint32_t id = hook("/hooks/decide", "PermissionRequest", "m1", "mac-a", unsafe[0]);
+  TEST_ASSERT_NULL(reply_for(id));
+  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"acceptEdits\""));
+}
+
+// Deep project folders (macOS temp dirs run past 100 bytes): still recognised as "inside"; one too long to keep
+// whole is never guessed at.
+static void test_mode_switch_with_a_long_working_directory(void) {
+  char dir[300], extra[700];
+  snprintf(dir, sizeof(dir), "/private/var/folders/zj/%0120d/proj", 0);  // ~150 bytes
+  snprintf(extra, sizeof(extra), "\"cwd\":\"%s\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"%s/a.txt\"}", dir, dir);
+  hook("/hooks", "SessionStart", "m1", "mac-a", NULL);
+  snprintf(app.sessions[0].mode_next, sizeof(app.sessions[0].mode_next), "plan");
+  TEST_ASSERT_NOT_NULL(strstr(body_of(hook("/hooks", "PreToolUse", "m1", "mac-a", extra)), "\"ask\""));
+  hook("/hooks/decide", "PermissionRequest", "m1", "mac-a", extra);
+  TEST_ASSERT_EQUAL_STRING("plan", app.sessions[0].mode);
+
+  snprintf(dir, sizeof(dir), "/x/%0270d", 0);  // longer than the hook keeps
+  snprintf(extra, sizeof(extra), "\"cwd\":\"%s\",\"tool_name\":\"Read\",\"tool_input\":{\"file_path\":\"%s/a.txt\"}", dir, dir);
+  hook("/hooks", "SessionStart", "m2", "mac-a", NULL);
+  app.sessions[1].mode_next[0] = 0;
+  snprintf(app.sessions[1].mode_next, sizeof(app.sessions[1].mode_next), "plan");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(hook("/hooks", "PreToolUse", "m2", "mac-a", extra)));
+}
+
+// A forced ask whose PermissionRequest comes late (or for another tool) is never answered blind.
+static void test_mode_forced_ask_expires(void) {
+  hook("/hooks", "SessionStart", "m1", "mac-a", NULL);
+  snprintf(app.sessions[0].mode_next, sizeof(app.sessions[0].mode_next), "plan");
+  hook("/hooks", "PreToolUse", "m1", "mac-a", READ_IN);
+  uint32_t id = hook("/hooks/decide", "PermissionRequest", "m1", "mac-a",
+                     "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}");
+  TEST_ASSERT_NULL(reply_for(id));  // another tool: parked
+  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+  press(BTN_TRIANGLE, 0);
+  now += APP_MODE_ASK_MS + 1;
+  id = hook("/hooks/decide", "PermissionRequest", "m1", "mac-a", READ_IN);
+  TEST_ASSERT_NULL(reply_for(id));  // too late: parked
+  TEST_ASSERT_EQUAL_STRING("plan", app.sessions[0].mode_next);
+}
+
+// SAY: a note for Claude, delivered once at the main agent's next tool step (additionalContext).
+static void test_say_rides_on_the_next_tool_step_once(void) {
+  hook("/hooks", "UserPromptSubmit", "s1", "mac-a", "\"prompt\":\"go\"");
+  uint32_t id = request_trusted("POST", "/api/v1/say", "{\"session_id\":\"s1\",\"text\":\"Try a\\nsmaller step\"}");
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"delivered\":false"));
+  TEST_ASSERT_EQUAL_STRING("Try a smaller step", app.sessions[0].say);  // one line
+  id = hook("/hooks", "PostToolUse", "s1", "mac-a", "\"tool_name\":\"Bash\",\"agent_id\":\"sub1\"");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));  // a subagent's step doesn't take it
+  id = hook("/hooks", "PostToolUse", "s1", "mac-a", "\"tool_name\":\"Bash\"");
+  cJSON* r = parse(reply_for(id));
+  cJSON* o = cJSON_GetObjectItem(r, "hookSpecificOutput");
+  TEST_ASSERT_EQUAL_STRING("PostToolUse", cJSON_GetObjectItem(o, "hookEventName")->valuestring);
+  TEST_ASSERT_NOT_NULL(strstr(cJSON_GetObjectItem(o, "additionalContext")->valuestring, "Try a smaller step"));
+  cJSON_Delete(r);
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].say);
+  id = hook("/hooks", "PreToolUse", "s1", "mac-a", "\"tool_name\":\"Bash\"");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));  // once
+}
+
+// SAY to a session that's done: it becomes the next prompt at once (the held DONE · NEXT? poll); queued earlier and
+// never delivered (no tool step came): sent when the turn ends.
+static void test_say_to_a_finished_session_wakes_it(void) {
+  hook("/hooks", "UserPromptSubmit", "s1", "mac-a", "\"prompt\":\"go\"");
+  hook("/hooks", "Stop", "s1", "mac-a", NULL);
+  uint32_t poll = hook("/hooks/next", "Stop", "s1", "mac-a", NULL);
+  TEST_ASSERT_NULL(reply_for(poll));  // held
+  uint32_t id = request_trusted("POST", "/api/v1/say", "{\"session_id\":\"s1\",\"text\":\"run the tests\"}");
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"delivered\":true"));
+  TEST_ASSERT_EQUAL_STRING("The user replied from the Tidbyt: run the tests", body_of(poll));
+  TEST_ASSERT_EQUAL(SESS_THINKING, app.sessions[0].status);
+
+  hook("/hooks", "UserPromptSubmit", "s2", "mac-a", "\"prompt\":\"go\"");
+  request_trusted("POST", "/api/v1/say", "{\"session_id\":\"s2\",\"text\":\"explain\"}");
+  hook("/hooks", "Stop", "s2", "mac-a", NULL);  // a text-only turn: no tool step carried it
+  poll = hook("/hooks/next", "Stop", "s2", "mac-a", NULL);
+  TEST_ASSERT_EQUAL_STRING("The user replied from the Tidbyt: explain", body_of(poll));
+}
+
+static void test_say_checks_its_input(void) {
+  hook("/hooks", "UserPromptSubmit", "s1", "mac-a", "\"prompt\":\"go\"");
+  TEST_ASSERT_EQUAL_INT(404, status_of(request_trusted("POST", "/api/v1/say", "{\"session_id\":\"nope\",\"text\":\"x\"}")));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request_trusted("POST", "/api/v1/say", "{\"session_id\":\"s1\"}")));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request_trusted("POST", "/api/v1/say", "not json")));
+  char body[600], longtext[400];
+  memset(longtext, 'a', sizeof(longtext) - 1);
+  longtext[sizeof(longtext) - 1] = 0;
+  snprintf(body, sizeof(body), "{\"session_id\":\"s1\",\"text\":\"%s\"}", longtext);
+  request_trusted("POST", "/api/v1/say", body);
+  TEST_ASSERT_EQUAL_INT(APP_SAY_MAX, (int)strlen(app.sessions[0].say));  // bounded
+  request_trusted("POST", "/api/v1/say", "{\"session_id\":\"s1\",\"text\":\"\"}");
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].say);  // "" clears
+  // never over the WiFi setup network
+  TEST_ASSERT_EQUAL_INT(403, status_of(req_link("POST", "/api/v1/say", "{\"session_id\":\"s1\",\"text\":\"x\"}", true, false)));
 }
 
 // Picking the mode it's already in cancels a pending change; NO never carries it.
@@ -2792,6 +2930,13 @@ int main(void) {
   RUN_TEST(test_circle_climbs_the_menu_one_level_at_a_time);
   RUN_TEST(test_circle_on_home_returns_to_the_app_you_came_from);
   RUN_TEST(test_mode_pick_rides_on_the_next_yes);
+  RUN_TEST(test_mode_applies_at_the_next_safe_tool_step);
+  RUN_TEST(test_mode_switch_never_auto_approves_anything_that_matters);
+  RUN_TEST(test_mode_switch_with_a_long_working_directory);
+  RUN_TEST(test_mode_forced_ask_expires);
+  RUN_TEST(test_say_rides_on_the_next_tool_step_once);
+  RUN_TEST(test_say_to_a_finished_session_wakes_it);
+  RUN_TEST(test_say_checks_its_input);
   RUN_TEST(test_mode_pick_current_cancels_and_no_does_not_send_it);
   RUN_TEST(test_name_level_quick_picks_set_and_clear_the_name);
   RUN_TEST(test_suggested_names_are_sorted_unique_and_short);

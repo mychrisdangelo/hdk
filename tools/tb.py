@@ -490,6 +490,8 @@ def cmd_test(a: argparse.Namespace) -> None:
         else:
             results["integration"] = "not yet set up (Phase 2: test/integration)"
     if a.suite == "e2e":
+        os.environ["CLAUDE_E2E"] = "1"  # the e2e tests are opt-in (they spend tokens); asking for them is the opt-in
+        log.info("e2e: real Claude Code sessions (interactive ones in a pseudo-terminal); evidence in logs/e2e/")
         results["e2e"] = "pass" if run([sys.executable, "-m", "pytest", "-q", str(ROOT / "test" / "e2e")], check=False) == 0 else "FAIL"
     if a.suite in ("device", "all") and a.suite == "device":
         results["device"] = "pass" if run(["pio", "test", "-e", DEFAULT_ENV, "--upload-port", find_port()], check=False) == 0 else "FAIL"

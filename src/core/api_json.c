@@ -98,6 +98,7 @@ char* api_state_json(const app_t* app) {
     for (int p = 0; p < APP_MAX_PENDING; p++) waiting += app->pending[p].used && app->pending[p].session == i;
     cJSON_AddNumberToObject(o, "waiting", waiting);
     cJSON_AddStringToObject(o, "mode_next", s->mode_next);
+    cJSON_AddStringToObject(o, "say", s->say);  // a SAY note not yet delivered
     cJSON_AddNumberToObject(o, "bg_tasks", s->bg_tasks);
     cJSON* bg = cJSON_AddArrayToObject(o, "bg");  // the first few background tasks by name (Stop's background_tasks)
     for (int b = 0; b < s->n_bg && b < HOOK_MAX_BG; b++) {

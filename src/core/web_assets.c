@@ -391,7 +391,7 @@ const char WEB_INDEX_HTML[] =
     "    row('Claude\\'s title',s.title||'(not sent yet: it comes with the next prompt)');row('repo',s.project);\n"
     "    row('branch',s.branch||'(not sent: older hooks, or not a git repo)');row('folder',s.cwd);row('machine',s.host);\n"
     "    row('state',stName(s)+(s.waiting?' · '+s.waiting+' waiting':''));row('now',(s.tool?s.tool+': ':'')+(s.detail||''));\n"
-    "    row('mode',(s.mode||'?')+(s.mode_next?' → '+s.mode_next+' on the next yes':''));\n"
+    "    row('mode',(s.mode||'?')+(s.mode_next?' → '+s.mode_next+' at Claude\\'s next step':''));\n"
     "    if(s.subagents)row('subagents',s.subagents);if(s.bg_tasks>0)row('background',s.bg_tasks+' task'+(s.bg_tasks>1?'s':''));\n"
     "    if(s.error)row('error',s.error);row('last heard',fmtSeen(s.seen_s));row('session id',id);\n"
     "    d.append(g);c.append(d);return c}));\n"

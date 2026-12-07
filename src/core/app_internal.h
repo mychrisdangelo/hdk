@@ -47,6 +47,8 @@ void prompts_poll_open(app_t* app, int i);                // VIEW_NEXT
 void prompts_poll_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx);
 // Answer it with nothing (Claude stays done); session -1 = every poll. host: polls of that machine's sessions.
 void prompts_poll_release_session(app_t* app, int si, const char* why, fx_list_t* fx);
+// Answer the session's held NEXT? poll with `text` (Claude wakes with it). false = none held.
+bool prompts_poll_reply_session(app_t* app, int si, const char* text, const char* why, fx_list_t* fx);
 void prompts_poll_release_host(app_t* app, const char* host, const char* why, fx_list_t* fx);
 
 // ---- menu.c

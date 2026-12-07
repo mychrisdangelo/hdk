@@ -49,7 +49,8 @@ typedef struct {
   char event_name[32];
   char session_id[48];
   char cwd_base[32];          // basename(cwd) → project name
-  char cwd[96];               // cwd as sent (shown when you inspect a session on the web page)
+  char cwd[256];              // cwd as sent (the web page shows the session's own, shorter copy); long enough to
+  bool cwd_trimmed;           // check a tool's path is inside it (MODE's forced ask). trimmed → never "inside"
   // Added by our own hook command (tools/tb.py hooks_config), not by Claude Code: the git branch of the project
   // and Claude Code's own AI title for the session (its transcript's latest "ai-title"). Empty = not sent.
   char branch[32];
@@ -99,6 +100,13 @@ char* hook_reply_permission_allow_mode(const char* suggestions_json_or_null, con
 // for ExitPlanMode (hook_tool_needs_input_echo). updatedInput REPLACES the input, so only ever pass an untrimmed one.
 char* hook_reply_permission_allow_ex(const char* suggestions_json_or_null, const char* mode, const char* updated_input_json);
 char* hook_reply_permission_deny(const char* message, bool interrupt);  // interrupt → Claude stops (like Esc)
+// PreToolUse: make Claude Code ask for this tool ({permissionDecision:"ask"}): a PermissionRequest follows, the only
+// place a hook can switch the permission mode (setMode). Used for a MODE picked on the Tidbyt (sessions.c).
+char* hook_reply_pre_tool_ask(const char* reason);
+// A note for Claude, mid-turn: {hookSpecificOutput:{hookEventName, additionalContext}}. Claude Code shows it to
+// Claude as a system reminder next to the tool result (Pre/PostToolUse, PostToolUseFailure) or the prompt
+// (UserPromptSubmit). Other kinds → "{}".
+char* hook_reply_context(hook_kind_t kind, const char* text);
 // "Stop now" for a status hook (○ while Claude works): {continue:false, stopReason}; for PreToolUse the
 // tool call is also denied (continue:false alone doesn't block it).
 char* hook_reply_stop(hook_kind_t kind, const char* reason);
