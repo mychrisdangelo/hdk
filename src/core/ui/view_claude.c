@@ -76,11 +76,22 @@ static void fmt_elapsed(uint32_t ms, char* out, size_t n) {
   else snprintf(out, n, "%uH%uM", (unsigned)(s / 3600), (unsigned)(s / 60 % 60));
 }
 
-// Our own spinner words (Claude Code picks a random one per turn too); stable for the whole turn.
+// Spinner words, like the terminal's "✻ Churning… (1m 41s)": one per turn, stable for the whole turn. These two
+// screens (the session screen and READ) show the word, never the session's NAME (that's for menus and lists).
 static const char* spinner_word(uint32_t turn_ms) {
-  static const char* W[] = {"THINKING", "PONDERING", "TINKERING", "BREWING", "NOODLING",
-                            "CRAFTING", "SCHEMING", "MUSING", "WHIRRING", "CONJURING"};
+  static const char* W[] = {"CHURNING", "PONDERING", "TINKERING", "BREWING", "NOODLING", "CRAFTING", "SCHEMING",
+                            "MUSING", "WHIRRING", "CONJURING", "COGITATING", "RUMINATING", "PERCOLATING", "SIMMERING",
+                            "MARINATING", "CRUNCHING", "HATCHING", "FORGING", "MULLING", "BAKING", "STEWING",
+                            "PUTTERING", "SCHLEPPING", "FINAGLING", "MOSEYING", "VIBING", "HUSTLING", "SHUCKING",
+                            "SPINNING", "COALESCING", "DELIBERATING", "RAZZMATAZZING", "RETICULATING", "TRANSMUTING",
+                            "IDEATING", "SYNTHESIZING", "HERDING", "SMOOSHING", "MANIFESTING", "CEREBRATING"};
   return W[(turn_ms / 7) % (sizeof(W) / sizeof(W[0]))];
+}
+
+// "CHURNING..." for a working turn (the font has no "…").
+static const char* spinner_text(uint32_t turn_ms, char* buf, size_t n) {
+  snprintf(buf, n, "%s...", spinner_word(turn_ms));
+  return buf;
 }
 
 
@@ -119,8 +130,11 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
     int ew = text_width(el);
     text_draw(fb, 64 - ew, 0, el, C_DIM);
     if (s->stop_requested) text_draw(fb, 7, 0, "STOPPING", (now / 250) % 2 ? C_RED : rgb_dim(C_RED, 50));
-    else text_ticker(fb, 7, 0, 57 - ew - 2,
-                     s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : s->focus[0] ? s->focus : spinner_word(s->turn_ms), sc, now);
+    else {
+      char sw[24];
+      text_ticker(fb, 7, 0, 57 - ew - 2, s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : spinner_text(s->turn_ms, sw, sizeof(sw)),
+                  sc, now);
+    }
   } else if (app_session_error_showing(s, now)) {  // the turn ended on an API error (StopFailure)
     fb_rect(fb, 1, 1, 3, 3, (now / 400) % 2 ? rgb_dim(C_RED, 55) : C_RED);  // ■
     text_ticker(fb, 7, 0, 57, s->error, C_RED, now);
@@ -129,13 +143,12 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
     text_draw(fb, 7, 0, "STOPPED", C_RED);
   } else if (s->status == SESS_DONE) {
     glyph_draw(fb, 0, 0, GLYPH_CHECK, C_GREEN);
-    text_ticker(fb, 7, 0, next ? 49 : 57, s->stop_outcome == STOP_TOO_LATE ? "FINISHED FIRST" : s->focus[0] ? s->focus : "DONE",
+    text_ticker(fb, 7, 0, next ? 49 : 57, s->stop_outcome == STOP_TOO_LATE ? "FINISHED FIRST" : "DONE",
                 C_GREEN, now);
     if (next) ui_role_btn(app, fb, 59, 0, BTN_CROSS, C_GREEN);
   } else {
     glyph_draw(fb, 0, 0, GLYPH_CHEVRON, C_DIM);
-    if (s->focus[0]) text_ticker(fb, 7, 0, 57, s->focus, C_WHITE, now);
-    else text_draw(fb, 7, 0, "READY", C_DIM);
+    text_draw(fb, 7, 0, "READY", C_DIM);
   }
 
   // row 1: ⏺ TOOL detail  (or the prompt / Claude's last message)
@@ -264,22 +277,16 @@ static int row_pct(int y) {
   return p < 12 ? 12 : p;
 }
 
-// The header's name: the session's NAME, else its project (never anything that looks like an id: a worktree
-// folder "agent-a20ffada3a89e7599", a session id), else the turn's spinner word.
-static bool looks_like_id(const char* s) {
-  int run = 0;
-  for (; *s; s++) {
-    bool hex = (*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f') || (*s >= 'A' && *s <= 'F');
-    run = hex ? run + 1 : 0;
-    if (run >= 8) return true;
+// The READ header's word, like the terminal's status line: the turn's spinner word while Claude works
+// ("CHURNING..."), NEEDS YOU, DONE, or READY. Never the session's NAME or a folder name.
+const char* claude_read_title(const session_t* s, char* buf, size_t n) {
+  switch (s->status) {
+    case SESS_NEEDS_YOU: return "NEEDS YOU";
+    case SESS_THINKING:
+    case SESS_TOOL: return spinner_text(s->turn_ms, buf, n);
+    case SESS_DONE: return "DONE";
+    default: return "READY";
   }
-  return false;
-}
-
-const char* claude_read_title(const session_t* s) {
-  if (s->focus[0]) return s->focus;
-  if (s->project[0] && !looks_like_id(s->project)) return s->project;
-  return spinner_word(s->turn_ms);
 }
 
 void view_claude_read(const app_t* app, fb_t* fb, uint32_t now) {
@@ -316,12 +323,14 @@ void view_claude_read(const app_t* app, fb_t* fb, uint32_t now) {
     text_draw(fb, right, 0, n, C_FAINT);
     right -= 3;
   }
-  if (by == SAID_YOU) {  // the words below are yours (your prompt), not Claude's
+  if (by == SAID_YOU) {  // the words below are your prompt (cyan); Claude's words (warm white) carry no label, so
+                        // the header keeps room for the spinner word
     right -= text_width("YOU");
     text_draw(fb, right, 0, "YOU", rgb(60, 140, 160));
     right -= 3;
   }
-  text_ticker(fb, 7, 0, right - 7, claude_read_title(s), sc, now);
+  char tw[24];
+  text_ticker(fb, 7, 0, right - 7, claude_read_title(s, tw, sizeof(tw)), sc, now);
 
   // the words: Claude warm white, you soft cyan, a status line grey
   rgb_t tc = by == SAID_YOU ? rgb(120, 215, 235) : by == SAID_CLAUDE ? rgb(255, 238, 220) : rgb(140, 140, 155);

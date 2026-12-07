@@ -101,7 +101,7 @@ const char* claude_read_text(const session_t* s, said_by_t* by);
 // hold 2 s, 1 px steps, hold 3 s, again. *fade_pct (may be NULL): brightness for the lap's fade out / in.
 int claude_read_scroll(int content_h, uint32_t t, int speed, int* fade_pct);
 // The READ header's name: the session's NAME, else its project unless it looks like an id, else the spinner word.
-const char* claude_read_title(const session_t* s);
+const char* claude_read_title(const session_t* s, char* buf, size_t n);  // spinner word / NEEDS YOU / DONE / READY
 void view_claude_prompt(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now);
 void view_claude_stop(const app_t* app, fb_t* fb, uint32_t now);
 void view_claude_next(const app_t* app, const poll_t* p, fb_t* fb, uint32_t now);

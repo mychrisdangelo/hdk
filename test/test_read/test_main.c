@@ -205,22 +205,24 @@ static void test_wrap_breaks_at_spaces_or_hyphens_and_cuts_only_words_too_long(v
   TEST_ASSERT_EQUAL_INT(2, text_wrap_big(t, 61, false, st, ln, 2));  // bounded by max
 }
 
-static void test_title_is_the_name_or_project_never_an_id(void) {
+static void test_title_is_the_spinner_word_never_the_name(void) {
   session_t s;
   memset(&s, 0, sizeof(s));
+  char b[24];
   str_copy(s.project, sizeof(s.project), "hdk");
-  TEST_ASSERT_EQUAL_STRING("hdk", claude_read_title(&s));
   str_copy(s.focus, sizeof(s.focus), "TESTS");
-  TEST_ASSERT_EQUAL_STRING("TESTS", claude_read_title(&s));
-  s.focus[0] = 0;
-  str_copy(s.project, sizeof(s.project), "019cd116-5ed3-8f");  // a folder named for a session: not a name
-  const char* t = claude_read_title(&s);
-  TEST_ASSERT_TRUE(strstr(t, "019") == NULL);
-  TEST_ASSERT_TRUE(t[0] != 0);
-  str_copy(s.project, sizeof(s.project), "agent-a20ffada3a89e7599");
-  TEST_ASSERT_TRUE(strstr(claude_read_title(&s), "a20ff") == NULL);
-  s.project[0] = 0;
-  TEST_ASSERT_TRUE(claude_read_title(&s)[0] != 0);  // the spinner word
+  s.status = SESS_THINKING;
+  s.turn_ms = 1234;
+  const char* t = claude_read_title(&s, b, sizeof(b));
+  TEST_ASSERT_TRUE(strstr(t, "...") != NULL);  // "CHURNING..." like the terminal
+  TEST_ASSERT_TRUE(strstr(t, "TESTS") == NULL && strstr(t, "hdk") == NULL);
+  TEST_ASSERT_EQUAL_STRING(t, claude_read_title(&s, b, sizeof(b)));  // stable for the turn
+  s.status = SESS_NEEDS_YOU;
+  TEST_ASSERT_EQUAL_STRING("NEEDS YOU", claude_read_title(&s, b, sizeof(b)));
+  s.status = SESS_DONE;
+  TEST_ASSERT_EQUAL_STRING("DONE", claude_read_title(&s, b, sizeof(b)));
+  s.status = SESS_IDLE;
+  TEST_ASSERT_EQUAL_STRING("READY", claude_read_title(&s, b, sizeof(b)));
 }
 
 static void render_at(const char* name, uint32_t at) {
@@ -287,7 +289,7 @@ int main(void) {
   RUN_TEST(test_ps_menu_open_big_goes_straight_to_read);
   RUN_TEST(test_scroll_holds_then_creeps_up_one_px_and_loops);
   RUN_TEST(test_wrap_breaks_at_spaces_or_hyphens_and_cuts_only_words_too_long);
-  RUN_TEST(test_title_is_the_name_or_project_never_an_id);
+  RUN_TEST(test_title_is_the_spinner_word_never_the_name);
   RUN_TEST(test_goldens);
   RUN_TEST(test_state_json_has_the_words_and_the_mode);
   return UNITY_END();

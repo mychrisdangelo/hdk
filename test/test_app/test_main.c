@@ -1507,7 +1507,6 @@ static void render_turn(uint32_t t0, uint32_t dt, fb_t* fb) {
   app_init(&app, t0);
   now = t0;
   post("/hooks", "user_prompt_submit", "mac-a");
-  app_set_focus(&app, "mac-a", app.sessions[0].id, "x", now);  // fixed word (the spinner word depends on t0)
   app_render(&app, fb, t0 + dt);
 }
 
@@ -1516,7 +1515,7 @@ static void test_elapsed_timer_counts_across_uptime_wraparound(void) {
   render_turn(1000, 65000, &a);
   render_turn(0xFFFFFF00u, 65000, &b);
   for (int y = 0; y < 7; y++)
-    for (int x = 32; x < 64; x++) {
+    for (int x = 46; x < 64; x++) {  // the timer only (the spinner word, left of it, depends on t0)
       rgb_t pa = fb_get(&a, x, y), pb = fb_get(&b, x, y);
       TEST_ASSERT_TRUE_MESSAGE(pa.r == pb.r && pa.g == pb.g && pa.b == pb.b, "timer differs after wraparound");
     }
