@@ -126,7 +126,7 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     rgb_t sc = s->status == SESS_NEEDS_YOU ? C_MAGENTA : C_ORANGE;
     glyph_draw(fb, 0, 0, s->status == SESS_NEEDS_YOU ? GLYPH_BANG : GLYPH_SPARK, (now / 300) % 2 ? rgb_dim(sc, 55) : sc);
     char el[16];
-    fmt_elapsed(now > s->turn_ms ? now - s->turn_ms : 0, el, sizeof(el));
+    fmt_elapsed((int32_t)(now - s->turn_ms) > 0 ? now - s->turn_ms : 0, el, sizeof(el));  // wrap-safe
     int ew = text_width(el);
     text_draw(fb, 64 - ew, 0, el, C_DIM);
     if (s->stop_requested) text_draw(fb, 7, 0, "STOPPING", (now / 250) % 2 ? C_RED : rgb_dim(C_RED, 50));
@@ -191,14 +191,15 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
   // □ lit = "wait for me when done" is on for this session
   if (s->wait_for_me) glyph_draw(fb, 59, 24, GLYPH_SQUARE, C_PINK);
 
-  // "esc to interrupt" → "○ STOP" while working, when there's room (like the terminal footer)
-  if (working && !s->stop_requested && !app_session_quiet(s, now)) {
+  // "esc to interrupt" → "✕ STOP" while working, when there's room (like the terminal footer). ✕ opens
+  // STOP CLAUDE?; ○ is "back" (it said ○ STOP until the grammar changed). Not while it needs you: ✕ opens the prompt.
+  if ((s->status == SESS_THINKING || s->status == SESS_TOOL) && !s->stop_requested && !app_session_quiet(s, now)) {
     int hx = 64 - 21 - (s->wait_for_me ? 7 : 0);
     bool room = true;
     if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
     else if (s->bg_tasks > 0) room = 8 * 4 < hx - 2;
     if (room) {
-      glyph_draw(fb, hx, 24, GLYPH_CIRCLE, C_FAINT);
+      glyph_draw(fb, hx, 24, GLYPH_CROSS, C_FAINT);
       text_draw(fb, hx + 6, 24, "STOP", C_FAINT);
     }
   }
@@ -538,7 +539,7 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
     return;
   }
   view_home(app, fb, now_ms);
-  if (app->hint[0] && now_ms < app->hint_until) {  // short tip over the footer
+  if (app->hint[0] && (int32_t)(app->hint_until - now_ms) > 0) {  // wrap-safe  // short tip over the footer
     fb_rect(fb, 0, 22, 64, 10, rgb(20, 20, 30));
     text_ticker(fb, 0, 24, 64, app->hint, C_YELLOW, now_ms);
   }

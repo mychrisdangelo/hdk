@@ -46,6 +46,14 @@ static void fx_bt_pair(fx_list_t* fx, bool on) {  // search for new controllers 
   f->rumble_ms = on ? 1 : 0;
 }
 
+// PAIR CONTROLLER searches only while it's on screen: however it was left (○, PS, Create, a prompt opening,
+// reset), the search goes off. The shell keeps "pair open" until it sees this effect.
+static void left_pair_app(app_t* app, view_t was, fx_list_t* fx) {
+  if (was != VIEW_PAIR || app->view == VIEW_PAIR) return;
+  fx_bt_pair(fx, false);
+  LOG_I(TAG, "pair controller closed (now %s): search off", app->view == VIEW_HOME ? "home" : "elsewhere");
+}
+
 void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len) {
   fx_reply(fx, req_id, status, body);
   if (fx->n && fx->v[fx->n - 1].body == body) {
@@ -173,7 +181,12 @@ static int find_session(const app_t* app, const char* host, const char* id) {
   return -1;
 }
 
-static int get_or_create_session(app_t* app, const char* host, const char* id, uint32_t now) {
+static int get_or_create_session(app_t* app, const char* host_in, const char* id_in, uint32_t now) {
+  // Compare in stored form: a long X-Tidbyt-Host ("Christophers-MacBook-Pro") is truncated when stored, so
+  // matching the raw header would never find the session again and every hook would open a new one.
+  char host[sizeof(app->sessions[0].host)], id[sizeof(app->sessions[0].id)];
+  str_copy(host, sizeof(host), host_in);
+  str_copy(id, sizeof(id), id_in);
   int si = find_session(app, host, id);
   if (si >= 0) return si;
   for (int i = 0; i < APP_MAX_SESSIONS && si < 0; i++)
@@ -255,7 +268,9 @@ static void park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kind
   LOG_I(TAG, "parked #%u req=%u %s %s '%.40s' (timeout %us)", (unsigned)p->seq, (unsigned)req_id,
         kind == PEND_PERMISSION ? "permission" : kind == PEND_QUESTION ? "question" : "what next", p->tool, p->detail,
         (unsigned)(app->decide_timeout_ms / 1000));
+  const view_t was = app->view;
   if (app->view != VIEW_PROMPT) open_prompt(app, pi);
+  left_pair_app(app, was, fx);
   fx_pad(fx, status_color(SESS_NEEDS_YOU), 120);
   app->lightbar = status_color(SESS_NEEDS_YOU);
 }
@@ -282,14 +297,19 @@ static const quick_reply_t QUICK_REPLIES[] = {
 #define N_QUICK_REPLIES ((int)(sizeof(QUICK_REPLIES) / sizeof(QUICK_REPLIES[0])))
 
 bool app_session_quiet(const session_t* s, uint32_t now) {
-  return s->used && (s->status == SESS_THINKING || s->status == SESS_TOOL) && now - s->updated_ms > APP_QUIET_MS;
+  // Signed difference: wraps cleanly at 2^32 ms (49.7 days of uptime), and a `now` slightly before the last
+  // hook (a frame timed just before it arrived) means "just heard from", not "silent for 49 days".
+  return s->used && (s->status == SESS_THINKING || s->status == SESS_TOOL) &&
+         (int32_t)(now - s->updated_ms) > (int32_t)APP_QUIET_MS;
 }
 
 int app_set_focus(app_t* app, const char* host, const char* session_id, const char* label, uint32_t now) {
   if (!session_id || !session_id[0]) return -1;
   int si = -1;
+  char sid[sizeof(app->sessions[0].id)];  // stored form (see get_or_create_session)
+  str_copy(sid, sizeof(sid), session_id);
   for (int i = 0; i < APP_MAX_SESSIONS && si < 0; i++)  // session ids are UUIDs: unique across machines
-    if (app->sessions[i].used && !strcmp(app->sessions[i].id, session_id)) si = i;
+    if (app->sessions[i].used && !strcmp(app->sessions[i].id, sid)) si = i;
   if (si < 0) si = get_or_create_session(app, host && host[0] ? host : "local", session_id, now);
   if (si < 0) return -1;
   session_t* s = &app->sessions[si];
@@ -719,6 +739,7 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
 }
 
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
+  const view_t was = app->view;
   app->now_ms = now;
   app->held = held;
   LOG_I(TAG, "press 0x%05x held=0x%05x view=%s", (unsigned)b, (unsigned)held, app_view_name(app->view));
@@ -763,9 +784,8 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     } else if (app->forget_armed && b != BTN_CIRCLE) {
       app->forget_armed = false;  // any other button cancels
       LOG_I(TAG, "pair controller: forget-all cancelled");
-    } else if (b == BTN_CIRCLE) {  // ○ = done: stop searching (paired controllers still reconnect with PS)
-      fx_bt_pair(fx, false);
-      LOG_I(TAG, "pair controller: done, search off");
+    } else if (b == BTN_CIRCLE) {  // ○ = done (search off below, like every other way out)
+      LOG_I(TAG, "pair controller: done");
       open_menu(app);
     }
   } else if (app->view == VIEW_SNAKE) {
@@ -809,6 +829,7 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
       }
     }
   }
+  left_pair_app(app, was, fx);
   update_lightbar(app, fx);
 }
 
@@ -826,6 +847,10 @@ bool app_boot_searching(const app_t* app, uint32_t now) {
 
 void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   app->now_ms = now;
+  if (app->hint[0] && time_reached(now, app->hint_until)) {  // expired: drop it, so it can't come back at wrap
+    LOG_I(TAG, "hint expired: %s", app->hint);
+    app->hint[0] = 0;
+  }
   if (app->boot_until && (time_reached(now, app->boot_until) || app->pad.connected)) {
     LOG_I(TAG, "pairing window over (%s)", app->pad.connected ? "controller connected" : "time up");
     app->boot_until = 0;
@@ -843,6 +868,7 @@ void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
 }
 
 void app_clear(app_t* app, fx_list_t* fx) {
+  const view_t was = app->view;
   int n = 0;
   for (int si = 0; si < APP_MAX_SESSIONS; si++)
     if (app->sessions[si].used) {
@@ -853,6 +879,7 @@ void app_clear(app_t* app, fx_list_t* fx) {
     if (app->pending[i].used) resolve(app, i, hook_reply_empty(), "cleared", fx);
   app->view = VIEW_HOME;
   app->focus_session = app->focus_pending = -1;
+  left_pair_app(app, was, fx);
   LOG_I(TAG, "cleared %d session(s)", n);
   update_lightbar(app, fx);
 }

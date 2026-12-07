@@ -42,8 +42,14 @@ static void reply_json(fx_list_t* fx, uint32_t id, int status, char* body) {
 }
 
 static void reply_error(fx_list_t* fx, uint32_t id, int status, const char* msg) {
-  char buf[160];
-  snprintf(buf, sizeof(buf), "{\"error\":\"%s\"}", msg);
+  char buf[200], esc[160];
+  size_t k = 0;  // JSON-escape: messages may quote things (the MCP 401 quotes the --header to add)
+  for (const char* s = msg; *s && k + 2 < sizeof(esc); s++) {
+    if (*s == '"' || *s == '\\') esc[k++] = '\\';
+    esc[k++] = *s;
+  }
+  esc[k] = 0;
+  snprintf(buf, sizeof(buf), "{\"error\":\"%s\"}", esc);
   LOG_W(TAG, "req %u -> %d %s", (unsigned)id, status, msg);
   reply_json(fx, id, status, dup_str(buf));
 }
@@ -352,7 +358,8 @@ static void handle_wifi_join(app_t* app, const http_req_t* req, fx_list_t* fx) {
   const cJSON* pw = cJSON_GetObjectItemCaseSensitive(root, "password");
   size_t sl = cJSON_IsString(ssid) ? strlen(ssid->valuestring) : 0;
   size_t pl = cJSON_IsString(pw) ? strlen(pw->valuestring) : 0;
-  if (!sl || sl > 32 || (cJSON_IsString(pw) && pl > 63) || (pl && pl < 8)) {
+  // A password that isn't a JSON string ({"password": 12345678}) is an error, not "open network".
+  if (!sl || sl > 32 || (pw && !cJSON_IsString(pw) && !cJSON_IsNull(pw)) || pl > 63 || (pl && pl < 8)) {
     cJSON_Delete(root);
     reply_error(fx, req->req_id, 400, "need ssid (1-32 chars) and password (empty, or 8-63 chars)");
     return;
@@ -421,7 +428,8 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
     else reply_json(fx, req->req_id, st, out);
     return;
   }
-  if (get && (!strcmp(req->path, "/") || !strcmp(req->path, "/status"))) {  // status page: LAN + USB, no token
+  // status page: LAN + USB, no token. Not on the setup network (only WiFi setup answers there; "/" is the setup page).
+  if (get && !req->setup_link && (!strcmp(req->path, "/") || !strcmp(req->path, "/status"))) {
     char* html = status_page(app);
     if (!html) {
       reply_error(fx, req->req_id, 503, "out of memory");
