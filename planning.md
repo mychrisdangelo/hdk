@@ -224,6 +224,18 @@ One picture everything else hangs off; new features say which part they are.
   WiFi setup network = WiFi only (BT paused). Code: `sync_net()` in shell.c is the one place.
 - **Pairing without a button** (user, 2026-12-06): every power-on shows PAIR? with a 30 s countdown while searching;
   a paired controller connecting (PS) ends it early. Forget-all in Pair controller keeps listening.
+- 🔨 **The back button** (user, 2026-12-07: "use the reset button to … reset the bluetooth pairing"). Built, waiting for a
+  hand test on a Gen1. Community report: Gen1's back button is **GPIO15, active low** (GPIO15 is CLK on Gen2, so it
+  can only be Gen1); unconfirmed on our units, so both wirings are handled (`core/back_button.c`, `core/reset_screen.c`,
+  `platform/esp32/back_button_hw.c`):
+  - **GPIO:** press = PAIR CONTROLLER; hold 3 s = forget controllers (+ pairing); hold 10 s = RESET EVERYTHING?
+    The screen shows what letting go does while you hold. A line that never reads released never acts.
+  - **EN (restart):** quick power-on/EN restarts (each within 5 s of the last boot): 3 = forget controllers,
+    5 = RESET EVERYTHING?; one more restart once the question has shown 2 s = yes. Crashes / watchdogs / software
+    restarts never count; once a GPIO press is seen (NVS "ctreset"/gpio) restarts stop counting.
+  - **RESET EVERYTHING?** (15 s, else no): yes = the back button again or the controller's yes; anything else = no.
+    Wipes WiFi (setup network next), approved computers, controller bonds + layouts; keeps the colour order.
+  - `tb.py backup` reads with `--after no_reset` (one boot per chunk would look like presses).
 - **Getting the WiFi settings in** — now: from your Mac over USB, `TIDBYT_WIFI_SSID` / `TIDBYT_WIFI_PASSWORD` in your shell or `.env`
   (gitignored) → `python3 tools/tb.py wifi` → saved in the Tidbyt's storage only if the join works. Never in chat, never logged.
   Later: the phone hand-off over the setup network (§4c) — **parked**: phones can't reliably see/join it next to a streaming
