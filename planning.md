@@ -77,6 +77,10 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - ✅ HOME menu = sessions + apps only; each session's actions (OPEN · STOP · MODE · WORD) in its own submenu; menus nest, ✕ in / ○ out (user, 2026-12-06).
 - 📌 F1 standalone LAN, F2 progress streaming via hooks (see 6b).
 
+**Testing**
+- ✅ **Catch device-only bugs on the Mac** (user, 2026-12-06: "run the entire firmware in some kind of virtual machine… many times the speed… or are our standard unit tests enough", after a shell-task stack overflow crashed the unit). Decided: close the device-only gaps cheaply instead of a full VM (§7b "Stack"): the sim runs the core on the device's exact 10 KB stack with a guard page (found a real crash: cJSON recursion on a ~45-deep body, now refused); `tb.py stack` = static worst path from the device ELF on every build; `tb.py smoke` = post-flash soak (no reboot, floors, frames). Espressif QEMU evaluated: not now (§7b).
+- 📌 Run `tb.py smoke` after the next flash of each unit (needs the user's go; nobody else on the device).
+
 ## 1. Goals
 
 | # | Goal | Done when |
@@ -459,6 +463,8 @@ The device is a small console with apps, launched from a home menu (PS button):
 | read logs / debug a crash | tidbyt-debug | `python3 tools/tb.py monitor [--no-reset] [--grep X]` |
 | find the device | tidbyt-ip | `python3 tools/tb.py ip` |
 | run tests | tidbyt-test | `python3 tools/tb.py test [unit|integration|device]` |
+| check the shell task's stack | tidbyt-test | `python3 tools/tb.py stack` (also a warning in every `tb.py build`) |
+| soak a freshly flashed device | tidbyt-test | `python3 tools/tb.py smoke --url http://claude-tidbyt.local --seconds 120` (ask first) |
 | run without hardware | tidbyt-sim | `python3 tools/tb.py sim` |
 | connect a Claude Code install | tidbyt-connect | `python3 tools/tb.py connect --url http://claude-tidbyt.local` (diff) then `--yes` |
 | go back to stock | tidbyt-restore | `python3 tools/tb.py restore --image backups/stock-gen1-v31953-20261206.bin --yes` |
@@ -469,9 +475,69 @@ The device is a small console with apps, launched from a home menu (PS button):
 | Suite | Run | What's in it | Time |
 |---|---|---|---|
 | Unit + golden frames | `pio test -e native` (or `python3 tools/tb.py test unit`) | `test/test_app` reducer + screens · `test/test_router` HTTP API, auth per link, MCP, status page, WiFi setup · `test/test_snake` · `test/test_hooks` parser + reply JSON · `test_tether`, `test_jsontrim`, `test_diag_pad`. Shared driver: `test/harness.h` | ~5 s |
-| Integration | `python3 -m pytest -q test/integration` | the simulator over **direct / tether (USB bridge) / wifi** (`simfixtures.py`); `TIDBYT_URL=…` adds the real device. API edges, WiFi setup, the exact `curl` hooks `tb.py` writes, `tb.py connect`, `repoint.py` | ~15 s |
+| Integration | `python3 -m pytest -q test/integration` | the simulator over **direct / tether (USB bridge) / wifi** (`simfixtures.py`); `TIDBYT_URL=…` adds the real device. API edges, WiFi setup, the exact `curl` hooks `tb.py` writes, `tb.py connect`, `repoint.py`; the core on a device-sized stack (`test_stack.py`), `tb.py stack` / `smoke` logic | ~35 s |
 | End-to-end | `python3 -m pytest -q test/e2e -k <name>` | real `claude -p` against the sim (costs API calls: run the ones you touch) | ~10 s each |
 | Device | `python3 tools/tb.py test device` | flashes a test image: only with the user's go-ahead | — |
+| Stack (static) | `python3 tools/tb.py stack` (warning in every `tb.py build`; `--strict` fails) | worst shell-task path from the device ELF + GCC call graphs vs `SHELL_STACK_BYTES` − 1 KB | ~1 s |
+| Smoke (device) | `python3 tools/tb.py smoke --url … --seconds 120` | post-flash soak: every endpoint; fails on reboot, stalled frames, stack/heap floors, silence. Ask first | 1–2 min |
+
+### Stack (set 2026-12-06)
+
+Device-only crash class: the shell task has `SHELL_STACK_BYTES` (10240, `core/core.h`); the Mac has 8 MB. Three layers:
+
+1. **Constrained-stack sim (default for every integration test).** `src/host/core_stack.c`: every core call (router,
+   reducer, tick, render, pad/network setters) runs on a thread whose usable stack is exactly 10240 B with a PROT_NONE
+   guard page under it; the stack is painted, so health reports `stack_free_shell` / `stack_used_shell_max` /
+   `stack_avail_shell` (10192 after the job loop's own frame). Overflow = SIGSEGV with `CORE STACK OVERFLOW` in the sim
+   log. `--core-stack 0` = old behaviour; `--stack-selftest N` proves the guard. Frames are rendered headless too (as on
+   the device). Covers the core; the shell's own frames (`shell_task` 640 B, `handle`, ESP_LOG) are layer 2's job.
+2. **`tb.py stack` (static, device build).** `-fstack-usage -fcallgraph-info=su` on our component; `tools/stackcheck.py`
+   takes every function's frame from its Xtensa `entry a1, N` in the ELF (so cJSON, newlib printf, FreeRTOS count),
+   our edges from GCC's `.ci` (objdump drops ~3% of call edges after alignment padding), resolves indirect calls (long
+   calls via `l32r`, `app_def_t` callbacks by struct offset, shell transports, a curated library table), charges bounded
+   recursion (cJSON × `JSON_MAX_DEPTH`, newlib `__sbprintf` × 2), ignores abort/assert, adds 512 B for FreeRTOS's
+   interrupt + coprocessor frames, and fails above 10240 − 1024.
+3. **`tb.py smoke` (device, after a flash).** Real frames, real heap, real radios.
+
+Measured 2026-12-06 (this build):
+| | used | free of 10240 |
+|---|---|---|
+| Device in the field (user, before this work) | ~6 KB | ~4 KB (`stack_free_shell`) |
+| `tb.py stack` worst static path | 7760 + 512 reserve = 8272 | ~1968 (path: hook reply → `prompts_press` → `allow_reply` → cJSON parse of the suggestions at depth 24 → `psram_malloc` OOM log → newlib printf ×2 + lazy stdio init) |
+| Sim, idle (tick + render + health) | 2.7–3.3 KB | ~7 KB |
+| Sim, hostile workload (`test_stack.py`) | 5800 | 4392 |
+| Sim, hook nested 23 deep (before the fix it overflowed at ~45) | 6912 | 3280 |
+
+Calibration (`tb.py stack --host`): the same 194 core functions have **1.84×** bigger frames on the host (clang arm64,
+23200 B) than on Xtensa (GCC, 12592 B) — clang inlines more into one frame (`view_claude_home` 1200 vs 304, `router_handle`
+816 vs 256). Library code differs the other way round only a little (macOS `vfprintf` ≈ newlib's 800 B + callees). So a
+path the sim survives with ≥ 2 KB free is very likely fine on the device; the static report covers what the workload
+never executes (error/OOM paths). **Margins:** sim test ≥ 2048 B free after the hostile workload; static budget
+10240 − 1024 (+512 reserve). Before the JSON depth guard, the static worst was unbounded (cJSON's own limit is 1000
+levels ≈ 128 KB of stack).
+
+Found and fixed by these tools: cJSON recursion on deep bodies (`json_parse_bounded`, `JSON_MAX_DEPTH` 24, every body the
+core parses — including the unauthenticated `POST /api/v1/pair`); `str_copy` cutting UTF-8 characters (invalid
+`/api/v1/state` JSON); `bridge.py` dropping a request on a non-object / very deep hook body.
+
+### Espressif QEMU (evaluated 2026-12-06): not now
+
+- **Tooling:** Espressif's `qemu-system-xtensa` (esp-develop-9.0.0, macOS arm64 build) needs Homebrew `libgcrypt`,
+  `libgpg-error`, `libslirp` (checked with `otool -L`; `glib`, `pixman`, `sdl2` are already here). Not installed (rule:
+  nothing extra on the Mac without asking), so nothing was booted.
+- **What `-M esp32` gives:** both LX6 cores, SPI flash image, UART0, timers, eFuse, RNG, crypto, PSRAM (up to 4 MB),
+  and `open_eth` Ethernet with `-nic user,model=open_eth,hostfwd=…`. Real Xtensa frames + newlib + FreeRTOS: overflows
+  hit the real stack canary, heap caps behave like the device.
+- **What breaks for us:** no WiFi radio (`esp_wifi_init` fails; needs a `CONFIG_ETH_USE_OPENETH` netif instead of `net.c`),
+  no Bluetooth controller (Bluepad32/BTstack must be compiled out: pad.c stub), no I2S-parallel/LCD DMA (HUB75
+  `display_initialize` fails → headless, and the flip-wait wrapper must not spin), 8 MB PSRAM → 4 MB. UART0 works, so
+  the USB tether (and `tools/bridge.py` on QEMU's `-serial pty`) would run unchanged.
+- **Speed:** TCG emulation of the ESP32 runs at roughly device speed or slower, not "many times faster"; the core is
+  timer-driven anyway. The sim stays the fast loop.
+- **Verdict:** a `tidbyt-qemu` env (openeth netif, BT + HUB75 stubs behind `TIDBYT_QEMU`, run script with host port
+  forwarding) is ~1–2 days plus the brew deps, and would mostly re-cover what the constrained-stack sim + `tb.py stack`
+  + `tb.py smoke` now cover cheaply. Revisit if the pain moves to IDF-level bugs (httpd/lwIP behaviour, heap
+  fragmentation over hours) that the sim can't reach.
 
 Rules:
 - **Every new feature lands with unit tests in the core** (happy path *and* failure paths: bad input, full tables, timers across the 2³² ms wrap, hostile strings), **plus an integration test if it crosses HTTP** (new endpoint, new hook, anything the bridge or WiFi carries). Bug fixes land with a regression test that fails without the fix.
@@ -504,7 +570,8 @@ by executing an effect kind; a sim twin in `host/sim_main.c` so integration test
 
 **Stack + memory.** Shell stack 10 KB: no local above a few hundred bytes on any core path (big buffers: `static` +
 `CORE_PSRAM_BSS`, the core is single-task so statics are safe — never re-enter an entry point). Report the deepest new
-call path when adding depth. Internal RAM is for WiFi / BT / DMA: app data in PSRAM (`EXT_RAM_BSS_ATTR`, cJSON hooks).
+call path when adding depth (`tb.py stack` prints it; the sim crashes on an overflow). Parse request JSON only through
+`json_parse_bounded()`. Internal RAM is for WiFi / BT / DMA: app data in PSRAM (`EXT_RAM_BSS_ATTR`, cJSON hooks).
 No per-frame allocation; no new task without measuring heap and stack (`/api/v1/health` `stack_free_shell`, `heap_*`).
 BTstack calls from other tasks go through `btstack_run_loop_execute_on_main_thread`, one queued registration at a time,
 never before the run loop exists (pad.c shows the pattern).
@@ -549,3 +616,4 @@ screen (look at it), an integration test if it crosses HTTP. Before a commit: `p
 - **2026-12-06** — LANDER game (worktree branch): fixed 25 ms Q16 physics (deterministic per seed), procedural ridge + 2 pads, stars, flame, pixel explosion, rumble on engine-on / landing / crash; hold-to-burn from the real pad's held state (keyboard/API presses pulse 180 ms). Self-contained registry-shaped API (reset / press / set_held + tick → events / render with labels). SNAKE: OPTIONS pauses. Unit 212 (+23 lander, +6 app; 8 new goldens), integration +6 (test_games on direct/tether/wifi).
 - **2026-12-06** — Browser home at `/` (Home · Claude · Admin, one 15 KB static page generated from `web/` by `tools/gen_web.py`; live LED mirror via `/api/v1/screen.ppm` once the browser is paired; a 437 B PNG example frame before). Browser pairing + YES/NO from the page (`/api/v1/answer`). Device HTTP now sends 202/403/409/429 as themselves. **MCP server removed** (hooks do everything the product needs; it only added set_focus/status): `/mcp`, `core/mcp.c`, `tb.py --mcp`, tests; connect/disconnect drop a leftover `tidbyt` MCP entry. Admin: one Terminal line to add a computer (`curl …/connect.py | python3 - --url … --yes`) and one to remove its hooks; "paste into Claude Code" kept as the alternative. Known: shell task stack ~2.3 KB free of 10 KB.
 - **2026-12-06** — Architecture refactor (worktree branch): `app.c` god-reducer split into `claude/sessions.c`, `claude/prompts.c`, `menu.c`, `overlays.c` and a registry of menu apps (`apps/*.c`, `app_def_t`); router split into `auth.c` / `api_json.c` / `status_page.c`; contract headers `core/core.h` (events in) + `core/fx.h` (effects out); `app_set_pad`. **PS menu is a stack** (user): HOME = sessions + apps only; ✕ on a session → OPEN · STOP CLAUDE · MODE · WORD; ○ = up a level, on HOME back to where you were; `/api/v1/state` `menu_path`. MODE rides on the next YES (setMode is only possible inside a permission answer). Stack/RAM: parsed hook + shell effect list off the stack (~3 KB less on the hook path), core statics to PSRAM (internal static RAM 84.9 → 81.0 KB). pad.c: BTstack posts guarded (no double registration, none before the run loop). See §7c rules.
+- **2026-12-06** — Testing for device-only bugs (worktree branch; asked after a shell-task stack overflow crashed the unit; decided: no full VM). (1) The sim runs the core on the device's exact 10 KB stack with a guard page, on by default for every integration test; health reports the high-water mark. It found a real crash at once: cJSON recursion on a hook ~45 deep (or `[[[[…` to the unauthenticated `POST /api/v1/pair`) → every body the core parses now goes through `json_parse_bounded()` (`JSON_MAX_DEPTH` 24). Also fixed: `str_copy` cut UTF-8 characters (invalid `/api/v1/state` JSON), `bridge.py` dropped non-object hook bodies. Hostile workload: 5800 B used / 4392 free (host). (2) `tb.py stack`: static worst path from the device ELF + GCC call graphs, 7760 + 512 = 8272 of 10240 B (~2 KB free; was unbounded before the depth guard); runs in every build as a warning. Host frames are 1.84× Xtensa's for our code. (3) `tb.py smoke`: post-flash soak (not run on hardware yet). (4) Espressif QEMU evaluated: needs brew deps + BT/WiFi/HUB75 stubs, no speed-up → not now (§7b). Unit 226 → 230, integration 133 → 156 passed (+19 skipped).
