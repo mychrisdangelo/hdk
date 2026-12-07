@@ -68,25 +68,6 @@ int pair_start(app_t* app, const char* name, uint32_t now, char* out, size_t n) 
   return 202;
 }
 
-static void rumble(fx_list_t* fx, uint32_t rgb, uint16_t ms) {
-  if (!fx || fx->n >= FX_MAX) return;
-  fx_t* f = &fx->v[fx->n++];
-  memset(f, 0, sizeof(*f));
-  f->kind = FX_PAD;
-  f->r = (uint8_t)(rgb >> 16);
-  f->g = (uint8_t)(rgb >> 8);
-  f->b = (uint8_t)rgb;
-  f->rumble_ms = ms;
-}
-
-static void save(fx_list_t* fx) {
-  if (fx && fx->n < FX_MAX) {
-    fx_t* f = &fx->v[fx->n++];
-    memset(f, 0, sizeof(*f));
-    f->kind = FX_CLIENTS_SAVE;
-  }
-}
-
 int pair_poll(app_t* app, const char* id, uint32_t now, char* out, size_t n, fx_list_t* fx) {
   pair_tick(app, now);
   if (!id || app->pair.state == PAIR_NONE || strcmp(id, app->pair.id)) {
@@ -115,7 +96,7 @@ int pair_poll(app_t* app, const char* id, uint32_t now, char* out, size_t n, fx_
     snprintf(c->name, sizeof(c->name), "%s", p->name);
     memcpy(c->token, p->token, sizeof(c->token));
     c->seq = ++app->client_seq;
-    save(fx);
+    fx_clients_save(fx);
     snprintf(out, n, "{\"state\":\"approved\",\"token\":\"%s\",\"name\":\"%s\"}", p->token, p->name);
     LOG_I(TAG, "'%s' connected (computer %d of %d; token handed over, not logged)", p->name, pair_client_count(app),
           APP_MAX_CLIENTS);
@@ -138,7 +119,7 @@ void pair_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx) {
     p->state = PAIR_APPROVED;
     p->deadline = now + APP_PAIR_TTL_MS;  // the computer collects its token by then
     LOG_I(TAG, "✕ YES: '%s' approved", p->name);
-    rumble(fx, 0x30ff60, 120);
+    fx_pad(fx, 0x30ff60, 120);
   } else if (b == BTN_CIRCLE) {
     p->state = PAIR_DENIED;
     p->deadline = now + APP_PAIR_TTL_MS;
@@ -179,7 +160,7 @@ void pair_forget(app_t* app, int idx, fx_list_t* fx) {
   if (idx < 0 || idx >= APP_MAX_CLIENTS || !app->clients[idx].used) return;
   LOG_I(TAG, "removed computer '%s' (its token stops working now)", app->clients[idx].name);
   memset(&app->clients[idx], 0, sizeof(app->clients[idx]));
-  save(fx);
+  fx_clients_save(fx);
 }
 
 void pair_load(app_t* app, const client_t* clients, int n) {

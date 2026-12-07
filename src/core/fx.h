@@ -1,0 +1,63 @@
+// EFFECTS OUT — the core's only way to touch the world.
+//
+// The core (src/core) never does I/O. Every entry point (core/core.h lists them) takes an fx_list_t* and appends
+// what should happen; the shell (device: platform/esp32/shell.c, host: host/sim_main.c) executes the list in order
+// after the call returns, then calls fx_free(). Effects are executed on the core's own task, so a shell may call
+// back into the core (e.g. app_set_network after FX_WIFI) but never re-enters an entry point mid-list.
+//
+//   kind             fields                         shell does (device)                     sim does
+//   FX_REPLY         req_id status content_type     answers the parked/live request via    writes the HTTP
+//                    body/body_len (owned)          its transport (USB tether / WiFi)      response / tether line
+//   FX_PAD           r g b rumble_ms                lightbar colour (+ rumble) on the pad  logs it
+//   FX_WIFI          wifi_op ssid body=password     net_setup / net_join (NVS on success)  fake network
+//   FX_BT_PAIR       on (rumble_ms != 0)            PAIR CONTROLLER open/closed → sync_net  logs it
+//                                                   (the radio rule decides the BT search)
+//   FX_BT_FORGET     —                              delete every controller bond           logs it
+//   FX_CLIENTS_SAVE  —                              app->clients → NVS "ctauth"/"clients"  keeps them in memory
+//   FX_PAD_LAYOUT    pad_kind face_layout           NVS "ctpad"/"lay_<kind>"               keeps it in memory
+//
+// Rules: at most FX_MAX effects per call (a full list drops — and logs — the rest; a dropped reply's body is
+// freed and its request then times out at the transport). Bodies are malloc'd and owned by the list until the
+// shell takes them. A WiFi password travels only in FX_WIFI.body, is wiped by fx_free, and is never logged.
+// Pure C: no ESP-IDF here.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT } fx_kind_t;
+typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
+typedef struct {
+  fx_kind_t kind;
+  // FX_REPLY
+  uint32_t req_id;
+  int status;
+  const char* content_type;
+  char* body;      // malloc'd; owned by the list — call fx_free() after executing effects
+  size_t body_len;
+  // FX_PAD (FX_BT_PAIR reuses rumble_ms as on/off)
+  uint8_t r, g, b;
+  uint16_t rumble_ms;
+  // FX_WIFI: op; for WIFI_JOIN, ssid + password in body (malloc'd, NUL-terminated; wiped by fx_free; never log)
+  wifi_op_t wifi_op;
+  char ssid[33];
+  // FX_PAD_LAYOUT: persist this kind's face layout (shell: NVS on the device)
+  uint8_t pad_kind, face_layout;
+} fx_t;
+
+#define FX_MAX 16
+typedef struct {
+  fx_t v[FX_MAX];
+  int n;
+} fx_list_t;
+
+// Constructors (the only code that appends to a list). Each logs when the list is full.
+void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len);
+void fx_reply_json(fx_list_t* fx, uint32_t req_id, int status, char* body);  // body may be NULL (empty reply)
+void fx_pad(fx_list_t* fx, uint32_t rgb, uint16_t rumble_ms);
+void fx_bt_pair(fx_list_t* fx, bool on);
+void fx_bt_forget(fx_list_t* fx);
+void fx_clients_save(fx_list_t* fx);
+void fx_pad_layout(fx_list_t* fx, uint8_t pad_kind, uint8_t face_layout);
+void fx_wifi(fx_list_t* fx, wifi_op_t op, const char* ssid, const char* password);
+void fx_free(fx_list_t* fx);  // frees reply bodies, wipes + frees WiFi passwords, empties the list

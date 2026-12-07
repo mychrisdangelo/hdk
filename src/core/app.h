@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "core/fx.h"
 #include "core/hooks.h"
 #include "core/input.h"
 #include "core/padmap.h"
@@ -163,32 +164,6 @@ typedef struct {
   } scan[APP_SCAN_MAX];
 } app_t;
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT } fx_kind_t;  // FX_CLIENTS_SAVE: persist app->clients; FX_PAD_LAYOUT: save face layout (pad_kind, face_layout)
-typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
-typedef struct {
-  fx_kind_t kind;
-  // FX_REPLY
-  uint32_t req_id;
-  int status;
-  const char* content_type;
-  char* body;      // malloc'd; owned by the list — call fx_free() after executing effects
-  size_t body_len;
-  // FX_PAD
-  uint8_t r, g, b;
-  uint16_t rumble_ms;
-  // FX_WIFI: op; for WIFI_JOIN, ssid + password in body (malloc'd, NUL-terminated; wiped by fx_free; never log)
-  wifi_op_t wifi_op;
-  char ssid[33];
-  // FX_PAD_LAYOUT: persist this kind's face layout (shell: NVS on the device)
-  uint8_t pad_kind, face_layout;
-} fx_t;
-
-#define FX_MAX 16
-typedef struct {
-  fx_t v[FX_MAX];
-  int n;
-} fx_list_t;
-
 void app_init(app_t* app, uint32_t now_ms);
 // Hook from POST /hooks (decide=false: status only, replies {} immediately) or
 // POST /hooks/decide (decide=true: PermissionRequest / AskUserQuestion are parked).
@@ -254,5 +229,3 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
 int app_session_count(const app_t* app);
 int app_pending_count(const app_t* app);
 const char* app_status_name(sess_status_t s);
-void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len);
-void fx_free(fx_list_t* fx);  // frees reply bodies and empties the list

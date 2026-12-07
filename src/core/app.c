@@ -12,84 +12,12 @@ static const char* TAG = "app";
 
 // ------------------------------------------------------------------ effects
 
-static void fx_reply(fx_list_t* fx, uint32_t req_id, int status, char* body) {
-  if (fx->n >= FX_MAX) {
-    LOG_E(TAG, "effect list full; dropping reply for req %u", (unsigned)req_id);
-    free(body);
-    return;
-  }
-  fx_t* f = &fx->v[fx->n++];
-  memset(f, 0, sizeof(*f));
-  f->kind = FX_REPLY;
-  f->req_id = req_id;
-  f->status = status;
-  f->content_type = "application/json";
-  f->body = body;
-  f->body_len = body ? strlen(body) : 0;
-}
-
-static void fx_pad(fx_list_t* fx, uint32_t rgb, uint16_t rumble_ms) {
-  if (fx->n >= FX_MAX) return;
-  fx_t* f = &fx->v[fx->n++];
-  memset(f, 0, sizeof(*f));
-  f->kind = FX_PAD;
-  f->r = (uint8_t)(rgb >> 16);
-  f->g = (uint8_t)(rgb >> 8);
-  f->b = (uint8_t)rgb;
-  f->rumble_ms = rumble_ms;
-}
-
-static void fx_bt_pair(fx_list_t* fx, bool on) {  // search for new controllers on/off
-  if (fx->n >= FX_MAX) return;
-  fx_t* f = &fx->v[fx->n++];
-  memset(f, 0, sizeof(*f));
-  f->kind = FX_BT_PAIR;
-  f->rumble_ms = on ? 1 : 0;
-}
-
 // PAIR CONTROLLER searches only while it's on screen: however it was left (○, PS, Create, a prompt opening,
 // reset), the search goes off. The shell keeps "pair open" until it sees this effect.
 static void left_pair_app(app_t* app, view_t was, fx_list_t* fx) {
   if (was != VIEW_PAIR || app->view == VIEW_PAIR) return;
   fx_bt_pair(fx, false);
   LOG_I(TAG, "pair controller closed (now %s): search off", app->view == VIEW_HOME ? "home" : "elsewhere");
-}
-
-void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len) {
-  fx_reply(fx, req_id, status, body);
-  if (fx->n && fx->v[fx->n - 1].body == body) {
-    fx->v[fx->n - 1].content_type = content_type;
-    fx->v[fx->n - 1].body_len = len;
-  }
-}
-
-void fx_free(fx_list_t* fx) {
-  for (int i = 0; i < fx->n; i++) {
-    if (fx->v[i].kind == FX_WIFI && fx->v[i].body) {  // a WiFi password: wipe before freeing
-      volatile char* p = fx->v[i].body;
-      for (size_t k = 0; k < fx->v[i].body_len; k++) p[k] = 0;
-    }
-    if (fx->v[i].kind == FX_REPLY || fx->v[i].kind == FX_WIFI) free(fx->v[i].body);
-    fx->v[i].body = NULL;
-  }
-  fx->n = 0;
-}
-
-static void fx_wifi(fx_list_t* fx, wifi_op_t op, const char* ssid, const char* password) {
-  if (fx->n >= FX_MAX) {
-    LOG_E(TAG, "effect list full; dropping wifi op %d", (int)op);
-    return;
-  }
-  fx_t* f = &fx->v[fx->n++];
-  memset(f, 0, sizeof(*f));
-  f->kind = FX_WIFI;
-  f->wifi_op = op;
-  if (ssid) str_copy(f->ssid, sizeof(f->ssid), ssid);
-  if (password) {
-    f->body_len = strlen(password);
-    f->body = malloc(f->body_len + 1);
-    if (f->body) memcpy(f->body, password, f->body_len + 1);
-  }
 }
 
 // ------------------------------------------------------------------ helpers
@@ -236,7 +164,7 @@ static void pending_release(app_t* app, int pi) {
 static void resolve(app_t* app, int pi, char* body, const char* why, fx_list_t* fx) {
   pending_t* p = &app->pending[pi];
   LOG_I(TAG, "resolve #%u req=%u (%s): %s", (unsigned)p->seq, (unsigned)p->req_id, p->tool, why);
-  if (body) fx_reply(fx, p->req_id, 200, body);
+  if (body) fx_reply_json(fx, p->req_id, 200, body);
   pending_release(app, pi);
 }
 
@@ -246,7 +174,7 @@ static void park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kind
     if (!app->pending[i].used) pi = i;
   if (pi < 0) {
     LOG_W(TAG, "pending table full; answering {} so the terminal asks instead");
-    fx_reply(fx, req_id, 200, hook_reply_empty());
+    fx_reply_json(fx, req_id, 200, hook_reply_empty());
     return;
   }
   pending_t* p = &app->pending[pi];
@@ -353,7 +281,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
   if (!host || !host[0]) host = "local";
   int si = get_or_create_session(app, host, h->session_id, now);
   if (si < 0) {
-    fx_reply(fx, req_id, 200, hook_reply_empty());
+    fx_reply_json(fx, req_id, 200, hook_reply_empty());
     return;
   }
   session_t* s = &app->sessions[si];
@@ -373,7 +301,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
       str_copy(s->detail, sizeof(s->detail), "stopped from the Tidbyt");
       LOG_I(TAG, "STOP delivered to %s/%.8s via %s", host, h->session_id, h->event_name);
       fx_pad(fx, 0xff2030, 450);  // strong buzz: it really stopped
-      fx_reply(fx, req_id, 200,
+      fx_reply_json(fx, req_id, 200,
                h->kind == HOOK_PERMISSION_REQUEST ? hook_reply_permission_deny(STOP_REASON, true)
                                                   : hook_reply_stop(h->kind, STOP_REASON));
       update_lightbar(app, fx);
@@ -404,7 +332,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
       park(app, h, si, req_id, PEND_STOP, now, fx);
     } else {
       LOG_I(TAG, "decide endpoint got %s/%s: nothing to decide", h->event_name, h->tool_name);
-      fx_reply(fx, req_id, 200, hook_reply_empty());
+      fx_reply_json(fx, req_id, 200, hook_reply_empty());
     }
     return;
   }
@@ -453,13 +381,13 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
       if (s->subagents) s->subagents--;
       break;
     case HOOK_SESSION_END:
-      fx_reply(fx, req_id, 200, hook_reply_empty());
+      fx_reply_json(fx, req_id, 200, hook_reply_empty());
       remove_session(app, si, fx);
       update_lightbar(app, fx);
       return;
     default: LOG_I(TAG, "ignoring %s", h->event_name); break;
   }
-  fx_reply(fx, req_id, 200, hook_reply_empty());
+  fx_reply_json(fx, req_id, 200, hook_reply_empty());
   update_lightbar(app, fx);
 }
 
@@ -852,15 +780,7 @@ static void press_padset(app_t* app, button_t b, fx_list_t* fx) {
   LOG_I(TAG, "controller settings: %s confirm button %s → %s (%s = yes, %s = back)", padmap_kind_id(k),
         padmap_layout_name(k, now_l), padmap_layout_name(k, next), padmap_button_name(k, next, BTN_CROSS),
         padmap_button_name(k, next, BTN_CIRCLE));
-  if (fx->n < FX_MAX) {
-    fx_t* f = &fx->v[fx->n++];
-    memset(f, 0, sizeof(*f));
-    f->kind = FX_PAD_LAYOUT;
-    f->pad_kind = (uint8_t)k;
-    f->face_layout = (uint8_t)next;
-  } else {
-    LOG_E(TAG, "effect list full; face layout for %s not saved", padmap_kind_id(k));
-  }
+  fx_pad_layout(fx, (uint8_t)k, (uint8_t)next);
   fx_pad(fx, app->lightbar, 60);  // a tick (rumble on any controller that has it)
 }
 
@@ -926,11 +846,7 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     } else if (b == BTN_TRIANGLE) {
       app->forget_armed = false;
       app->forgot_at = now;
-      if (fx->n < FX_MAX) {
-        fx_t* f = &fx->v[fx->n++];
-        memset(f, 0, sizeof(*f));
-        f->kind = FX_BT_FORGET;
-      }
+      fx_bt_forget(fx);
       LOG_I(TAG, "pair controller: FORGET ALL controllers");
     } else if (app->forget_armed && b != BTN_CIRCLE) {
       app->forget_armed = false;  // any other button cancels
