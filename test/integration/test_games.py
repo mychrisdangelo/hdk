@@ -67,3 +67,30 @@ def test_dustrun_row_sits_between_the_games_and_the_settings(sim):
             break
     assert rows.index("dustrun") == rows.index("lander") + 1
     assert rows[-1] == "controller_settings"
+
+
+def test_wisp_opens_from_the_menu_flies_and_comes_back(sim):
+    """WISP sits right under DUSTRUN; ✕ flies (each API press is a short burst), OPTIONS pauses in-game,
+    ○ goes back to the menu (the run pauses), OPTIONS from the game resumes it."""
+    sim.press("ps")
+    rows = []
+    for _ in range(30):
+        rows.append(sim.state().get("menu_row"))
+        sim.press("down")
+        if sim.state().get("menu_row") == rows[0]:
+            break
+    assert rows.index("wisp") == rows.index("dustrun") + 1
+    assert rows[-1] == "controller_settings"
+    open_row(sim, "wisp")
+    assert sim.state()["view"] == "wisp"
+    sim.press("cross")    # fly
+    sim.press("cross")    # another burst
+    sim.press("options")  # pause in-game: stays on the game
+    assert sim.state()["view"] == "wisp"
+    sim.press("options")  # resume
+    sim.press("circle")   # ○ = back to the menu
+    assert sim.state()["view"] == "menu"
+    open_row(sim, "wisp")
+    assert sim.state()["view"] == "wisp"
+    sim.press("ps")
+    assert sim.state()["view"] == "menu"
