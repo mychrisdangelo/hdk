@@ -135,14 +135,55 @@ void display_set_order(const char *order) {  // "rgb", "brg", ...
   ESP_LOGI(TAG, "colour order: %c%c%c", "rgb"[o[0]], "rgb"[o[1]], "rgb"[o[2]]);
 }
 
+// Colour gains (SETTINGS → colour balance): one table per source colour, identity until a gain is set.
+static uint8_t s_gain_lut[3][256];
+static bool s_gains_on;  // false: every gain is 100 % (skip the tables)
+static int s_oe = -1;    // the brightness last set (OE time), -1 = the driver's default
+
+void display_set_brightness(int oe) {
+  if (oe < 1) oe = 1;  // never fully off: SCREEN OFF is a black frame, not zero brightness
+  if (oe > 64) oe = 64;
+  if (oe == s_oe) return;
+  s_oe = oe;
+  if (!_matrix) {
+    ESP_LOGW(TAG, "brightness %d/64 noted (display not running)", oe);
+    return;
+  }
+  int64_t t0 = esp_timer_get_time();
+  _matrix->setPanelBrightness(oe);  // rewrites the OE bits of both DMA buffers (no pixel data touched)
+  ESP_LOGI(TAG, "brightness %d/64 (set in %lld us)", oe, (long long)(esp_timer_get_time() - t0));
+}
+
+void display_set_gains(uint8_t r_pct, uint8_t g_pct, uint8_t b_pct) {
+  const uint8_t g[3] = {r_pct, g_pct, b_pct};
+  bool on = false;
+  for (int c = 0; c < 3; c++) {
+    unsigned pct = g[c] > 100 ? 100 : g[c];
+    if (pct != 100) on = true;
+    for (int v = 0; v < 256; v++) s_gain_lut[c][v] = (uint8_t)((v * pct + 50) / 100);
+  }
+  s_gains_on = on;
+  ESP_LOGI(TAG, "colour gains r %u%% g %u%% b %u%%%s", (unsigned)g[0], (unsigned)g[1], (unsigned)g[2],
+           on ? "" : " (as drawn)");
+}
+
 void display_push(const uint8_t *rgb) {
   if (!_matrix) return;  // headless (display failed to start): the API still works
   int64_t t0 = esp_timer_get_time();
-  for (int y = 0; y < 32; y++)
-    for (int x = 0; x < 64; x++) {
-      const uint8_t *p = &rgb[(y * 64 + x) * 3];
-      _matrix->drawPixelRGB888(x, y, p[s_ord[0]], p[s_ord[1]], p[s_ord[2]]);
-    }
+  if (s_gains_on) {
+    for (int y = 0; y < 32; y++)
+      for (int x = 0; x < 64; x++) {
+        const uint8_t *p = &rgb[(y * 64 + x) * 3];
+        const uint8_t c[3] = {s_gain_lut[0][p[0]], s_gain_lut[1][p[1]], s_gain_lut[2][p[2]]};
+        _matrix->drawPixelRGB888(x, y, c[s_ord[0]], c[s_ord[1]], c[s_ord[2]]);
+      }
+  } else {
+    for (int y = 0; y < 32; y++)
+      for (int x = 0; x < 64; x++) {
+        const uint8_t *p = &rgb[(y * 64 + x) * 3];
+        _matrix->drawPixelRGB888(x, y, p[s_ord[0]], p[s_ord[1]], p[s_ord[2]]);
+      }
+  }
   int64_t t1 = esp_timer_get_time();
   _matrix->flipDMABuffer();
   int64_t t2 = esp_timer_get_time();

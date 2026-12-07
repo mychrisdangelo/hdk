@@ -331,13 +331,19 @@ static void run_effects(fx_list_t* fx) {
     fx_t* f = &fx->v[i];
     if (f->kind == FX_PAD) {
       pad_kind_t k = app_pad_kind(&app);
-      if (padmap_has_lightbar(k)) LOG_I(TAG, "pad: lightbar #%02x%02x%02x rumble=%ums", f->r, f->g, f->b, f->rumble_ms);
+      if (padmap_has_lightbar(k)) LOG_I(TAG, "pad: lightbar #%02x%02x%02x rumble=%ums", f->r, f->g, f->b, app_rumble_ms(&app, f->rumble_ms));
       else LOG_I(TAG, "pad: %s has no lightbar: player LEDs 0x%x rumble=%ums", padmap_kind_id(k),
-                 padmap_player_leds(((uint32_t)f->r << 16) | ((uint32_t)f->g << 8) | f->b), f->rumble_ms);
+                 padmap_player_leds(((uint32_t)f->r << 16) | ((uint32_t)f->g << 8) | f->b), app_rumble_ms(&app, f->rumble_ms));
       continue;
     }
     if (f->kind == FX_TIDBYT_NAME) {  // the device saves it to NVS; the sim keeps it for this run only
       LOG_I(TAG, "Tidbyt name: %s (not persisted in the sim)", f->tidbyt_name[0] ? f->tidbyt_name : "(none)");
+      continue;
+    }
+    if (f->kind == FX_SETTINGS) {  // the device sets the panel brightness + colour gains and saves them (NVS)
+      char d[128];
+      settings_describe(&f->settings, d, sizeof(d));
+      LOG_I(TAG, "settings: %s (panel brightness %d/64)", d, settings_panel_brightness(f->settings.brightness));
       continue;
     }
     if (f->kind == FX_DISPLAY) {

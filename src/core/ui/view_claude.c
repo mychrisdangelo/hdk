@@ -290,7 +290,7 @@ void view_claude_read(const app_t* app, fb_t* fb, uint32_t now) {
   if (s->said_ms && (int32_t)(now - s->said_ms) >= 0 && now - s->said_ms < APP_READ_FADE_MS)
     tc = rgb_dim(tc, (int)((now - s->said_ms) * 100 / APP_READ_FADE_MS));  // new words fade in
   int tw = text_width_big(text, READ_SX);
-  int off = claude_read_offset(tw, since, app->read_speed);
+  int off = claude_read_offset(tw, since, app->set.text_speed);
   text_draw_big(fb, -off, READ_Y, text, tc, READ_SX, READ_SY, 0, 64);
   if (tw > 64) text_draw_big(fb, -off + tw + READ_GAP, READ_Y, text, tc, READ_SX, READ_SY, 0, 64);
 

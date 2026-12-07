@@ -454,7 +454,7 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(12, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Prism + Screensaver + Computers + Controller settings + About
+  TEST_ASSERT_EQUAL_INT(13, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Prism + Screensaver + Computers + Controller settings + Settings + About
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
@@ -466,10 +466,11 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(MENU_APP_SAVER, items[8].kind);
   TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[9].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(13, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL_INT(14, app_menu_items(&app, items, APP_MENU_MAX));
   TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[10].kind);  // NETWORK (only on a build with WiFi), Controller settings,
   TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[11].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_ABOUT, items[12].kind);  // ABOUT last
+  TEST_ASSERT_EQUAL(MENU_APP_SETTINGS, items[12].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_ABOUT, items[13].kind);  // ABOUT last
   TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
 }
 
@@ -481,7 +482,7 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   app_menu_items(&app, items, APP_MENU_MAX);
   app.menu_cursor = 0;
   press(BTN_UP, 0);  // wraps to the last row: About
-  TEST_ASSERT_EQUAL_INT(11, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(12, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);  // its submenu
@@ -516,13 +517,13 @@ static void test_menu_survives_a_session_ending_under_the_cursor(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
   press(BTN_PS, 0);
-  app.menu_cursor = 11;  // About, the last row
-  post("/hooks", "session_end", "mac-b");  // 10 rows now: the cursor points past the end
+  app.menu_cursor = 12;  // About, the last row
+  post("/hooks", "session_end", "mac-b");  // 12 rows now: the cursor points past the end
   fb_t fb;
   app_render(&app, &fb, now);  // must not read past the list
   press(BTN_DOWN, 0);
-  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 10);
-  app.menu_cursor = 10;
+  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 12);
+  app.menu_cursor = 11;
   press(BTN_CROSS, 0);  // clamped to the last row (About), not garbage
   TEST_ASSERT_EQUAL(VIEW_ABOUT, app.view);
 }

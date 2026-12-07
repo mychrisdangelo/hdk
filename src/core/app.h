@@ -149,7 +149,7 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT, VIEW_PRISM, VIEW_NAME_KEYS, VIEW_NAME_LIST } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT, VIEW_PRISM, VIEW_NAME_KEYS, VIEW_NAME_LIST, VIEW_SETTINGS } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
 
 // The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
 // ✕ on a session drills into its submenu (OPEN · STOP · MODE · NAME); MODE and NAME (MENU_LEVEL_WORD) drill once more.
@@ -158,7 +158,7 @@ typedef enum {
   MENU_NONE = -1,
   // top level
   MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET,
-  MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_PRISM, MENU_APP_SAVER, MENU_APP_ABOUT,
+  MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_PRISM, MENU_APP_SAVER, MENU_APP_ABOUT, MENU_APP_SETTINGS,
   // a session's submenu
   MENU_SESSION_OPEN, MENU_SESSION_OPEN_BIG /* straight into READ */, MENU_SESSION_STOP, MENU_SESSION_MODE,
   MENU_SESSION_WORD,
@@ -238,6 +238,23 @@ typedef struct {
   dustrun_t dustrun;   // the DUSTRUN app (PS menu)
   prism_t prism;       // the PRISM app (PS menu)
   saver_t saver;       // the SCREENSAVER app (PS menu)
+  // SETTINGS (core/settings.h, apps/settings_app.c): brightness, colour gains, idle screensaver / screen off,
+  // READ text speed (set.text_speed: READ's ↑/↓ changes the same value), rumble. The shell loads them at boot
+  // (app_settings_loaded) and applies + saves every change (FX_SETTINGS).
+  settings_t set;
+  struct {
+    uint8_t cursor;         // the selected row on the SETTINGS list
+    uint8_t page;           // 0 the list · 1 colour balance (test pattern + R/G/B)
+    uint8_t channel;        // colour balance: the selected colour (0 r · 1 g · 2 b)
+    uint32_t preview_until; // the web page is adjusting colours: show the test pattern until then (0 = no)
+  } setui;
+  // Idle (apps/settings_app.c): the last press (controller or web remote); the screensaver it started by itself
+  // (any press or new activity returns to `saver_from`); the panel dark after set.off_after idle minutes.
+  uint32_t last_input_ms;
+  bool saver_auto;
+  view_t saver_from;
+  bool dark;
+  uint32_t idle_mark;  // when the screensaver / screen off started: Claude activity after it wakes the screen
   // NAME a session on the Tidbyt (apps/name_pick.c): VIEW_NAME_KEYS types one letter by letter, VIEW_NAME_LIST
   // picks one of the suggested names (core/names.h). Which session by id (its slot could be reused meanwhile).
   struct {
@@ -251,7 +268,6 @@ typedef struct {
   // READ view: △ on a session's screen. A way of looking at HOME (not a view of its own), so prompts, the menu and
   // ○ from apps come back to it. ○ / △ turn it off. read_since restarts the scroll when you open it or change session.
   bool read_mode;
-  uint8_t read_speed;  // 0 slow · 1 normal · 2 fast (↑ / ↓)
   uint32_t read_since;
   char hint[32];       // short on-screen tip until hint_until
   uint32_t hint_until;
@@ -469,6 +485,13 @@ const char* app_build_date(void);
 // Tidbyt name: upper-cased, A-Z 0-9 space - . only, at most APP_TIDBYT_NAME_MAX; "" clears. Returns false (and changes
 // nothing) when it has other characters or is too long.
 bool app_set_tidbyt_name(app_t* app, const char* nick);
+// SETTINGS (apps/settings_app.c): the shell hands over what it loaded from NVS at boot; rumble goes through
+// app_rumble_ms (0 while RUMBLE is off) before it reaches the controller. Screen: "on" | "saver" (started by
+// itself, idle) | "dark" (SCREEN OFF AFTER).
+void app_settings_loaded(app_t* app, const settings_t* s);
+uint16_t app_rumble_ms(const app_t* app, uint16_t ms);
+const char* app_screen_state(const app_t* app);
+bool app_screen_dark(const app_t* app);
 // "DESK (TIDBYT 2374)" with a Tidbyt name, else "TIDBYT 2374".
 void app_unit_label(const app_t* app, char* out, size_t n);
 typedef enum { NET_MODE_NONE, NET_MODE_WIFI, NET_MODE_USB, NET_MODE_SETUP } net_mode_t;

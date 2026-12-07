@@ -165,6 +165,116 @@ static void handle_display(app_t* app, const http_req_t* req, bool post, fx_list
   reply_json(fx, req->req_id, 200, dup_str(out));
 }
 
+// GET / POST /api/v1/settings (token / USB; never the setup network): this unit's preferences (core/settings.h).
+// POST any subset; every field is checked before anything changes (a bad one → 400, nothing applied):
+//   {"brightness": 0-7, "red"|"green"|"blue": 50-100 (steps of 5), "saver_after": 0|5|15|30|60 (minutes),
+//    "off_after": 0|30|60|120 (minutes), "text_speed": "slow"|"normal"|"fast", "rumble": bool,
+//    "colour_order": "rgb"|"rbg"|"grb"|"gbr"|"brg"|"bgr", "preview": bool (show the colour test pattern ~8 s)}
+static void settings_reply(app_t* app, uint32_t req_id, fx_list_t* fx) {
+  const settings_t* s = &app->set;
+  cJSON* r = cJSON_CreateObject();
+  cJSON_AddBoolToObject(r, "ok", true);
+  cJSON_AddNumberToObject(r, "brightness", s->brightness);
+  cJSON_AddNumberToObject(r, "brightness_steps", SET_BRIGHT_STEPS);
+  cJSON_AddNumberToObject(r, "red", s->gain[0]);
+  cJSON_AddNumberToObject(r, "green", s->gain[1]);
+  cJSON_AddNumberToObject(r, "blue", s->gain[2]);
+  cJSON_AddNumberToObject(r, "saver_after", settings_saver_minutes(s->saver_after));
+  cJSON_AddNumberToObject(r, "off_after", settings_off_minutes(s->off_after));
+  char sp[8];
+  snprintf(sp, sizeof(sp), "%s", settings_speed_name(s->text_speed));
+  for (char* c = sp; *c; c++) *c = (char)(*c + 32);  // lower case on the wire
+  cJSON_AddStringToObject(r, "text_speed", sp);
+  cJSON_AddBoolToObject(r, "rumble", s->rumble);
+  cJSON_AddStringToObject(r, "colour_order", DISPLAY_ORDERS[app->display_order % DISPLAY_ORDER_COUNT]);
+  cJSON_AddStringToObject(r, "screen", app_screen_state(app));
+  reply_json(fx, req_id, 200, cJSON_PrintUnformatted(r));
+  cJSON_Delete(r);
+}
+
+// An optional whole-number field: absent → *present false; present but not a whole number → false.
+static bool int_field(const cJSON* root, const char* k, int* out, bool* present) {
+  const cJSON* v = cJSON_GetObjectItemCaseSensitive(root, k);
+  *present = v != NULL;
+  if (!v) return true;
+  if (!cJSON_IsNumber(v) || v->valuedouble != (double)(int)v->valuedouble) return false;
+  *out = (int)v->valuedouble;
+  return true;
+}
+
+static void handle_settings(app_t* app, const http_req_t* req, bool post, uint32_t now, fx_list_t* fx) {
+  if (!post) {
+    settings_reply(app, req->req_id, fx);
+    return;
+  }
+  cJSON* root = json_parse_bounded(req->body, req->body_len);
+  if (!cJSON_IsObject(root)) {
+    cJSON_Delete(root);
+    reply_error(fx, req->req_id, 400, "need a JSON object of settings");
+    return;
+  }
+  settings_t s = app->set;
+  int order = app->display_order;
+  const char* bad = NULL;
+  int v = 0;
+  bool has = false;
+  if (!int_field(root, "brightness", &v, &has) || (has && (v < 0 || v >= SET_BRIGHT_STEPS))) bad = "brightness: 0-7";
+  else if (has) s.brightness = (uint8_t)v;
+  static const char* const CH[3] = {"red", "green", "blue"};
+  for (int c = 0; c < 3 && !bad; c++) {
+    if (!int_field(root, CH[c], &v, &has) || (has && (v < SET_GAIN_MIN || v > SET_GAIN_MAX || v % SET_GAIN_STEP)))
+      bad = "red / green / blue: 50-100 in steps of 5";
+    else if (has) s.gain[c] = (uint8_t)v;
+  }
+  if (!bad) {
+    if (!int_field(root, "saver_after", &v, &has) || (has && settings_saver_index(v) < 0))
+      bad = "saver_after: 0, 5, 15, 30 or 60 (minutes)";
+    else if (has) s.saver_after = (uint8_t)settings_saver_index(v);
+  }
+  if (!bad) {
+    if (!int_field(root, "off_after", &v, &has) || (has && settings_off_index(v) < 0))
+      bad = "off_after: 0, 30, 60 or 120 (minutes)";
+    else if (has) s.off_after = (uint8_t)settings_off_index(v);
+  }
+  const cJSON* j = cJSON_GetObjectItemCaseSensitive(root, "text_speed");
+  if (!bad && j) {
+    int sp = cJSON_IsString(j) ? settings_speed_from_name(j->valuestring) : -1;
+    if (sp < 0) bad = "text_speed: slow, normal or fast";
+    else s.text_speed = (uint8_t)sp;
+  }
+  j = cJSON_GetObjectItemCaseSensitive(root, "rumble");
+  if (!bad && j) {
+    if (!cJSON_IsBool(j)) bad = "rumble: true or false";
+    else s.rumble = cJSON_IsTrue(j);
+  }
+  j = cJSON_GetObjectItemCaseSensitive(root, "colour_order");
+  if (!bad && j) {
+    int k = -1;
+    for (int i = 0; cJSON_IsString(j) && i < DISPLAY_ORDER_COUNT; i++)
+      if (!strcmp(j->valuestring, DISPLAY_ORDERS[i])) k = i;
+    if (k < 0) bad = "colour_order: rgb, rbg, grb, gbr, brg or bgr";
+    else order = k;
+  }
+  const bool preview = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "preview"));
+  cJSON_Delete(root);
+  if (bad) {
+    LOG_W(TAG, "req %u: settings refused (%s); nothing changed", (unsigned)req->req_id, bad);
+    reply_error(fx, req->req_id, 400, bad);
+    return;
+  }
+  if (memcmp(&s, &app->set, sizeof(s))) {
+    app->set = s;
+    app_settings_changed(app, "from the web page", fx);
+  } else LOG_I(TAG, "req %u: settings unchanged", (unsigned)req->req_id);
+  if (order != app->display_order) {
+    app->display_order = (uint8_t)order;
+    LOG_I(TAG, "display colour order: %s (settings)", DISPLAY_ORDERS[order]);
+    fx_display(fx, app->display_order);
+  }
+  if (preview) app_settings_preview(app, now);
+  settings_reply(app, req->req_id, fx);
+}
+
 // GET / POST {"tidbyt_name": "DESK"} /api/v1/tidbyt_name (token): an optional name to tell Tidbyts apart; "" removes it.
 // A-Z 0-9 space - . only, up to APP_TIDBYT_NAME_MAX characters (upper-cased). Saved on the device (NVS).
 static void handle_tidbyt_name(app_t* app, const http_req_t* req, bool post, fx_list_t* fx) {
@@ -351,6 +461,7 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   }
   else if (get && !strcmp(req->path, "/api/v1/screen.ppm")) handle_screen(app, req, now, fx);
   else if ((get || post) && !strcmp(req->path, "/api/v1/display")) handle_display(app, req, post, fx);
+  else if ((get || post) && !strcmp(req->path, "/api/v1/settings")) handle_settings(app, req, post, now, fx);
   else if ((get || post) && !strcmp(req->path, "/api/v1/tidbyt_name")) handle_tidbyt_name(app, req, post, fx);
   else reply_error(fx, req->req_id, 404, "not found");
 }

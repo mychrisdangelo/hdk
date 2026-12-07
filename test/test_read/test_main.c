@@ -95,14 +95,14 @@ static void test_triangle_opens_read_circle_leaves_and_prompts_come_back_to_it(v
   TEST_ASSERT_TRUE(app.read_mode);
   TEST_ASSERT_EQUAL_UINT32(now, app.read_since);
   press(BTN_UP, 0);
-  TEST_ASSERT_EQUAL_UINT8(2, app.read_speed);
+  TEST_ASSERT_EQUAL_UINT8(2, app.set.text_speed);
   TEST_ASSERT_EQUAL_STRING("SPEED FAST", app.hint);
   press(BTN_UP, 0);
-  TEST_ASSERT_EQUAL_UINT8(2, app.read_speed);  // stays at the top
+  TEST_ASSERT_EQUAL_UINT8(2, app.set.text_speed);  // stays at the top
   press(BTN_DOWN, 0);
   press(BTN_DOWN, 0);
   press(BTN_DOWN, 0);
-  TEST_ASSERT_EQUAL_UINT8(0, app.read_speed);
+  TEST_ASSERT_EQUAL_UINT8(0, app.set.text_speed);
   press(BTN_CIRCLE, 0);  // ○ = back to the normal screen, not the menu
   TEST_ASSERT_FALSE(app.read_mode);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);

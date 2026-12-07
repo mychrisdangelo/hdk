@@ -214,6 +214,46 @@ static uint8_t display_order_load(void) {
   return v;
 }
 
+// SETTINGS (core/settings.h): one small blob NVS "ctset"/"v1" (settings_pack). Applied to the panel at boot and
+// on every change: brightness (HUB75 OE time) and the colour gains.
+static void settings_apply_display(const settings_t* st) {
+  display_set_brightness(settings_panel_brightness(st->brightness));
+  display_set_gains(st->gain[0], st->gain[1], st->gain[2]);
+}
+
+static void settings_save(const settings_t* st) {
+  uint8_t blob[SET_PACKED_LEN];
+  settings_pack(st, blob);
+  nvs_handle_t h;
+  esp_err_t e = nvs_open("ctset", NVS_READWRITE, &h);
+  if (e == ESP_OK) {
+    e = nvs_set_blob(h, "v1", blob, sizeof(blob));
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+  }
+  char d[128];
+  settings_describe(st, d, sizeof(d));
+  if (e == ESP_OK) ESP_LOGI(TAG, "settings saved: %s", d);
+  else ESP_LOGE(TAG, "settings not saved (%s): %s", esp_err_to_name(e), d);
+}
+
+static void settings_load(void) {
+  settings_t st;
+  uint8_t blob[SET_PACKED_LEN + 4];
+  size_t n = sizeof(blob);
+  nvs_handle_t h;
+  bool found = false;
+  if (nvs_open("ctset", NVS_READONLY, &h) == ESP_OK) {
+    found = nvs_get_blob(h, "v1", blob, &n) == ESP_OK;
+    nvs_close(h);
+  }
+  if (!found) {
+    settings_defaults(&st);
+    ESP_LOGI(TAG, "no saved settings: defaults");
+  } else if (!settings_unpack(&st, blob, n)) ESP_LOGW(TAG, "saved settings unreadable (%u bytes, v%u): defaults", (unsigned)n, (unsigned)blob[0]);
+  app_settings_loaded(&s_app, &st);
+}
+
 static void clients_save(void) {
   nvs_handle_t h;
   esp_err_t e = nvs_open("ctauth", NVS_READWRITE, &h);
@@ -245,7 +285,7 @@ static void run_effects(fx_list_t* fx) {
   for (int i = 0; i < fx->n; i++) {
     fx_t* f = &fx->v[i];
     if (f->kind == FX_PAD) {
-      pad_feedback(f->r, f->g, f->b, f->rumble_ms);
+      pad_feedback(f->r, f->g, f->b, app_rumble_ms(&s_app, f->rumble_ms));  // RUMBLE off: light only
       continue;
     }
     if (f->kind == FX_CLIENTS_SAVE) {
@@ -260,6 +300,11 @@ static void run_effects(fx_list_t* fx) {
     }
     if (f->kind == FX_TIDBYT_NAME) {
       tidbyt_name_save(f->tidbyt_name);
+      continue;
+    }
+    if (f->kind == FX_SETTINGS) {
+      settings_apply_display(&f->settings);
+      settings_save(&f->settings);
       continue;
     }
     if (f->kind == FX_DISPLAY) {
@@ -552,6 +597,8 @@ int shell_start(const char* token, const char* transport_label) {
   }
   s_app.display_order = display_order_load();
   display_set_order(DISPLAY_ORDERS[s_app.display_order]);
+  settings_load();
+  settings_apply_display(&s_app.set);
   frame_dedupe_reset(&s_shown);
   // Above httpd (prio 5, also core 1): rendering + the reducer are short; a large hook body being read/trimmed by
   // httpd must not delay a frame.

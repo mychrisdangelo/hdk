@@ -108,3 +108,13 @@ void fx_free(fx_list_t* fx) {
   }
   fx->n = 0;
 }
+
+void fx_settings(fx_list_t* fx, const settings_t* s) {
+  for (int i = 0; i < fx->n; i++)  // one per list: the newest values replace an earlier entry
+    if (fx->v[i].kind == FX_SETTINGS) {
+      fx->v[i].settings = *s;
+      return;
+    }
+  fx_t* f = fx_slot(fx, FX_SETTINGS);
+  if (f) f->settings = *s;
+}
