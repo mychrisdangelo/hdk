@@ -140,14 +140,27 @@ static inline void open_app(menu_kind_t kind) {
   press(BTN_CROSS, 0);
 }
 
-// Stopping Claude: PS menu → STOP <PROJECT> (only for the focused, working session) → STOP CLAUDE? screen.
-static inline void open_stop(void) {
-  press(BTN_PS, 0);
+// Put the menu cursor on the row of `kind` (for a session row: that session) on the level on screen.
+static inline void menu_select(menu_kind_t kind, int session) {
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX), at = -1;
   for (int i = 0; i < n; i++)
-    if (items[i].kind == MENU_STOP_SESSION) at = i;
-  TEST_ASSERT_TRUE_MESSAGE(at >= 0, "no STOP row in the menu");
+    if (items[i].kind == kind && (session < 0 || items[i].session == session)) at = i;
+  TEST_ASSERT_TRUE_MESSAGE(at >= 0, "menu row missing");
   app.menu_cursor = at;
+}
+
+// PS → the focused session's row → ✕ (its submenu: OPEN · STOP · MODE · WORD).
+static inline void open_session_menu(void) {
+  press(BTN_PS, 0);
+  menu_select(MENU_SESSION, app.focus_session);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+}
+
+// Stopping Claude: PS → the session → STOP (only while it works) → STOP CLAUDE? screen.
+static inline void open_stop(void) {
+  open_session_menu();
+  menu_select(MENU_SESSION_STOP, -1);
   press(BTN_CROSS, 0);
 }

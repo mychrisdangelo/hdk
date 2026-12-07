@@ -57,6 +57,10 @@ const char* hook_kind_name(hook_kind_t k);
 // Replies (malloc'd, caller frees). NULL on OOM.
 char* hook_reply_empty(void);
 char* hook_reply_permission_allow(const char* suggestions_json_or_null);  // non-NULL → "always allow"
+// Allow, and switch the session's permission mode ("default" "acceptEdits" "plan"...) with a setMode
+// PermissionUpdate (destination "session"), after any suggestions. The only way a hook can change the mode:
+// it rides on a permission answer. mode NULL/"" = hook_reply_permission_allow.
+char* hook_reply_permission_allow_mode(const char* suggestions_json_or_null, const char* mode);
 char* hook_reply_permission_deny(const char* message, bool interrupt);  // interrupt → Claude stops (like Esc)
 // "Stop now" for a status hook (○ while Claude works): {continue:false, stopReason}; for PreToolUse the
 // tool call is also denied (continue:false alone doesn't block it).

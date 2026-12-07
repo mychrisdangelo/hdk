@@ -91,8 +91,14 @@ def test_stop_screen_stops_claude(sim, workdir):
     while time.time() < end and proc.poll() is None:
         sessions = sim.state()["sessions"]
         if not pressed and any(s["status"] == "tool" for s in sessions):  # the first tool is the sleep
-            sim.press("ps")  # stopping lives in the PS menu: STOP <PROJECT> → STOP CLAUDE? → ✕
-            for _ in range(16):
+            sim.press("ps")  # stopping lives in the session's submenu: PS → the session → STOP CLAUDE → ✕
+            for _ in range(16):  # HOME opens on the focused session; make sure we're on a session row
+                if sim.state().get("menu_row") == "session":
+                    break
+                sim.press("down")
+            sim.press("cross")
+            assert sim.state()["menu_path"][-1].startswith("session:")
+            for _ in range(8):
                 if sim.state().get("menu_row") == "stop":
                     break
                 sim.press("down")

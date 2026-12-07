@@ -34,7 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "core/app.h"
+#include "core/core.h"
 #include "core/frame.h"
 #include "core/jsontrim.h"
 #include "core/log.h"
@@ -520,10 +520,10 @@ static void tether_noise_tick(uint32_t t) {
 // is only rewritten when the frame changed.
 static frame_dedupe_t term_shown;
 static void sim_set_pad(pad_kind_t k) {
-  app.pad.kind = (uint8_t)k;
-  app.pad.connected = true;
-  app.pad.battery = PAD_BATTERY_UNKNOWN;
-  snprintf(app.pad_name, sizeof(app.pad_name), "SIM %s", padmap_kind_name(k));
+  pad_state_t st = {.connected = true, .battery = PAD_BATTERY_UNKNOWN, .kind = (uint8_t)k};
+  char name[32];
+  snprintf(name, sizeof(name), "SIM %s", padmap_kind_name(k));
+  app_set_pad(&app, &st, name, 0);
   LOG_I(TAG, "pad: pretending a %s is connected (layout %s)", padmap_kind_id(k),
         padmap_layout_name(k, app_face_layout(&app, k)));
 }

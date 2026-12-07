@@ -1,0 +1,61 @@
+// Between the core's own modules only (shells and tests use core/app.h, core/router.h, core/core.h).
+//
+// Module map (each owns the app_t fields listed in app.h next to it):
+//   app.c               entry points: init, press dispatch, tick, render dispatch, lightbar, hint
+//   claude/sessions.c   the Claude app's sessions: hooks in → session state; home + STOP screens' buttons
+//   claude/prompts.c    parked requests (permission / question / what next): park, answer, time out
+//   menu.c              the PS menu (rows = sessions, then apps from the registry)
+//   apps/registry.c     the list of menu apps (apps/apps.h); one file per app in apps/
+//   overlays.c          drawn over everything: power-on pairing window, CONNECT <computer>?, hints
+//   pairing.c           computers asking to connect + their tokens (service, no screen of its own)
+#pragma once
+#include "core/app.h"
+#include "core/ui/fb.h"
+
+// ---- app.c
+static inline bool app_time_reached(uint32_t now, uint32_t deadline) { return (int32_t)(now - deadline) >= 0; }
+uint32_t app_status_color(sess_status_t s);
+void app_update_lightbar(app_t* app, fx_list_t* fx);
+void app_set_hint(app_t* app, const char* text, uint32_t now);
+// The view changed away from `was` (however that happened): runs the leave hook of the app that owned it
+// (e.g. PAIR CONTROLLER turns the controller search off). No-op if the view didn't change.
+void app_view_left(app_t* app, view_t was, fx_list_t* fx);
+
+// ---- claude/sessions.c
+session_t* sessions_focused(app_t* app);  // NULL if none
+int sessions_get_or_create(app_t* app, const char* host, const char* id, uint32_t now);  // -1: table full
+void sessions_remove(app_t* app, int si, fx_list_t* fx);  // answers its prompts {} first
+void sessions_cycle(app_t* app, int dir);
+bool sessions_working(const session_t* s);  // thinking or running a tool
+void claude_press_home(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx);
+void claude_press_stop(app_t* app, button_t b, uint32_t now, fx_list_t* fx);
+
+// ---- claude/prompts.c
+int prompts_for_session(const app_t* app, int si);       // how many are waiting
+int prompts_oldest(const app_t* app, int session_or_minus1);  // index, or -1
+void prompts_open(app_t* app, int pi);                    // show it (VIEW_PROMPT)
+void prompts_park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kind_t kind, uint32_t now, fx_list_t* fx);
+// Reply (body NULL → the connection is gone, no reply) and free the slot.
+void prompts_resolve(app_t* app, int pi, char* body, const char* why, fx_list_t* fx);
+void prompts_press(app_t* app, button_t b, uint32_t held, fx_list_t* fx);
+void prompts_tick(app_t* app, uint32_t now, fx_list_t* fx);  // deadlines → {} (the terminal asks)
+
+// ---- menu.c
+void menu_open(app_t* app);
+void menu_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx);
+void menu_render(const app_t* app, fb_t* fb, uint32_t now);
+const char* menu_row_id(const menu_item_t* it);  // "session", "snake"... (/api/v1/state "menu_row")
+void menu_forget_session(app_t* app, int si);  // a session slot ended or is reused: drop menu levels on it
+
+// ---- overlays.c
+bool overlay_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx);  // true: an overlay took the press
+void overlay_tick(app_t* app, uint32_t now);
+bool overlay_render(const app_t* app, fb_t* fb, uint32_t now);  // true: it covers the whole screen
+void overlay_render_hint(const app_t* app, fb_t* fb, uint32_t now);
+void boot_render(const app_t* app, fb_t* fb, uint32_t now);
+
+// ---- ui/view_claude.c (the Claude app's screens)
+void view_claude_home(const app_t* app, fb_t* fb, uint32_t now);
+void view_claude_prompt(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now);
+void view_claude_stop(const app_t* app, fb_t* fb, uint32_t now);
+bool view_session_needs_you(const app_t* app, int si);

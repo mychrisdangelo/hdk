@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "core/fx.h"
 #include "core/hooks.h"
 #include "core/input.h"
 #include "core/padmap.h"
@@ -62,6 +63,7 @@ typedef struct {
   uint8_t stop_outcome; // what happened to the last ○: STOP_NONE / STOP_DONE (Claude stopped) / STOP_TOO_LATE
   bool wait_for_me;     // □ on the session screen: when Claude finishes, hold the turn for a quick reply
   char focus[APP_FOCUS_MAX + 1];  // the word you chose for this session ("TESTS"); replaces the spinner word
+  char mode_next[20];   // MODE picked in the PS menu, not yet applied: rides on the next YES to a permission prompt
   uint32_t created_ms, updated_ms;
 } session_t;
 
@@ -98,13 +100,33 @@ typedef struct {
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
 typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER: the LANDER game
 
-// One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET, MENU_STOP_SESSION, MENU_APP_LANDER } menu_kind_t;
+// The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
+// ✕ on a session drills into its submenu (OPEN · STOP · MODE · WORD); MODE and WORD drill once more.
+// ✕ = choose / drill down, ○ = up one level (from the top: back to the screen you came from).
+typedef enum {
+  MENU_NONE = -1,
+  // top level
+  MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET,
+  MENU_APP_LANDER,
+  // a session's submenu
+  MENU_SESSION_OPEN, MENU_SESSION_STOP, MENU_SESSION_MODE, MENU_SESSION_WORD,
+  // MODE / WORD pickers (arg = index into the list)
+  MENU_MODE_PICK, MENU_WORD_PICK,
+} menu_kind_t;
 typedef struct {
   menu_kind_t kind;
-  int session;  // MENU_SESSION: index into sessions
+  int session;  // the session this row is about (-1: none)
+  int arg;      // MENU_MODE_PICK / MENU_WORD_PICK: which entry
 } menu_item_t;
-#define APP_MENU_MAX (APP_MAX_SESSIONS + 8)  // + controller test, pair, snake, lander, computers, network, controller settings
+typedef enum { MENU_LEVEL_HOME, MENU_LEVEL_SESSION, MENU_LEVEL_MODE, MENU_LEVEL_WORD } menu_level_kind_t;
+typedef struct {     // a parent level, saved while you're in a submenu
+  uint8_t kind;      // menu_level_kind_t
+  int8_t session;    // SESSION / MODE / WORD levels: whose
+  int cursor, sel_at;
+  menu_item_t sel;
+} menu_level_t;
+#define APP_MENU_DEPTH 3                  // HOME → session → MODE / WORD
+#define APP_MENU_MAX (APP_MAX_SESSIONS + 8)  // the longest level: sessions + the apps (apps/registry.c)
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
@@ -119,9 +141,16 @@ typedef struct {
   char token[48];      // required X-Tidbyt-Token when non-empty
   char transport[12];  // "sim" | "wifi" | "usb"
   uint32_t lightbar;   // last lightbar colour sent (0xRRGGBB), to avoid resending
-  int menu_cursor;     // VIEW_MENU selection (row index)
+  // PS menu (core/menu.c). The level on screen is menu_level/menu_session/menu_cursor/menu_sel; its parents are
+  // in menu_stack[0..menu_depth).
+  int menu_cursor;     // VIEW_MENU selection (row index) on the level on screen
   menu_item_t menu_sel;  // …and WHICH item that was, so rows appearing/vanishing (sessions, STOP) don't move it
   int menu_sel_at;     // menu_cursor when menu_sel was taken (-1 none): differs → cursor was set directly
+  uint8_t menu_level;  // menu_level_kind_t on screen
+  int8_t menu_session; // its session (SESSION / MODE / WORD levels)
+  uint8_t menu_depth;  // parents in menu_stack
+  menu_level_t menu_stack[APP_MENU_DEPTH];
+  view_t menu_from;    // the screen PS / ○ opened the menu from: ○ on the top level goes back there
   snake_t snake;       // the SNAKE app (PS menu)
   lander_t lander;     // the LANDER app (PS menu)
   uint32_t now_ms;     // last time the shell gave us (seeds games)
@@ -165,32 +194,6 @@ typedef struct {
   } scan[APP_SCAN_MAX];
 } app_t;
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT } fx_kind_t;  // FX_CLIENTS_SAVE: persist app->clients; FX_PAD_LAYOUT: save face layout (pad_kind, face_layout)
-typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
-typedef struct {
-  fx_kind_t kind;
-  // FX_REPLY
-  uint32_t req_id;
-  int status;
-  const char* content_type;
-  char* body;      // malloc'd; owned by the list — call fx_free() after executing effects
-  size_t body_len;
-  // FX_PAD
-  uint8_t r, g, b;
-  uint16_t rumble_ms;
-  // FX_WIFI: op; for WIFI_JOIN, ssid + password in body (malloc'd, NUL-terminated; wiped by fx_free; never log)
-  wifi_op_t wifi_op;
-  char ssid[33];
-  // FX_PAD_LAYOUT: persist this kind's face layout (shell: NVS on the device)
-  uint8_t pad_kind, face_layout;
-} fx_t;
-
-#define FX_MAX 16
-typedef struct {
-  fx_t v[FX_MAX];
-  int n;
-} fx_list_t;
-
 void app_init(app_t* app, uint32_t now_ms);
 // Hook from POST /hooks (decide=false: status only, replies {} immediately) or
 // POST /hooks/decide (decide=true: PermissionRequest / AskUserQuestion are parked).
@@ -206,6 +209,9 @@ void app_on_pad_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_he
 // Controller kind the screen labels follow: the connected (or last connected) controller's.
 pad_kind_t app_pad_kind(const app_t* app);
 face_layout_t app_face_layout(const app_t* app, pad_kind_t kind);
+// Shell → app: the controller's latest state (every frame on the device), its Bluetooth name and reports/s.
+// Screens and the power-on window read it; logs connects / disconnects / kind changes.
+void app_set_pad(app_t* app, const pad_state_t* st, const char* name, uint32_t report_hz);
 // Shell → app at boot: a saved face layout for a kind (no effect emitted).
 void app_set_face_layout(app_t* app, pad_kind_t kind, face_layout_t layout);
 void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);
@@ -236,9 +242,15 @@ int app_set_focus(app_t* app, const char* host, const char* session_id, const ch
 
 bool app_session_quiet(const session_t* s, uint32_t now);  // working, but no hook for APP_QUIET_MS
 
+// Rows of the menu level on screen (top: sessions, then apps; a session: OPEN, STOP while working, MODE, WORD).
 int app_menu_items(const app_t* app, menu_item_t* out, int max);
 // The selected row in `items`: follows the selected item if rows moved under it, else the (clamped) cursor.
-int app_menu_resolve(const app_t* app, const menu_item_t* items, int n);  // sessions, then apps, then NETWORK (if any)
+int app_menu_resolve(const app_t* app, const menu_item_t* items, int n);
+// Where you are in the menu: "home", then "session:<project>", then "mode" / "word". Returns the depth (≥1);
+// fills out[0..depth) up to max entries of `len` chars each. For /api/v1/state "menu_path".
+int app_menu_path(const app_t* app, char (*out)[32], int max);
+// The permission modes MODE offers, as Claude Code names them ("default", "acceptEdits", "plan"), and labels.
+int app_modes(const char* const** ids, const char* const** labels);
 // Shell → app: WiFi state changed (state "off"/"joining"/"up", ip "" unless up). Logs transitions.
 void app_set_network(app_t* app, const char* state, const char* ip, const char* host);
 // Shell → app: WiFi setup details (own network name/password/IP, saved network, join progress).
@@ -256,5 +268,3 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
 int app_session_count(const app_t* app);
 int app_pending_count(const app_t* app);
 const char* app_status_name(sess_status_t s);
-void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len);
-void fx_free(fx_list_t* fx);  // frees reply bodies and empties the list

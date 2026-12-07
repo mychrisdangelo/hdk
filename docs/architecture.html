@@ -88,42 +88,71 @@
     <text class="s" x="230" y="70">POST /hooks</text><text class="s" x="700" y="388">buttons (BT Classic HID) ←</text><text class="s" x="700" y="350">→ lightbar · rumble</text>
   </svg>
 
-  <h2 id="modules">Module map <span class="badge now">built</span></h2>
-  <p>Functional core, imperative shell. Everything in <code>core/</code> compiles on the Mac and is unit-tested. Platform code only translates hardware to and from core events and effects.</p>
+  <h2 id="modules">Module map <span class="badge now">built · refactored 2026-12-06</span></h2>
+  <p>Functional core, imperative shell. Everything in <code>core/</code> is pure C, compiles on the Mac and is unit-tested; the shells (device, simulator, test harness) only turn the world into core <b>events</b> and execute the core's <b>effects</b>. The contract is one header: <code>core/core.h</code> (events in) + <code>core/fx.h</code> (effects out). Core modules talk to each other through <code>core/app_internal.h</code>.</p>
   <table>
-    <tr><th>Path</th><th>Responsibility</th><th>Depends on</th><th>Tested by</th></tr>
-    <tr><td><code>src/core/app.c</code></td><td><b>Reducer</b>: sessions (host+session_id), parked prompts, button grammar, timeouts → effects (<code>FX_REPLY</code>, <code>FX_PAD</code>)</td><td>hooks, ui</td><td>unit (28, incl. 8 goldens)</td></tr>
-    <tr><td><code>src/core/hooks.c</code></td><td>Hook JSON → <code>hook_t</code>; decisions → reply JSON</td><td>cJSON</td><td>unit + real recorded fixtures</td></tr>
-    <tr><td><code>src/core/router.c</code></td><td>HTTP API v1 for every transport; auth: trusted link (USB) or <code>X-Tidbyt-Token</code> (WiFi), minimal health without it</td><td>app</td><td>unit + integration</td></tr>
-    <tr><td><code>src/core/jsontrim.c</code></td><td>In-place trimming of long JSON strings in hook bodies (<code>"…[+N]"</code>); never splits escapes/UTF-8; <code>AskUserQuestion</code> kept verbatim</td><td>—</td><td>unit (6)</td></tr>
-    <tr><td><code>src/core/tether.c</code></td><td>USB tether codec: CRC32, base64, chunked lines, reassembly</td><td>—</td><td>unit (12) + Python twin in <code>tools/tether.py</code></td></tr>
-    <tr><td><code>src/core/ui/</code></td><td>Framebuffer, 3×5 font, tickers, glyphs; Claude views + Diagnostics → Controller</td><td>app</td><td>golden frames</td></tr>
-    <tr><td><code>src/platform/esp32/shell.c</code></td><td><b>App task</b>: owns <code>app_t</code>, event queue, effect execution, render on a 25 ms frame grid (<code>core/frame.c</code>; only changed frames reach the panel), health</td><td>core, display, pad</td><td>device contract suite</td></tr>
-    <tr><td><code>src/core/padmap.c</code></td><td>Controller kinds: physical buttons (by position) → roles (confirm/back/…) per kind + face layout setting (Switch: A = yes); button names per controller; player-LED fallback</td><td>input.h</td><td>unit</td></tr>
-    <tr><td><code>src/core/ui/</code></td><td>Framebuffer, 3×5 font, tickers, glyphs; <code>btn.c</code> draws a role as ✕○□△ or A B X Y; Claude views + Diagnostics → Controller</td><td>app</td><td>golden frames</td></tr>
-    <tr><td><code>src/platform/esp32/shell.c</code></td><td><b>App task</b>: owns <code>app_t</code>, event queue, effect execution, 30fps render, health</td><td>core, display, pad</td><td>device contract suite</td></tr>
-    <tr><td><code>src/platform/esp32/tether_uart.c</code></td><td>UART0: tether rx task → shell; answers on a tx task</td><td>core/tether, IDF uart</td><td>device contract suite</td></tr>
-    <tr><td><code>src/platform/esp32/net.c</code></td><td>WiFi station (creds baked from <code>.env</code>, never logged), reconnects forever with 1→30s backoff; mDNS <code>claude-tidbyt.local</code> + <code>_claude-tidbyt._tcp</code></td><td>esp_wifi, espressif/mdns</td><td>device (needs <code>.env</code>)</td></tr>
-    <tr><td><code>src/platform/esp32/http_wifi.c</code></td><td>Second transport: <code>esp_http_server</code> on :80, every request async → shell; replies + hang-ups on the httpd task</td><td>esp_http_server, core/jsontrim</td><td>sim <code>wifi</code> param; device via <code>TIDBYT_URL</code></td></tr>
-    <tr><td><code>src/platform/esp32/pad.c</code></td><td>Bluepad32 platform: DualSense / DualShock 4 / Switch Pro / Joy-Con → <code>BTN_*</code> presses <em>by position</em> + controller kind; lightbar (or Switch player LEDs) and rumble on the BT thread; face layout per kind in NVS</td><td>Bluepad32</td><td>spike S1 + manual</td></tr>
-    <tr><td><code>src/platform/esp32/display.cpp</code></td><td>HUB75 panel (I2S DMA)</td><td>lib/HUB75</td><td>screen grab</td></tr>
-    <tr><td><code>src/host/sim_main.c</code></td><td>Simulator: POSIX HTTP (untrusted, like WiFi), <code>--term</code> screen + keyboard pad, <code>--tether</code> pty (trusted, like USB), <code>--wifi</code>, <code>--record</code></td><td>POSIX</td><td>integration</td></tr>
-    <tr><td><code>tools/bridge.py</code></td><td>USB bridge: <code>127.0.0.1:8064</code> ↔ serial; cancel on hang-up; offline → <code>{}</code>; trims payloads; tees device logs</td><td>pyserial</td><td>integration (pty + real device)</td></tr>
-    <tr><td><code>tools/tb.py</code></td><td>Dev CLI behind all skills</td><td>pio, esptool</td><td>used daily</td></tr>
+    <tr><th>Path</th><th>Owns (state in <code>app_t</code>)</th><th>Responsibility</th><th>Tested by</th></tr>
+    <tr><td><code>core/core.h</code> · <code>core/fx.h</code></td><td>—</td><td>The contract: entry points a shell may call, boot order, single-owner rule · effect kinds and what each shell does with them</td><td><code>test_fx</code></td></tr>
+    <tr><td><code>core/app.c</code></td><td><code>view</code>, <code>held</code>, <code>lightbar</code>, <code>now_ms</code></td><td>Entry points only: press / tick / render dispatch to the owner of the screen (overlay → prompt → menu → STOP → registry app → Claude home); lightbar; <code>app_view_left</code> runs an app's leave hook</td><td><code>test_app</code></td></tr>
+    <tr><td><code>core/claude/sessions.c</code></td><td><code>sessions[]</code>, <code>focus_session</code></td><td>The Claude app: hooks in → session status, STOP delivery, mode/word, eviction; home + STOP CLAUDE? buttons; reset</td><td><code>test_app</code>, <code>test_router</code></td></tr>
+    <tr><td><code>core/claude/prompts.c</code></td><td><code>pending[]</code>, <code>focus_pending</code>, <code>seq</code></td><td>Parked requests (permission · question · what next): park, answer (controller or web), quick replies, MODE riding on YES, deadlines, hang-ups</td><td><code>test_app</code>, <code>test_web</code></td></tr>
+    <tr><td><code>core/menu.c</code></td><td><code>menu_*</code> (level, cursor, selection, parent stack, <code>menu_from</code>)</td><td>The PS menu as a stack: HOME (sessions, then apps) → session (OPEN · STOP · MODE · WORD) → MODE / WORD pickers</td><td><code>test_app</code></td></tr>
+    <tr><td><code>core/apps/apps.h</code> + <code>registry.c</code></td><td>—</td><td><code>app_def_t {view, menu row, open, leave, press, tick, hidden_tick, render}</code>; the menu apps in order. Adding a game = one file + one registry line</td><td>—</td></tr>
+    <tr><td><code>core/apps/*.c</code></td><td>its own fields (<code>snake</code>, <code>lander</code>, <code>pair_since</code>/<code>forget_armed</code>, <code>computers_*</code>, <code>face_layout[]</code>, <code>pad*</code>, <code>net_*</code>/setup/scan)</td><td>CONTROLLER TEST · PAIR CONTROLLER (BT search while open) · SNAKE · LANDER · COMPUTERS · NETWORK (+ WiFi setup, no row) · CONTROLLER SETTINGS</td><td><code>test_app</code>, <code>test_controllers</code>, <code>test_snake</code>, <code>test_lander</code></td></tr>
+    <tr><td><code>core/overlays.c</code></td><td><code>hint</code>, <code>boot_until</code>/<code>boot_window_ms</code></td><td>Drawn over any app: CONNECT &lt;computer&gt;?, the power-on PAIR? window, hints</td><td><code>test_app</code>, <code>test_pairing</code></td></tr>
+    <tr><td><code>core/pairing.c</code></td><td><code>pair</code>, <code>clients[]</code>, <code>client_seq</code></td><td>Computers asking to connect; per-computer tokens; NVS via <code>FX_CLIENTS_SAVE</code></td><td><code>test_pairing</code></td></tr>
+    <tr><td><code>core/router.c</code></td><td>—</td><td>HTTP API v1 dispatch for every transport; handlers parse, call the owning module, reply</td><td><code>test_router</code> + integration</td></tr>
+    <tr><td><code>core/auth.c</code> · <code>api_json.c</code> · <code>status_page.c</code> · <code>web.c</code> · <code>setup_page.c</code></td><td>— (read-only views of <code>app_t</code>)</td><td>Who may call (USB trusted, else a computer's token or the baked token) · health/state/wifi JSON · <code>/status</code> HTML · browser pages + <code>/api/v1/home</code>, <code>/answer</code> · WiFi setup page</td><td><code>test_router</code>, <code>test_web</code></td></tr>
+    <tr><td><code>core/hooks.c</code> · <code>jsontrim.c</code> · <code>tether.c</code> · <code>padmap.c</code> · <code>frame.c</code></td><td>—</td><td>Hook JSON ↔ structs and replies · trimming big hook bodies · USB tether codec · controller positions → roles + names · frame pacing</td><td>their own suites</td></tr>
+    <tr><td><code>core/ui/</code></td><td>—</td><td>Framebuffer, font, tickers, glyphs, <code>widgets.h</code> (palette + buttons by role); <code>view_claude.c</code> = the Claude app's screens</td><td>golden frames</td></tr>
+    <tr><td><code>platform/esp32/shell.c</code></td><td><b><code>app_t</code></b> (PSRAM), in-flight request table, <code>s_pair_open</code></td><td>The core's task: queue, effects → transports / pad / NVS / WiFi, the radio rule (<code>sync_net</code>), frames, health</td><td>device</td></tr>
+    <tr><td><code>platform/esp32/{http_wifi,tether_uart,net,pad,display}</code></td><td>their own driver state</td><td>Transports post requests; net = WiFi + mDNS (+ setup AP); pad = Bluepad32 (BT thread); HUB75 display</td><td>device, sim twins</td></tr>
+    <tr><td><code>host/sim_main.c</code></td><td><code>app_t</code> (static), fake network</td><td>Same core behind POSIX HTTP, tether pty, keyboard pad</td><td>integration</td></tr>
   </table>
 
-  <h2 id="runtime">Runtime model</h2>
-  <p>A single <b>app task</b> owns all state. Other tasks post <code>event_t</code> messages to its FreeRTOS queue. The reducer is pure: it returns <b>effects</b>, and the shell executes them. Core needs no locks, and any bug can be replayed by feeding it the same event list.</p>
+  <h2 id="runtime">Runtime model: tasks, ownership, effects</h2>
+  <p><b>One owner.</b> Only the shell task (core 1, prio 6, 10 KB stack) touches <code>app_t</code>. Every other task posts an event; nothing reads <code>app_t</code> from another task (the transports keep their own copies of what they need). The core never blocks or does I/O; its outputs are the frame and the effect list.</p>
 <pre>
- http task ──┐  EV_HOOK{session, kind, payload, req_id}
- bt task   ──┼─▶ [ queue ] ─▶ app task:  effects = app_step(&amp;state, &amp;ev)
- timer     ──┘  EV_BUTTON{btn, down} · EV_TICK · EV_NET{ip} · EV_PAD{connected}
-                                         │
-                for each effect:         ├─ FX_REPLY{req_id, json}  → http: finish parked request
-                                         ├─ FX_RENDER               → ui_render(state, fb) → display_draw(fb)
-                                         ├─ FX_PAD{lightbar, rumble}→ gamepad
-                                         └─ FX_SAVE{key, val}       → nvs
+ httpd task (core 1, prio 5) ──┐ EV_REQUEST{transport, tag, method, path, host, token, body}   (body: PSRAM, owned by the shell after post)
+ tether rx task (core 0)    ──┤ EV_REQUEST · EV_CLOSED{tag} · EV_RESET
+ BTstack thread (core 0)    ──┼─▶ [ queue 32 ] ─▶ shell task:  handle(ev) → router_handle / app_on_pad_press / app_on_request_closed
+ (pad.c on_controller_data) ──┘ EV_PRESS{position bits, held, controller kind}               then app_on_tick, then app_render on the 25 ms grid
+                                                                     │
+                       effects, in order, on the shell task:         ├─ FX_REPLY        → that transport's reply fn (USB tx queue / httpd async)
+                                                                     ├─ FX_PAD          → pad_feedback (posted to the BT thread)
+                                                                     ├─ FX_WIFI         → net_setup / net_join (password wiped by fx_free)
+                                                                     ├─ FX_BT_PAIR      → s_pair_open → sync_net() (the one radio rule)
+                                                                     ├─ FX_BT_FORGET    → pad_forget_all (BT thread)
+                                                                     ├─ FX_CLIENTS_SAVE → NVS ctauth/clients
+                                                                     └─ FX_PAD_LAYOUT   → NVS ctpad/lay_&lt;kind&gt;
+ shell → core every frame / second (no effects): app_set_pad (pad snapshot) · app_set_network / app_set_setup / app_set_scan (sync_net)
 </pre>
+  <h3>State machines and where they live</h3>
+  <table>
+    <tr><th>Machine</th><th>Module</th><th>Timeouts / exits</th></tr>
+    <tr><td>Session status (below)</td><td><code>claude/sessions.c</code></td><td>SessionEnd removes; full table evicts the oldest session without prompts; quiet after 3 min → "NO NEWS"</td></tr>
+    <tr><td>Parked prompt</td><td><code>claude/prompts.c</code></td><td>answered (button / web) · client hang-up (<code>EV_CLOSED</code>) · deadline 240 s → <code>{}</code> (terminal asks) · session ended / reset → <code>{}</code></td></tr>
+    <tr><td>STOP request</td><td><code>claude/sessions.c</code></td><td>delivered on the next tool hook · "finished first" if a Stop/UserPromptSubmit comes first</td></tr>
+    <tr><td>MODE request (<code>mode_next</code>)</td><td><code>menu.c</code> → <code>prompts.c</code></td><td>rides on the session's next YES (setMode, destination session) · cancelled by picking the current mode · dropped if a hook reports that mode</td></tr>
+    <tr><td>Computer connect</td><td><code>pairing.c</code></td><td>waiting 60 s → expired · approved/denied kept 60 s for the poll · 10 s cooldown after NO</td></tr>
+    <tr><td>Menu stack</td><td><code>menu.c</code></td><td>○ pops; PS resets to HOME; a session ending under its submenu → HOME</td></tr>
+    <tr><td>Power-on window</td><td><code>overlays.c</code> + shell <code>sync_net</code></td><td>30 s or a controller connects</td></tr>
+    <tr><td>Controller search (radio)</td><td>shell <code>sync_net</code> (one rule)</td><td>on = PAIR CONTROLLER open ∨ power-on window ∨ never paired; never while the setup AP is up</td></tr>
+    <tr><td>WiFi join / setup</td><td><code>platform/esp32/net.c</code> (mirrored into <code>app_t</code> by <code>sync_net</code>)</td><td>backoff 1→30 s; setup AP closes 6 s after a join, or after 10 min</td></tr>
+    <tr><td>Frames</td><td><code>core/frame.c</code> + shell</td><td>25 ms grid; unchanged frames never reach the panel</td></tr>
+  </table>
+  <h3>Init order</h3>
+<pre>
+ device  app_main: nvs_flash_init → token (baked, else random = LAN locked) → shell_start:
+           cJSON hooks → PSRAM · app_init · rng = esp_random · clients_load (NVS ctauth) · face layouts (NVS ctpad)
+           · app_set_pad (last kind, before BT) · app_boot_window(30 s, show = never paired) · token · queue · display · shell task
+         → tether_uart_start → net_start (NVS creds, else baked; none → radio off) → http_wifi_start
+         → btstack_init / uni_init → BT run loop (pad.c applies search/pause/forget asked for before BT was up)
+ sim     app_init · rng = arc4random · token · --timeout-ms · --pad → app_set_pad · --wifi/--setup → fake network · listen
+ tests   test/harness.h setUp: app_init(now = 1000) per test
+</pre>
+  <h3>Memory placement</h3>
+  <p>Internal RAM is the scarce one (WiFi + BT + HUB75 DMA; ~30 KB free at run time). <code>app_t</code> (~22 KB), the framebuffers and the shell's effect list live in PSRAM (<code>EXT_RAM_BSS_ATTR</code>); the core's big statics (parsed <code>hook_t</code>, health JSON, question answers) go to PSRAM through <code>CORE_PSRAM_BSS</code> (<code>core/util.h</code>), and cJSON allocates from PSRAM. No per-frame allocation. Shell stack: 10 KB; the deepest paths (a hook through <code>router_handle</code> → <code>app_on_hook</code> → <code>prompts_park</code>; a press through <code>menu_press</code> → <code>choose</code> → <code>push</code>) keep locals under ~1 KB: no struct above a few hundred bytes on the stack. Watch <code>stack_free_shell</code> in <code>/api/v1/health</code>.</p>
   <h3>Session status state machine</h3>
 <pre>
   SessionStart ─▶ IDLE ──UserPromptSubmit──▶ THINKING ──PreToolUse──▶ RUNNING(tool)
@@ -241,14 +270,16 @@ anything else      → {}   (200, empty = no opinion)
     <tr><th>Button</th><th>Session screen</th><th>On a prompt</th><th>Home (PS)</th></tr>
     <tr><td>✕ Cross</td><td>open the waiting prompt</td><td>press the <b>underlined</b> button (YES / ALWAYS or EDITS / NO) · choose option · DONE - NEXT?: send the quick reply</td><td>open</td></tr>
     <tr><td>←/→ (↑/↓)</td><td>previous / next session</td><td>move the underline · move between options</td><td>↑/↓ move</td></tr>
-    <tr><td>○ Circle = <b>Esc</b></td><td>Claude working → <b>stop at its next step</b> (<code>continue:false</code>; screen shows STOPPING) · otherwise Home</td><td><b>No, and stop</b> (deny + <code>interrupt:true</code>; question → <code>continue:false</code>)</td><td>back to the session</td></tr>
+    <tr><td>○ Circle = <b>back</b></td><td>the PS menu (never stops Claude: stopping is PS → the session → STOP CLAUDE)</td><td>back to the session; the prompt stays waiting</td><td>up one level; on HOME back to where you were</td></tr>
     <tr><td>△ Triangle</td><td>—</td><td><b>No</b> (Claude keeps going and adapts) · question: let the terminal ask</td><td>—</td></tr>
     <tr><td>□ Square</td><td><b>wait for me</b> on/off (pink □ in the footer): when Claude finishes, the Stop hook is held for a quick reply</td><td>multi-select: send</td><td>—</td></tr>
     <tr><td>L1 / R1</td><td>previous / next session</td><td>previous / next waiting prompt</td><td>—</td></tr>
     <tr><td>R2 held + ✕</td><td>—</td><td><b>Always allow</b> (applies <code>permission_suggestions</code>)</td><td>—</td></tr>
-    <tr><td>PS</td><td colspan="3">Home: sessions + apps. Leaves a prompt <b>unanswered</b> (it stays waiting, marked !)</td></tr>
+    <tr><td>PS</td><td colspan="3">The HOME menu: every Claude session (one row each), then the apps. Leaves a prompt <b>unanswered</b> (it stays waiting, marked !)</td></tr>
     <tr><td>Create</td><td colspan="3">Controller test on/off</td></tr>
   </table>
+  <p><b>The PS menu is a stack.</b> HOME lists the sessions and the apps — nothing else. ✕ on a session opens its submenu: <b>OPEN</b> (its screen, or its waiting prompt) · <b>STOP CLAUDE</b> (only while it works → STOP CLAUDE? → ✕) · <b>MODE</b> (DEFAULT / ACCEPT EDITS / PLAN) · <b>WORD</b> (the big word, or none). ✕ = choose / drill down, ○ = up one level; on HOME, ○ goes back to the screen PS was pressed on. Every level draws the same way (header, three rows, the soft blue bar on the selection), remembers its selection, and the selection follows its item when rows appear or vanish. <code>/api/v1/state</code> reports <code>menu_row</code> and <code>menu_path</code> (<code>["home","session:hdk","mode"]</code>).</p>
+  <p><b>MODE, honestly.</b> A hook can change Claude Code's permission mode only inside a PermissionRequest answer (<code>updatedPermissions: [{type:"setMode", mode, destination:"session"}]</code>). So a MODE pick waits (row: <code>MODE DEFAULT - PLAN ON NEXT YES</code>) and rides on that session's next YES from the controller or the web page; NO never carries it.</p>
   <p class="dim">○ while working can't cut Claude off mid-sentence like Esc: hooks only fire at tool boundaries, so the stop lands on the next PreToolUse / PostToolUse (usually seconds). Verified with real <code>claude -p</code>: ○ prevents later tool calls. A control run shows △ lets Claude try its fallback, while ○ does not. The screen reports the outcome: <b>STOPPED</b> (long buzz) when the stop landed, <b>FINISHED FIRST</b> (short tick) when the reply was text-only and ended before any tool call.</p>
   <p><b>Quick replies.</b> Stop goes to <code>/hooks/decide</code> and is answered <code>{}</code> at once unless that session has □ "wait for me" on. Then the Tidbyt shows <b>DONE - NEXT?</b> (KEEP GOING · RUN THE TESTS · COMMIT IT · EXPLAIN · THAT'S ALL). ✕ replies <code>{decision:"block", reason:"From the Tidbyt controller: …"}</code>, so Claude continues with that instruction; △ / ○ / THAT'S ALL let it finish. Never held while another prompt of the session is open.</p>
   <p><b>EDITS.</b> For file writes, Claude Code's own suggestion is <code>{type:"setMode", mode:"acceptEdits", destination:"session"}</code> (recorded), so the third button says EDITS in the footer's purple: one press and the rest of the session's edits don't ask. Bash keeps ALWAYS (an allow rule).</p>
@@ -258,9 +289,9 @@ anything else      → {}   (200, empty = no opinion)
   <h2 id="testing">Testing architecture</h2>
   <table>
     <tr><th>Layer</th><th>Tool</th><th>Where</th><th>What</th></tr>
-    <tr><td>Unit</td><td>Unity, <code>pio test -e native</code>: <code>test_app</code> (reducer + screens), <code>test_router</code> (HTTP API, MCP, status page, WiFi setup), <code>test_snake</code>, <code>test_hooks</code>, <code>test_tether</code>, <code>test_jsontrim</code>, <code>test_diag_pad</code>; shared driver <code>test/harness.h</code></td><td>Mac + CI</td><td>button grammar on every screen, prompts, full tables, timers across the 2<sup>32</sup> ms wrap, auth per link, malformed / hostile input, reply JSON</td></tr>
+    <tr><td>Unit</td><td>Unity, <code>pio test -e native</code>: <code>test_app</code> (reducer + screens), <code>test_router</code> (HTTP API, status page, WiFi setup), <code>test_snake</code>, <code>test_hooks</code>, <code>test_tether</code>, <code>test_jsontrim</code>, <code>test_diag_pad</code>; shared driver <code>test/harness.h</code></td><td>Mac + CI</td><td>button grammar on every screen, prompts, full tables, timers across the 2<sup>32</sup> ms wrap, auth per link, malformed / hostile input, reply JSON</td></tr>
     <tr><td>Golden frames</td><td>Unity + PPM in <code>test/golden/</code></td><td>Mac + CI (+ device via <code>/screen.ppm</code>)</td><td>each view, pixel-exact</td></tr>
-    <tr><td>Integration</td><td>pytest → simulator, params <code>direct</code> · <code>tether</code> · <code>wifi</code> (+ <code>device</code> via <code>TIDBYT_URL</code>)</td><td>Mac + CI</td><td>recorded real hook payloads, parking, timeouts, two parked sessions, hang-up, 413, trimming, token gating, MCP, a full prompt table, the exact <code>curl</code> hook commands <code>tb.py</code> writes, <code>tb.py connect</code>, <code>repoint.py</code></td></tr>
+    <tr><td>Integration</td><td>pytest → simulator, params <code>direct</code> · <code>tether</code> · <code>wifi</code> (+ <code>device</code> via <code>TIDBYT_URL</code>)</td><td>Mac + CI</td><td>recorded real hook payloads, parking, timeouts, two parked sessions, hang-up, 413, trimming, token gating, a full prompt table, the exact <code>curl</code> hook commands <code>tb.py</code> writes, <code>tb.py connect</code>, <code>repoint.py</code></td></tr>
     <tr><td>End-to-end</td><td><code>claude -p</code> + hooks → sim</td><td>Mac</td><td>Claude Code actually obeys our replies</td></tr>
     <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + same pytest vs device IP</td><td>USB Tidbyt</td><td>boot, heap trend, WiFi+BT coexistence, latency</td></tr>
   </table>

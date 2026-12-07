@@ -95,6 +95,36 @@ static void test_reply_allow_and_always(void) {
   free(s);
 }
 
+// MODE from the PS menu rides on the next YES: a setMode update after Claude Code's own suggestions.
+static void test_reply_allow_with_mode_appends_set_mode(void) {
+  char* s = hook_reply_permission_allow_mode("[{\"type\":\"addRules\"}]", "plan");
+  cJSON* r = decision(s);
+  cJSON* ups = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision"),
+                                   "updatedPermissions");
+  TEST_ASSERT_EQUAL_INT(2, cJSON_GetArraySize(ups));
+  cJSON* m = cJSON_GetArrayItem(ups, 1);
+  TEST_ASSERT_EQUAL_STRING("setMode", cJSON_GetObjectItem(m, "type")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("plan", cJSON_GetObjectItem(m, "mode")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("session", cJSON_GetObjectItem(m, "destination")->valuestring);
+  cJSON_Delete(r);
+  free(s);
+  s = hook_reply_permission_allow_mode(NULL, "acceptEdits");  // no suggestions: just the mode
+  r = decision(s);
+  ups = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision"),
+                            "updatedPermissions");
+  TEST_ASSERT_EQUAL_INT(1, cJSON_GetArraySize(ups));
+  cJSON_Delete(r);
+  free(s);
+  s = hook_reply_permission_allow_mode("not json", "plan");  // garbage suggestions: still a valid allow + mode
+  r = decision(s);
+  TEST_ASSERT_NOT_NULL(r);
+  cJSON_Delete(r);
+  free(s);
+  s = hook_reply_permission_allow_mode(NULL, "");  // no mode: a plain allow
+  TEST_ASSERT_NULL(strstr(s, "updatedPermissions"));
+  free(s);
+}
+
 static void test_reply_deny_has_message(void) {
   char* s = hook_reply_permission_deny("nope", false);
   cJSON* r = decision(s);
@@ -240,6 +270,7 @@ int main(void) {
   RUN_TEST(test_parse_rejects_garbage);
   RUN_TEST(test_parse_mode_and_background_tasks);
   RUN_TEST(test_reply_allow_and_always);
+  RUN_TEST(test_reply_allow_with_mode_appends_set_mode);
   RUN_TEST(test_reply_deny_has_message);
   RUN_TEST(test_reply_question_echoes_input_with_answers);
   return UNITY_END();

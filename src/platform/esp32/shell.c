@@ -13,7 +13,7 @@
 #include "core/pairing.h"
 #include <nvs.h>
 #include <esp_random.h>
-#include "core/app.h"
+#include "core/core.h"
 #include "core/frame.h"
 #include "core/padmap.h"
 #include "core/router.h"
@@ -244,18 +244,23 @@ static void on_request(const shell_ev_t* ev, fx_list_t* fx) {
   free(ev->req.block);
 }
 
+// One effect list for the whole task (~1.3 KB, off the 10 KB stack). Used strictly one call at a time: handle()
+// and the tick each fill it, run_effects() empties it; nothing in run_effects re-enters the core's entry points.
+EXT_RAM_BSS_ATTR static fx_list_t s_fx;
+
 static void handle(const shell_ev_t* ev) {
-  fx_list_t fx = {.n = 0};
+  fx_list_t* fx = &s_fx;
+  fx->n = 0;
   switch (ev->type) {
     case EV_PRESS:
-      app_on_pad_press(&s_app, (pad_kind_t)ev->kind, ev->a, ev->b, now_ms(), &fx);
+      app_on_pad_press(&s_app, (pad_kind_t)ev->kind, ev->a, ev->b, now_ms(), fx);
       break;
     case EV_REQUEST:
-      on_request(ev, &fx);
+      on_request(ev, fx);
       break;
     case EV_CLOSED: {
       inflight_t* in = by_tag(ev->transport, ev->a);
-      if (in) close_inflight(in, "client gone", &fx);
+      if (in) close_inflight(in, "client gone", fx);
       else ESP_LOGI(TAG, "close for unknown tag %u (already answered)", (unsigned)ev->a);
       break;
     }
@@ -263,14 +268,14 @@ static void handle(const shell_ev_t* ev) {
       int n = 0;
       for (int k = 0; k < MAX_INFLIGHT; k++)
         if (s_inflight[k].used && s_inflight[k].transport == ev->transport) {
-          close_inflight(&s_inflight[k], "bridge reset", &fx);
+          close_inflight(&s_inflight[k], "bridge reset", fx);
           n++;
         }
       ESP_LOGI(TAG, "transport %d reset: dropped %d request(s)", ev->transport, n);
       break;
     }
   }
-  run_effects(&fx);
+  run_effects(fx);
 }
 
 // ---------------------------------------------------------------- render + stats
@@ -278,9 +283,7 @@ static void handle(const shell_ev_t* ev) {
 static void render(uint32_t t) {
   pad_info_t pi;  // the core's Controller test reads the latest pad state from app_t
   pad_info(&pi);
-  s_app.pad = pi.state;
-  snprintf(s_app.pad_name, sizeof(s_app.pad_name), "%s", pi.state.connected ? pi.name : "");
-  s_app.pad_hz = pi.report_hz;
+  app_set_pad(&s_app, &pi.state, pi.name, pi.report_hz);
   int64_t t0 = esp_timer_get_time();
   app_render(&s_app, &s_fb, t);
   bool changed = frame_dedupe_changed(&s_shown, &s_fb);
@@ -337,9 +340,9 @@ static void shell_task(void* arg) {
       while (xQueueReceive(s_q, &ev, 0) == pdTRUE) handle(&ev);
     }
     t = now_ms();
-    fx_list_t fx = {.n = 0};
-    app_on_tick(&s_app, t, &fx);
-    run_effects(&fx);
+    s_fx.n = 0;
+    app_on_tick(&s_app, t, &s_fx);
+    run_effects(&s_fx);
     if ((int32_t)(t - next_health) >= 0) {
       update_health();
       next_health = t + 1000;
@@ -384,7 +387,7 @@ int shell_start(const char* token, const char* transport_label) {
   {
     pad_info_t pi;  // labels follow the kind before the first frame (pad.c keeps the last kind)
     pad_info(&pi);
-    s_app.pad = pi.state;
+    app_set_pad(&s_app, &pi.state, pi.name, pi.report_hz);
   }
   // No button on the Tidbyt: power-on = 30 s pairing window. Countdown screen only if nothing ever paired;
   // otherwise straight to normal and the search runs quietly (a stolen/forgotten controller can re-pair).

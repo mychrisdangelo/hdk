@@ -160,11 +160,17 @@ static void mark_paired(void) {
   nvs_close(h);
 }
 
-static bool s_paused;
+// Requests from other tasks are posted to the BT thread with btstack_run_loop_execute_on_main_thread. A
+// registration is linked into BTstack's list until it runs, so each one is posted at most once at a time (posting
+// it again while queued corrupts the list), and never before the run loop exists (that asserts): a request made
+// before Bluetooth is up is applied in on_init_complete.
+static volatile bool s_paused;
+static volatile bool s_pause_queued, s_forget_queued, s_forget_wanted;
 static btstack_context_callback_registration_t s_pause_reg;
 
 static void apply_pause(void* arg) {  // BT thread
   (void)arg;
+  s_pause_queued = false;
   if (s_paused) {
     uni_bt_allow_incoming_connections(false);  // also stops searching
     if (s_dev) {
@@ -179,7 +185,13 @@ static void apply_pause(void* arg) {  // BT thread
 
 void pad_pause(bool paused) {
   if (paused == s_paused) return;
-  s_paused = paused;
+  s_paused = paused;  // apply_pause reads the latest value when it runs
+  if (!s_bt_ready) {
+    ESP_LOGI(TAG, "pause=%d requested before bluetooth is up: applied when it is", (int)paused);
+    return;
+  }
+  if (s_pause_queued) return;
+  s_pause_queued = true;
   s_pause_reg.callback = apply_pause;
   btstack_run_loop_execute_on_main_thread(&s_pause_reg);
 }
@@ -188,6 +200,8 @@ static btstack_context_callback_registration_t s_forget_reg;
 
 static void apply_forget(void* arg) {  // BT thread
   (void)arg;
+  s_forget_queued = false;
+  s_forget_wanted = false;
   if (s_dev) uni_hid_device_disconnect(s_dev);
   uni_bt_del_keys_unsafe();
   nvs_handle_t h;
@@ -202,6 +216,16 @@ static void apply_forget(void* arg) {  // BT thread
 }
 
 void pad_forget_all(void) {
+  s_forget_wanted = true;
+  if (!s_bt_ready) {
+    ESP_LOGI(TAG, "forget-all requested before bluetooth is up: applied when it is");
+    return;
+  }
+  if (s_forget_queued) {
+    ESP_LOGI(TAG, "forget-all already queued");
+    return;
+  }
+  s_forget_queued = true;
   s_forget_reg.callback = apply_forget;
   btstack_run_loop_execute_on_main_thread(&s_forget_reg);
 }
@@ -233,7 +257,14 @@ void pad_layout_save(int kind, int layout) {
   else ESP_LOGE(TAG, "saving %s failed: %s", key, esp_err_to_name(err));
 }
 
+static volatile int s_search_early = -1;  // pad_set_search before bluetooth was up: -1 none, else the wish
+
 void pad_set_search(bool on) {
+  if (!s_bt_ready) {  // no run loop to post to yet: on_init_complete applies it
+    s_search_early = on;
+    ESP_LOGI(TAG, "controller search %s requested before bluetooth is up: applied when it is", on ? "ON" : "off");
+    return;
+  }
   if (on) uni_bt_start_scanning_and_autoconnect_safe();
   else uni_bt_stop_scanning_safe();
   ESP_LOGI(TAG, "controller search %s", on ? "ON" : "off (paired controllers reconnect with PS)");
@@ -248,6 +279,12 @@ static void on_init_complete(void) {
   ESP_LOGI(TAG, "searching (power-on window%s) — DualSense: hold PS + Create; Switch: hold sync",
            paired_once() ? "" : "; never paired: keeps searching");
   // Switch 2 controllers (BLE, new protocol) have no parser in the vendored Bluepad32 4.2.0: they won't pair.
+  if (s_search_early == 0) {
+    uni_bt_stop_scanning_unsafe();
+    ESP_LOGI(TAG, "controller search off (asked for before bluetooth was up)");
+  }
+  if (s_forget_wanted) apply_forget(NULL);  // asked for before Bluetooth was up
+  if (s_paused) apply_pause(NULL);
 }
 
 static uni_error_t on_discovered(bd_addr_t addr, const char* name, uint16_t cod, uint8_t rssi) {
