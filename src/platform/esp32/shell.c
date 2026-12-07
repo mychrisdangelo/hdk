@@ -1,5 +1,6 @@
 #include "shell.h"
 
+#include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -38,8 +39,10 @@ typedef struct {
 } inflight_t;
 
 static QueueHandle_t s_q;
-static app_t s_app;  // owned by the shell task only
-static fb_t s_fb;
+// In PSRAM: ~26KB that internal RAM (WiFi + BT + DMA) needs more. Only the shell task touches them, and the
+// display driver gets a copy, so PSRAM's slower access costs nothing visible at 64x32.
+EXT_RAM_BSS_ATTR static app_t s_app;  // owned by the shell task only
+EXT_RAM_BSS_ATTR static fb_t s_fb;
 static inflight_t s_inflight[MAX_INFLIGHT];
 static transport_reply_fn s_reply[TRANSPORT_COUNT];
 static uint32_t s_next_req = 1;
@@ -78,6 +81,22 @@ bool shell_post_press(uint32_t button, uint32_t held) {
 
 // ---------------------------------------------------------------- effects
 
+// WiFi status → app (setup network, join progress, scan list). Never copies a WiFi password; the setup
+// network's own password is copied because the screen shows it.
+static void sync_net(void) {
+  net_info_t ni;
+  net_get_info(&ni);
+  char host[32] = "";
+  if (ni.mdns) snprintf(host, sizeof(host), "%s.local", NET_HOSTNAME);
+  app_set_setup(&s_app, ni.setup_ssid, ni.setup_pass, ni.setup_ip, ni.saved_ssid, ni.join_state, ni.join_ssid);
+  static net_scan_t sc;
+  net_get_scan(&sc);
+  const char* names[NET_SCAN_MAX];
+  for (int i = 0; i < sc.n; i++) names[i] = sc.ssid[i];
+  app_set_scan(&s_app, sc.n, names, sc.rssi, sc.secure);
+  app_set_network(&s_app, ni.setup ? "setup" : s_wifi_configured ? net_state_name(ni.state) : "", ni.ip, host);
+}
+
 static void run_effects(fx_list_t* fx) {
   for (int i = 0; i < fx->n; i++) {
     fx_t* f = &fx->v[i];
@@ -85,9 +104,12 @@ static void run_effects(fx_list_t* fx) {
       pad_feedback(f->r, f->g, f->b, f->rumble_ms);
       continue;
     }
-    if (f->kind == FX_WIFI) {  // §4c setup network isn't on the device yet: say so, don't strand the setup screen
-      ESP_LOGW(TAG, "wifi op %d (ssid '%s') not implemented on device yet; back to menu", (int)f->wifi_op, f->ssid);
-      if (s_app.view == VIEW_SETUP) s_app.view = VIEW_MENU;
+    if (f->kind == FX_WIFI) {  // §4c: setup network on/off, or try a network (password in body, never logged)
+      ESP_LOGI(TAG, "wifi op %s%s%s", f->wifi_op == WIFI_SETUP_ON ? "setup on" : f->wifi_op == WIFI_SETUP_OFF ? "setup off" : "join ",
+               f->wifi_op == WIFI_JOIN ? f->ssid : "", "");
+      if (f->wifi_op == WIFI_JOIN) net_join(f->ssid, f->body ? f->body : "");
+      else net_setup(f->wifi_op == WIFI_SETUP_ON);
+      sync_net();
       continue;
     }
     inflight_t* in = NULL;
@@ -144,7 +166,8 @@ static void on_request(const shell_ev_t* ev, fx_list_t* fx) {
   int before = app_pending_count(&s_app);
   http_req_t r = {.method = ev->req.method, .path = ev->req.path, .body = ev->req.body,
                   .body_len = ev->req.body_len, .token = ev->req.token, .host = ev->req.host, .req_id = id,
-                  .trusted = ev->transport == TRANSPORT_USB};  // the cable is physical access; WiFi never is
+                  .trusted = ev->transport == TRANSPORT_USB,  // the cable is physical access; WiFi never is
+                  .setup_link = ev->transport == TRANSPORT_WIFI && ev->req.setup_link};
   router_handle(&s_app, &r, now_ms(), fx);
   if (app_pending_count(&s_app) > before)
     ESP_LOGI(TAG, "req %u parked: waiting for a button (%d waiting)", (unsigned)id, app_pending_count(&s_app));
@@ -201,9 +224,7 @@ static void update_health(void) {
   net_get_info(&ni);
   http_wifi_stats_t hs;
   http_wifi_stats(&hs);
-  char host[32] = "";
-  if (ni.mdns) snprintf(host, sizeof(host), "%s.local", NET_HOSTNAME);
-  app_set_network(&s_app, s_wifi_configured ? net_state_name(ni.state) : "", ni.ip, host);
+  sync_net();
   snprintf(s_app.health_extra, sizeof(s_app.health_extra),
            "{\"heap_internal\":%u,\"heap_psram\":%u,\"heap_min_internal\":%u,\"pad\":%s,\"battery\":%u,"
            "\"pad_hz\":%u,\"pad_gap_ms\":%u,\"usb_rx\":%u,\"usb_bad\":%u,\"usb_tx\":%u,\"frames\":%u,\"diag\":%s,"

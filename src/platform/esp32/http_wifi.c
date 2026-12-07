@@ -20,7 +20,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <lwip/sockets.h>
+
 #include "core/jsontrim.h"
+#include "net.h"
 #include "core/router.h"
 #include "shell.h"
 
@@ -168,6 +171,25 @@ static void header(httpd_req_t* req, const char* name, char* out, size_t n, bool
   httpd_req_get_hdr_value_str(req, name, out, n);
 }
 
+// True when the client reached us on the setup network's address (192.168.4.1), not the LAN one.
+static bool on_setup_link(int fd) {
+  uint32_t ap = net_setup_ip4();
+  if (!ap) return false;
+  struct sockaddr_storage ss;
+  socklen_t sl = sizeof(ss);
+  if (getsockname(fd, (struct sockaddr*)&ss, &sl) != 0) return false;
+  if (ss.ss_family == AF_INET) return ((struct sockaddr_in*)&ss)->sin_addr.s_addr == ap;
+#if LWIP_IPV6
+  if (ss.ss_family == AF_INET6) {  // IPv4-mapped (::ffff:a.b.c.d)
+    const struct sockaddr_in6* s6 = (const struct sockaddr_in6*)&ss;
+    uint32_t v4;
+    memcpy(&v4, &s6->sin6_addr.s6_addr[12], 4);
+    return v4 == ap;
+  }
+#endif
+  return false;
+}
+
 static esp_err_t on_request(httpd_req_t* req) {
   int64_t t0 = esp_timer_get_time();
   s_stats.requests++;
@@ -217,7 +239,8 @@ static esp_err_t on_request(httpd_req_t* req) {
     return send_json(req, 503, "{\"error\":\"out of memory\"}");
   }
   char* p = block;
-  shell_req_t r = {.block = block};
+  shell_req_t r = {.block = block, .setup_link = on_setup_link(fd)};
+  if (r.setup_link) ESP_LOGI(TAG, "fd %d: via the setup network", fd);
   r.method = memcpy(p, method, ml);
   p += ml;
   r.path = memcpy(p, path, pl);

@@ -59,16 +59,16 @@ void app_main(void) {
   }
   ESP_LOGI(TAG, "nvs: %s", esp_err_to_name(err));
 
-  const bool wifi = TIDBYT_WIFI_SSID[0] != 0;
+  const bool wifi = true;  // always: with no network saved or baked in, it starts the setup network (§4c)
   static char token[48];
   snprintf(token, sizeof(token), "%s", TIDBYT_TOKEN);
-  if (wifi && !token[0]) {
+  if (!token[0]) {
     // Never serve an open API on the LAN: a random token nobody knows locks WiFi to /api/v1/health.
     for (int i = 0; i < 32; i++) token[i] = "0123456789abcdef"[esp_random() & 15];
     token[32] = 0;
     ESP_LOGW(TAG, "no TIDBYT_TOKEN baked in: WiFi API LOCKED (health only). Flash with `tb.py flash` (it bakes one).");
   }
-  ESP_LOGI(TAG, "build: wifi %s, token %s", wifi ? "configured" : "not configured", TIDBYT_TOKEN[0] ? "baked in" : "none");
+  ESP_LOGI(TAG, "build: wifi baked in: %s, token %s", TIDBYT_WIFI_SSID[0] ? "yes" : "no (NVS or setup page)", TIDBYT_TOKEN[0] ? "baked in" : "none");
 
   if (shell_start(token, wifi ? "usb+wifi" : "usb")) ESP_LOGE(TAG, "shell failed to start");
   else ESP_LOGI(TAG, "shell OK");
@@ -84,8 +84,6 @@ void app_main(void) {
     if (http_wifi_start()) ESP_LOGE(TAG, "HTTP server failed to start");
     else ESP_LOGI(TAG, "HTTP server OK");
     heap("after-http");
-  } else {
-    ESP_LOGW(TAG, "WiFi off: no SSID in this build (create .env, then `tb.py flash`)");
   }
 
   btstack_init();

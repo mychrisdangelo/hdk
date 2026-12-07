@@ -16,6 +16,7 @@ typedef struct {
   const char *method, *path, *host, *token;  // host/token may be NULL
   const char* body;
   size_t body_len;
+  bool setup_link;  // arrived over the Tidbyt's own setup network (§4c)
   void* block;  // freed by the shell
 } shell_req_t;
 

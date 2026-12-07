@@ -39,11 +39,17 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
   - Shells: keep the Stop payload's `background_tasks` entries (not just the count) and list them; live output isn't in any hook, so v1 = what's running, not its output.
   - **UX model (user): like watchOS.** The screen is too small for many things at once, so: an **underline** sits under whatever is selectable (same as the permission buttons); arrows move it; ✕ **opens a new screen** about that thing (mode picker, shell list, full command, session details); ○ always **backs out** one level. One thing per screen, depth instead of density. Same model on every screen.
 - ✏️ Flash over WiFi with a supervisor that can't be wiped: A/B slots + rollback + tiny recovery app (§4d).
-- ✏️ WiFi password from a web page: Tidbyt shows its own setup network + password + address in big text; you join and type your WiFi password there (pencilled in §4c).
+🔨✏️ WiFi password from a web page: Tidbyt shows its own setup network + password + address in big text; you join and type your WiFi password there (pencilled in §4c). **Built 2026-12-06** (core + sim + device): setup network `CLAUDE-TIDBYT-XXXX`, page at 192.168.4.1, join → saved to NVS only if it works, setup closes. Device boots into it when no WiFi is known. 📌 Still: verify a real join from a phone; captive-portal pop-up; **Forget WiFi**; stable setup password per device (it's new each boot).
 
 **Look & feel**
 - ✅ Look like Claude Code: spinner line "✽ WORD 1M41S", "⏺ TOOL detail", footer "⏵⏵ AUTO · 1 SHELL".
 - ✅ Show permission mode + background shells; drop the confusing "1/1".
+- ✅ ○ is "back" everywhere, never "stop" (user: kept stopping Claude by accident). Stop = ✕ on a working session → STOP CLAUDE? → ✕.
+- ✅ SNAKE in the PS menu (generic genre, own look): first app of the suite.
+- 📌 **Memory & performance budget** (user asked 2026-12-06 "are we careless?"). Internal RAM is the scarce thing (WiFi + BT + display DMA share ~190KB; PSRAM has 4MB free). Measured: free internal after BT went 15KB → 33KB by moving app state + framebuffer to PSRAM and trimming WiFi buffers. To do: a `heap_min_internal` floor checked by the device tests (fail under ~20KB), firmware-size line in `tb.py build` (now 0.8MB of a 3.9MB slot), stack high-water marks per task in health, frame time budget for the renderer.
+- 📌 **Other controllers**: Switch Pro / Joy-Con / 8BitDo should pair (Bluepad32 supports them; nothing in our code is DualSense-only) — test, map buttons by position, no-lightbar fallback, show the controller name in the controller test.
+- 📌 **Second Tidbyt on WiFi** (factory-2 unit): flash this build, set up its WiFi from the page, two Tidbyts on one LAN (mDNS names must differ: `claude-tidbyt-XXXX.local`).
+- 📌 **WiFi day-2**: Forget WiFi in the menu, captive portal, reconnect UI, WiFi + BT stress (pad_hz while hooks stream), heap watch over hours.
 - 📌 Prompt + question screens in the same terminal style.
 - 📌 Token count like the spinner's "↓ 9.6k tokens" (not in hooks; bridge could read the transcript for sessions on this Mac) and "thinking"/effort.
 
@@ -448,3 +454,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — Pencilled in §4d: update over WiFi (OTA into the existing app0/app1 slots, rollback), then a tiny supervisor `factory` partition that can always get on WiFi and take a new image; updates need a paired token + a confirm on the device. Also: user's ○ stopped me mid-command (PreToolUse deny) — the stop works on this session.
 - **2026-12-06** — Request logged: interactive session screen (select ⏵⏵ mode to switch it, select N SHELLS to see them). Constraint: mode changes ride on a hook answer → queued until the next permission prompt.
 - **2026-12-06** — Lines 2–3: use Claude's own Bash `description` (already in every hook) instead of the raw command on the session screen; prompts show description + real command. Logged the watchOS-style UX model (underline → ✕ opens a screen → ○ back) under the interactive-screen request.
+- **2026-12-06** — ○ = back everywhere (✕ → STOP CLAUDE? to stop); SNAKE app; WiFi setup built end to end on the device (setup network up, 12 networks scanned, page served). Device crash-looped on the first try (sys_evt stack overflow from the scan handler; internal RAM 5KB) → fixed: scan buffer static, sys_evt 3.5KB, WiFi RX/TX static buffers 16→6, app state + framebuffer in PSRAM → 33KB internal free after BT. Backlog items added: memory budget, other controllers, second Tidbyt on WiFi, WiFi day-2.
