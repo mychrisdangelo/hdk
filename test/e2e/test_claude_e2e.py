@@ -119,3 +119,31 @@ def test_circle_on_permission_denies_and_stops(sim, workdir):
         time.sleep(0.25)
     assert not seen_second, "Claude tried the fallback: interrupt didn't stop it"
     assert not a.exists() and not b.exists()
+
+
+@pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
+def test_quick_reply_makes_claude_continue(sim, workdir):
+    """□ (wait for me) → Claude's Stop is held → ✕ on a quick reply → Claude continues with it → △ lets it finish."""
+    proc = run_claude(sim, workdir, "Reply with just the word READY. Do not use any tools.",
+                      extra=("--allowedTools", "Bash"))
+    end = time.time() + 60
+    while time.time() < end and not sim.state()["sessions"]:
+        time.sleep(0.1)
+    assert sim.state()["sessions"], "no session appeared"
+    sim.press("square")  # wait for me when done
+    stops = 0
+    end = time.time() + 120
+    while time.time() < end and proc.poll() is None:
+        pend = sim.state()["pending"]
+        if pend and pend[0]["kind"] == "stop":
+            stops += 1
+            if stops == 1:
+                # Claude finished "READY": send a custom follow-up through the first quick reply
+                sim.press("cross")  # KEEP GOING
+            else:
+                sim.press("triangle")  # that's all
+        time.sleep(0.2)
+    proc.wait(timeout=30)
+    out = json.loads(proc.stdout.read())
+    assert stops >= 2, f"Stop was held {stops} time(s); expected the continue to produce a second Stop"
+    assert out.get("num_turns", 0) >= 1, out

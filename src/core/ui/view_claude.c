@@ -147,9 +147,12 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     text_draw(fb, x, 24, buf, C_CYAN);
   }
 
+  // □ lit = "wait for me when done" is on for this session
+  if (s->wait_for_me) glyph_draw(fb, 59, 24, GLYPH_SQUARE, C_PINK);
+
   // "esc to interrupt" → "○ STOP" while working, when there's room (like the terminal footer)
   if (working && !s->stop_requested) {
-    int hx = 64 - 21;
+    int hx = 64 - 21 - (s->wait_for_me ? 7 : 0);
     bool room = true;
     if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
     else if (s->bg_tasks > 0) room = 8 * 4 < hx - 2;
@@ -285,6 +288,29 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
   if (top + rows < n) fb_rect(fb, 62, 31, 2, 1, C_DIM);  // more below
 }
 
+// DONE · WHAT NEXT?  Claude finished in a session with "wait for me" (□) on. ↑/↓ choose, ✕ send.
+static void view_quick_reply(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now) {
+  const session_t* s = &app->sessions[p->session];
+  prompt_header(fb, "DONE - NEXT?", C_WHITE, rgb(10, 70, 40), app_pending_count(app) - 1, now);
+  char where[64];
+  snprintf(where, sizeof(where), "%s @ %s", s->project[0] ? s->project : "?", s->host);
+  text_ticker(fb, 0, 8, 64, where, C_FAINT, now);
+  const quick_reply_t* q;
+  int n = app_quick_replies(&q);
+  int cur = p->cursor < n ? p->cursor : 0;
+  const int rows = 2, top = cur < rows ? 0 : cur - rows + 1;
+  for (int r = 0; r < rows && top + r < n; r++) {
+    int i = top + r, y = 16 + r * 8;
+    bool sel = i == cur;
+    if (sel) fb_rect(fb, 0, y - 1, 64, 7, rgb(28, 36, 60));
+    glyph_draw(fb, 1, y, sel ? GLYPH_CHEVRON : GLYPH_DOT, sel ? C_ORANGE : C_FAINT);
+    rgb_t c = q[i].instruction ? C_WHITE : C_DIM;
+    if (sel) text_ticker(fb, 8, y, 55, q[i].label, c, now);
+    else text_draw_clip(fb, 8, y, q[i].label, rgb_dim(c, 45), 8, 63);
+  }
+  for (int i = 0; i < n; i++) fb_px(fb, 63, 16 + i * 3, i == cur ? C_ORANGE : C_FAINT);  // position in the list
+}
+
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   fb_clear(fb);
   if (app->view == VIEW_MENU) {
@@ -299,6 +325,7 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   if (app->view == VIEW_PROMPT && app->focus_pending >= 0 && app->pending[app->focus_pending].used) {
     const pending_t* p = &app->pending[app->focus_pending];
     if (p->kind == PEND_PERMISSION) view_permission(app, p, fb, now_ms);
+    else if (p->kind == PEND_STOP) view_quick_reply(app, p, fb, now_ms);
     else view_question(app, p, fb, now_ms);
     return;
   }

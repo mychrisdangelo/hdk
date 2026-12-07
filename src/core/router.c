@@ -84,7 +84,7 @@ static char* state_json(const app_t* app) {
     cJSON* o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "seq", p->seq);
     cJSON_AddNumberToObject(o, "req_id", p->req_id);
-    cJSON_AddStringToObject(o, "kind", p->kind == PEND_PERMISSION ? "permission" : "question");
+    cJSON_AddStringToObject(o, "kind", p->kind == PEND_PERMISSION ? "permission" : p->kind == PEND_STOP ? "stop" : "question");
     cJSON_AddStringToObject(o, "host", app->sessions[p->session].host);
     cJSON_AddStringToObject(o, "session_id", app->sessions[p->session].id);
     cJSON_AddStringToObject(o, "tool", p->tool);
