@@ -100,6 +100,7 @@ static void sync_net(void) {
   // Controller search: only while PAIR CONTROLLER is open, and never while the setup network is up (one shared
   // radio: BT inquiry starves the setup network). Boot-time search for never-paired units is pad.c's.
   static int was = -1;
+  pad_pause(ni.setup);  // whole radio to WiFi while the setup network is up
   int want = s_pair_open && !ni.setup;
   if (want != was && (was != -1 || want || ni.setup)) pad_set_search(want);  // setup always silences BT
   if (want != was && (was != -1 || want || ni.setup)) was = want;

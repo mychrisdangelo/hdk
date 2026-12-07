@@ -330,7 +330,9 @@ static void view_setup(const app_t* app, fb_t* fb, uint32_t now) {
     snprintf(line, sizeof(line), "JOINED %s %s", app->join_ssid, app->net_ip);
     text_ticker(fb, 0, 25, 64, line, C_GREEN, now);
   } else {
-    text_draw(fb, 0, 25, app->setup_ip[0] ? app->setup_ip : "192.168.4.1", C_CYAN);
+    // the controller is paused while setup runs (one radio): alternate the address with how to get it back
+    if ((now / 3000) % 3 == 2) text_ticker(fb, 0, 25, 64, "CONTROLLER PAUSED - PS AFTER", C_DIM, now);
+    else text_draw(fb, 0, 25, app->setup_ip[0] ? app->setup_ip : "192.168.4.1", C_CYAN);
   }
 }
 

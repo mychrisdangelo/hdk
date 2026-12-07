@@ -118,6 +118,30 @@ static void mark_paired(void) {
   nvs_close(h);
 }
 
+static bool s_paused;
+static btstack_context_callback_registration_t s_pause_reg;
+
+static void apply_pause(void* arg) {  // BT thread
+  (void)arg;
+  if (s_paused) {
+    uni_bt_allow_incoming_connections(false);  // also stops searching
+    if (s_dev) {
+      ESP_LOGI(TAG, "pause: disconnecting '%s' (WiFi setup needs the radio)", s_dev->name);
+      uni_hid_device_disconnect(s_dev);
+    }
+  } else {
+    uni_bt_allow_incoming_connections(true);
+  }
+  ESP_LOGI(TAG, "bluetooth %s", s_paused ? "PAUSED for WiFi setup" : "back: press PS to reconnect the controller");
+}
+
+void pad_pause(bool paused) {
+  if (paused == s_paused) return;
+  s_paused = paused;
+  s_pause_reg.callback = apply_pause;
+  btstack_run_loop_execute_on_main_thread(&s_pause_reg);
+}
+
 void pad_set_search(bool on) {
   if (on) uni_bt_start_scanning_and_autoconnect_safe();
   else uni_bt_stop_scanning_safe();

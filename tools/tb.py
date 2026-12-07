@@ -763,8 +763,9 @@ def die(msg: str) -> None:
 
 
 def cmd_wifi(a: argparse.Namespace) -> None:
-    """Give the Tidbyt your WiFi over the USB cable (trusted). Run it in your own Terminal: the password is typed
-    hidden (getpass), sent once over USB, and saved on the Tidbyt only if the join works. Never logged or printed."""
+    """Give the Tidbyt your WiFi over the USB cable (trusted); saved in its NVS only if the join works.
+    Source, first found: TIDBYT_WIFI_SSID / TIDBYT_WIFI_PASSWORD from your shell, then .env (gitignored);
+    otherwise it asks (password typed hidden). The password is never logged or printed."""
     import getpass
     import urllib.request
     base = a.url.rstrip("/")
@@ -785,12 +786,22 @@ def cmd_wifi(a: argparse.Namespace) -> None:
         print("Networks the Tidbyt heard:")
         for i, n in enumerate(nets, 1):
             print(f"  {i}. {n}")
-    ssid = a.ssid or input("WiFi network name (or number from the list): ").strip()
+    env = load_dotenv()  # shell env wins over .env (gitignored)
+    ssid = a.ssid or env.get("TIDBYT_WIFI_SSID", "").strip()
+    pw_env = env.get("TIDBYT_WIFI_PASSWORD")
+    if ssid and not a.ssid:
+        log.info("network from TIDBYT_WIFI_SSID: '%s'", ssid)
+    if not ssid:
+        ssid = input("WiFi network name (or number from the list): ").strip()
     if ssid.isdigit() and nets and 1 <= int(ssid) <= len(nets):
         ssid = nets[int(ssid) - 1]
     if not ssid:
         die("no network name given")
-    pw = getpass.getpass(f"Password for '{ssid}' (hidden; empty for an open network): ")
+    if pw_env is not None and not a.ssid:
+        pw = pw_env
+        log.info("password from TIDBYT_WIFI_PASSWORD (%s, not logged)", "set" if pw else "empty = open network")
+    else:
+        pw = getpass.getpass(f"Password for '{ssid}' (hidden; empty for an open network): ")
     try:
         call("POST", "/api/v1/wifi", {"ssid": ssid, "password": pw})
     except urllib.error.HTTPError as e:

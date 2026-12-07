@@ -20,5 +20,9 @@ void pad_info(pad_info_t* out);  // any task
 // Search for new controllers on/off (any task). Off by default once any controller has paired: a paired one
 // reconnects with PS without searching, and the radio (shared with WiFi) stays free. PAIR CONTROLLER turns it on.
 void pad_set_search(bool on);
+// Bluetooth fully paused (any task): drops the controller and refuses connections. For WiFi setup — the ESP32
+// has one radio, and a DualSense streaming ~700 reports/s starves the setup network (phones can't find it).
+// Off again: paired controllers reconnect with PS.
+void pad_pause(bool paused);
 // Any task: set lightbar colour (remembered across reconnects) and optionally rumble.
 void pad_feedback(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms);

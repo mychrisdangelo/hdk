@@ -149,7 +149,26 @@ Logging: every module logs with its own tag (`main wifi http hooks app ui bt`), 
   4. *Install* — Claude shows the diff and merges the `http` hooks (token as a header) into `~/.claude/settings.json`.
   The repo's `tidbyt-connect` skill is a convenience wrapper; `/connect.md` on the device is the source of truth, so machines that never cloned this repo can join.
 
-### 4b. Security model (pencilled in 2026-12-06 — not built yet)
+### 4a. System model — the Tidbyt is a small OS with apps (user, 2026-12-06)
+
+One picture everything else hangs off; new features say which part they are.
+
+- **Apps** — one on screen at a time, PS opens the menu, ○ backs out:
+  Claude (any number of **sessions**, each a Claude Code session on some machine), Snake, Controller test,
+  Pair controller, WiFi setup (parked, see below).
+- **Services** — always running, apps use them, none of them is an app:
+  - **Connectivity**: the USB tether (bridge on the Mac, trusted) and/or **WiFi** on the saved network. Same HTTP API on both.
+  - **Web server**: the API, plus a **status page** in the browser showing what the device is doing (registered sessions, current app, links). 📌 page to build.
+  - **Storage** (NVS on the ESP32's flash): WiFi network, setup password, "a controller has paired", later per-machine tokens.
+  - **Controllers** (Bluetooth): paired ones reconnect with PS; searching only inside Pair controller.
+- **The radio is one resource** (BT and WiFi share it on the ESP32). One owner rule in one place — not "don't do X while Y" spread around:
+  normal = WiFi station + paired controllers; Pair controller = + BT search; WiFi setup network = WiFi only (BT paused).
+- **Getting the WiFi settings in** — now: from your Mac over USB, `TIDBYT_WIFI_SSID` / `TIDBYT_WIFI_PASSWORD` in your shell or `.env`
+  (gitignored) → `python3 tools/tb.py wifi` → saved in the Tidbyt's storage only if the join works. Never in chat, never logged.
+  Later: the phone hand-off over the setup network (§4c) — **parked**: phones can't reliably see/join it next to a streaming
+  DualSense (shared radio; pausing BT for setup is built but unproven).
+
+ (pencilled in 2026-12-06 — not built yet)
 
 **Idea (user):** a machine connects by proving it can see the physical Tidbyt. The Tidbyt shows a code;
 you give that code to the Claude session that wants to connect. Like Bluetooth/TV pairing.
@@ -458,3 +477,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — Lines 2–3: use Claude's own Bash `description` (already in every hook) instead of the raw command on the session screen; prompts show description + real command. Logged the watchOS-style UX model (underline → ✕ opens a screen → ○ back) under the interactive-screen request.
 - **2026-12-06** — ○ = back everywhere (✕ → STOP CLAUDE? to stop); SNAKE app; WiFi setup built end to end on the device (setup network up, 12 networks scanned, page served). Device crash-looped on the first try (sys_evt stack overflow from the scan handler; internal RAM 5KB) → fixed: scan buffer static, sys_evt 3.5KB, WiFi RX/TX static buffers 16→6, app state + framebuffer in PSRAM → 33KB internal free after BT. Backlog items added: memory budget, other controllers, second Tidbyt on WiFi, WiFi day-2.
 - **2026-12-06** — Hooks are now `curl -sf … || true` command hooks (no extra software; Tidbyt unreachable = silent, no more ECONNREFUSED noise); e2e 18/18 with real Claude Code. PAIR CONTROLLER app; BT search off by default. Planned: one controller per Claude session; Switch / Switch 2 controllers.
+- **2026-12-06** — System model written down (§4a): apps vs services vs the one shared radio. WiFi settings now come from your shell / .env over USB (`tb.py wifi`), saved to NVS on success; the phone setup network is parked (BT starves it; pause-BT-during-setup built, unproven).

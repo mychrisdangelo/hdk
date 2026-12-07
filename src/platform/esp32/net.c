@@ -195,7 +195,7 @@ static void scan_done(void) {
 
 static void close_cb(void* arg) {
   (void)arg;
-  ESP_LOGI(TAG, "joined: closing the setup network");
+  ESP_LOGI(TAG, "%s: closing the setup network", strcmp(s_info.join_state, "ok") ? "10 minutes up" : "joined");
   net_setup(false);
 }
 
@@ -301,6 +301,28 @@ uint32_t net_setup_ip4(void) {
   return esp_netif_get_ip_info(s_ap, &ii) == ESP_OK ? ii.ip.addr : 0;
 }
 
+// One setup password per Tidbyt, made once and kept in NVS: a phone that remembers the network keeps working
+// (a new password each time made phones silently fail with the old one). Never logged; shown on screen only.
+static void setup_password(char* out, size_t n) {
+  nvs_handle_t h;
+  size_t len = n;
+  if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+    if (nvs_get_str(h, "setup_pw", out, &len) == ESP_OK && strlen(out) == 8) {
+      nvs_close(h);
+      return;
+    }
+    for (int i = 0; i < 8; i++) out[i] = (char)('0' + esp_random() % 10);
+    out[8] = 0;
+    esp_err_t e = nvs_set_str(h, "setup_pw", out);
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    ESP_LOGI(TAG, "made this Tidbyt's setup password (kept; not logged): %s", esp_err_to_name(e));
+    return;
+  }
+  for (int i = 0; i < 8; i++) out[i] = (char)('0' + esp_random() % 10);  // NVS unavailable: per-boot fallback
+  out[8] = 0;
+}
+
 void net_setup(bool on) {
   if (on == s_info.setup) {
     if (on) esp_wifi_scan_start(NULL, false);  // asked again: refresh the list
@@ -314,8 +336,7 @@ void net_setup(bool on) {
     // 10^8, and the network only exists while the setup app is open on a Tidbyt in front of you.
     char ssid[33], pass[12];
     snprintf(ssid, sizeof(ssid), "CLAUDE-TIDBYT-%02X%02X", mac[4], mac[5]);
-    for (int i = 0; i < 8; i++) pass[i] = (char)('0' + esp_random() % 10);
-    pass[8] = 0;
+    setup_password(pass, sizeof(pass));
     wifi_config_t ap = {0};
     strncpy((char*)ap.ap.ssid, ssid, sizeof(ap.ap.ssid) - 1);
     ap.ap.ssid_len = (uint8_t)strlen(ssid);
@@ -341,6 +362,8 @@ void net_setup(bool on) {
     s_info.join_state[0] = 0;
     taskEXIT_CRITICAL(&s_mux);
     ESP_LOGI(TAG, "setup network ON: '%s' at http://" IPSTR "/ (password on screen, not logged)", ssid, IP2STR(&ii.ip));
+    esp_timer_stop(s_close);
+    esp_timer_start_once(s_close, 10ULL * 60 * 1000 * 1000);  // controller is paused meanwhile: close by itself
     e = esp_wifi_scan_start(NULL, false);
     if (e != ESP_OK) ESP_LOGW(TAG, "scan start: %s", esp_err_to_name(e));
   } else {
