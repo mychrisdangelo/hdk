@@ -158,8 +158,8 @@ int app_set_focus(app_t* app, const char* host, const char* session_id, const ch
   while (n > 0 && s->focus[n - 1] == ' ') n--;
   s->focus[n] = 0;
   s->updated_ms = now;
-  if (n) LOG_I(TAG, "session %s/%.8s nickname = '%s'", s->host, s->id, s->focus);
-  else LOG_I(TAG, "session %s/%.8s nickname cleared (spinner words again)", s->host, s->id);
+  if (n) LOG_I(TAG, "session %s/%.8s name = '%s'", s->host, s->id, s->focus);
+  else LOG_I(TAG, "session %s/%.8s name cleared (spinner words again)", s->host, s->id);
   return si;
 }
 

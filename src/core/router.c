@@ -4,6 +4,7 @@
 #include "core/router.h"
 #include "core/api_json.h"
 #include "core/auth.h"
+#include "core/names.h"
 #include "core/status_page.h"
 #include "core/app_internal.h"
 #include "core/pairing.h"
@@ -189,18 +190,20 @@ static void handle_tidbyt_name(app_t* app, const http_req_t* req, bool post, fx_
   cJSON_Delete(r);
 }
 
-// POST /api/v1/nickname {"session_id": "...", "nickname": "TESTS"} — what you want to see the session as on the
+// POST /api/v1/name {"session_id": "...", "name": "TESTS"} — the session's NAME: what you want to see it as on the
 // Tidbyt (the big word on its screen); "" clears it (back to the automatic look: spinner word, REPO:BRANCH).
-// /api/v1/focus and "label" are the old names, still accepted.
+// Older spellings still accepted: /api/v1/nickname + "nickname", /api/v1/focus + "label".
+// GET /api/v1/names: the suggested names (core/names.h), for the web page's Suggest list. Not secret: open.
 static void handle_nickname(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   cJSON* root = json_parse_bounded(req->body, req->body_len);
   const cJSON* id = cJSON_GetObjectItemCaseSensitive(root, "session_id");
-  const cJSON* label = cJSON_GetObjectItemCaseSensitive(root, "nickname");
+  const cJSON* label = cJSON_GetObjectItemCaseSensitive(root, "name");
+  if (!cJSON_IsString(label)) label = cJSON_GetObjectItemCaseSensitive(root, "nickname");
   if (!cJSON_IsString(label)) label = cJSON_GetObjectItemCaseSensitive(root, "label");
   if (!cJSON_IsString(id) || !id->valuestring[0] || !cJSON_IsString(label)) {
     cJSON_Delete(root);
-    LOG_W(TAG, "req %u %s: missing session_id or nickname", (unsigned)req->req_id, req->path);
-    reply_error(fx, req->req_id, 400, "need {session_id, nickname}");
+    LOG_W(TAG, "req %u %s: missing session_id or name", (unsigned)req->req_id, req->path);
+    reply_error(fx, req->req_id, 400, "need {session_id, name}");
     return;
   }
   int si = app_set_focus(app, req->host, id->valuestring, label->valuestring, now);
@@ -211,8 +214,9 @@ static void handle_nickname(app_t* app, const http_req_t* req, uint32_t now, fx_
   }
   cJSON* out = cJSON_CreateObject();
   cJSON_AddBoolToObject(out, "ok", true);
-  cJSON_AddStringToObject(out, "nickname", app->sessions[si].focus);
-  cJSON_AddStringToObject(out, "focus", app->sessions[si].focus);  // old name (skills / scripts from before)
+  cJSON_AddStringToObject(out, "name", app->sessions[si].focus);
+  cJSON_AddStringToObject(out, "nickname", app->sessions[si].focus);  // older names (skills / scripts from before)
+  cJSON_AddStringToObject(out, "focus", app->sessions[si].focus);
   cJSON_AddStringToObject(out, "project", app->sessions[si].project);
   cJSON_AddStringToObject(out, "branch", app->sessions[si].branch);
   char* body = cJSON_PrintUnformatted(out);
@@ -311,6 +315,17 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
     fx_push_reply(fx, req->req_id, 200, "text/html; charset=utf-8", html, strlen(html));
     return;
   }
+  if (get && !req->setup_link && !strcmp(req->path, "/api/v1/names")) {  // suggested session names: open, not secret
+    cJSON* r = cJSON_CreateObject();
+    cJSON* arr = cJSON_AddArrayToObject(r, "names");
+    for (int i = 0; arr && i < NAME_SUGGESTION_COUNT; i++) cJSON_AddItemToArray(arr, cJSON_CreateString(NAME_SUGGESTIONS[i]));
+    char* body = cJSON_PrintUnformatted(r);
+    cJSON_Delete(r);
+    LOG_I(TAG, "req %u: %d suggested names", (unsigned)req->req_id, NAME_SUGGESTION_COUNT);
+    if (!body) reply_error(fx, req->req_id, 503, "out of memory");
+    else reply_json(fx, req->req_id, 200, body);
+    return;
+  }
   if (req->setup_link) {  // nothing else is reachable from the setup network
     LOG_W(TAG, "req %u %s %s over the setup network → 403", (unsigned)req->req_id, req->method, req->path);
     reply_error(fx, req->req_id, 403, "only WiFi setup is available on this network: open /setup");
@@ -326,7 +341,9 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   else if (post && !strcmp(req->path, "/hooks/decide")) handle_hook(app, req, true, now, fx);
   else if (post && !strcmp(req->path, "/hooks/next")) handle_next(app, req, now, fx);
   else if (post && !strcmp(req->path, "/api/v1/input")) handle_input(app, req, now, fx);
-  else if (post && (!strcmp(req->path, "/api/v1/nickname") || !strcmp(req->path, "/api/v1/focus"))) handle_nickname(app, req, now, fx);
+  else if (post && (!strcmp(req->path, "/api/v1/name") || !strcmp(req->path, "/api/v1/nickname") ||
+                     !strcmp(req->path, "/api/v1/focus")))
+    handle_nickname(app, req, now, fx);
   else if (get && !strcmp(req->path, "/api/v1/state")) reply_json(fx, req->req_id, 200, api_state_json(app));
   else if (post && !strcmp(req->path, "/api/v1/reset")) {
     app_clear(app, fx);

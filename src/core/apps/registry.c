@@ -6,6 +6,7 @@ static const app_def_t* const APPS[] = {
     &APP_SAVER,
     &APP_COMPUTERS,
     &APP_NETWORK,         &APP_CONTROLLER_SETTINGS, &APP_ABOUT, &APP_WIFI_SETUP, &APP_WIFI_PICK, &APP_WIFI_KEYS,  // WiFi setup: no row (opened from NETWORK/API)
+    &APP_NAME_KEYS, &APP_NAME_LIST,  // naming a session: no row (opened from a session's NAME level)
 };
 #define N_APPS ((int)(sizeof(APPS) / sizeof(APPS[0])))
 
