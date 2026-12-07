@@ -86,8 +86,8 @@ typedef struct {
   uint32_t turn_ms;     // when the current turn started (UserPromptSubmit), for the elapsed timer
   bool stop_requested;  // ○ pressed while working: the session's next hook answers "stop"
   uint8_t stop_outcome; // what happened to the last ○: STOP_NONE / STOP_DONE (Claude stopped) / STOP_TOO_LATE
-  char focus[APP_FOCUS_MAX + 1];  // the session's NICKNAME ("TESTS"), set by you (menu / web page / skill);
-                                  // replaces the spinner word. The field keeps its old name; the API says "nickname".
+  char focus[APP_FOCUS_MAX + 1];  // the session's NAME ("TESTS"), set by you (menu / web page / skill); replaces
+                                  // the spinner word. Field keeps its old name; API "name" (older: "nickname", "focus").
   char branch[32];      // git branch (our SessionStart / UserPromptSubmit hook command adds it), "" unknown
   char title[64];       // Claude Code's own AI title for the session (from its transcript), "" unknown
   char cwd[96];         // working directory, for the web page's session details
@@ -138,10 +138,10 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT, VIEW_WISP } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT, VIEW_WISP, VIEW_NAME_KEYS, VIEW_NAME_LIST } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
 
 // The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
-// ✕ on a session drills into its submenu (OPEN · STOP · MODE · WORD); MODE and WORD drill once more.
+// ✕ on a session drills into its submenu (OPEN · STOP · MODE · NAME); MODE and NAME (MENU_LEVEL_WORD) drill once more.
 // ✕ = choose / drill down, ○ = up one level (from the top: back to the screen you came from).
 typedef enum {
   MENU_NONE = -1,
@@ -152,6 +152,8 @@ typedef enum {
   MENU_SESSION_OPEN, MENU_SESSION_STOP, MENU_SESSION_MODE, MENU_SESSION_WORD,
   // MODE / WORD pickers (arg = index into the list)
   MENU_MODE_PICK, MENU_WORD_PICK,
+  // NAME level: open the letter keyboard / the suggested names (apps/name_pick.c)
+  MENU_WORD_TYPE, MENU_WORD_LIST,
   // NETWORK's submenu (core/apps/network.c): how this Tidbyt is reachable + WiFi on/off, set up, forget
   MENU_NET_STATUS, MENU_NET_WIFI, MENU_NET_CHOOSE, MENU_NET_SETUP, MENU_NET_FORGET,
   // FORGET WIFI? confirm
@@ -224,6 +226,15 @@ typedef struct {
   dustrun_t dustrun;   // the DUSTRUN app (PS menu)
   wisp_t wisp;         // the WISP app (PS menu)
   saver_t saver;       // the SCREENSAVER app (PS menu)
+  // NAME a session on the Tidbyt (apps/name_pick.c): VIEW_NAME_KEYS types one letter by letter, VIEW_NAME_LIST
+  // picks one of the suggested names (core/names.h). Which session by id (its slot could be reused meanwhile).
+  struct {
+    char host[sizeof(((session_t*)0)->host)], id[sizeof(((session_t*)0)->id)];
+    char buf[APP_FOCUS_MAX + 1];  // the keyboard's name so far
+    uint8_t len, kx, ky;
+    bool typed;                   // a key was pressed since the keyboard opened (the hint gives way to the name)
+    int16_t pick;                 // VIEW_NAME_LIST: index into NAME_SUGGESTIONS
+  } name_edit;
   uint32_t now_ms;     // last time the shell gave us (seeds games)
   char hint[32];       // short on-screen tip until hint_until
   uint32_t hint_until;

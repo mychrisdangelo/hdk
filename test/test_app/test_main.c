@@ -4,6 +4,7 @@
 #include "core/api_json.h"
 #include "core/app_internal.h"
 #include "core/jsontrim.h"
+#include "core/names.h"
 #include "core/pairing.h"
 #include "core/ui/text.h"
 
@@ -647,31 +648,38 @@ static void test_mode_pick_current_cancels_and_no_does_not_send_it(void) {
   TEST_ASSERT_EQUAL_STRING("", app.sessions[0].mode_next);
 }
 
-// NICKNAME: pick the big word for the session (or none) from a list: NO NICKNAME, the repo, the branch, words.
-static void test_word_pick_sets_and_clears_the_focus_word(void) {
+// NAME: PICK A NAME · TYPE A NAME · the repo · the branch · NO NAME. The quick picks set it and go back up.
+static void test_name_level_quick_picks_set_and_clear_the_name(void) {
   post("/hooks", "session_start", "mac-a");
   open_session_menu();
   menu_select(MENU_SESSION_WORD, -1);
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL_INT(MENU_LEVEL_WORD, app.menu_level);
-  press(BTN_DOWN, 0);  // HDK - REPO (no branch known: the fixture's hook has none)
-  press(BTN_DOWN, 0);  // TESTS
-  press(BTN_CROSS, 0);
-  TEST_ASSERT_EQUAL_STRING("TESTS", app.sessions[0].focus);
-  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
-  press(BTN_CROSS, 0);  // the cursor stayed on WORD
-  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_WORD, app.menu_level);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(1, items[app_menu_resolve(&app, items, n)].arg);  // opens on the current word
-  app.menu_cursor = 0;  // NO NICKNAME
+  TEST_ASSERT_EQUAL_INT(4, n);  // PICK, TYPE, HDK - REPO (no branch known: the fixture's hook has none), NO NAME
+  TEST_ASSERT_EQUAL_STRING("name:pick", menu_row_id(&items[0]));
+  TEST_ASSERT_EQUAL_STRING("name:type", menu_row_id(&items[1]));
+  TEST_ASSERT_EQUAL_STRING("name:repo", menu_row_id(&items[2]));
+  TEST_ASSERT_EQUAL_STRING("name:none", menu_row_id(&items[3]));
+  TEST_ASSERT_EQUAL_INT(0, app.menu_cursor);  // no name yet: the cursor starts on PICK A NAME
+  render_golden("menu_name_level");
+  app.menu_cursor = 2;  // the repo
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("HDK", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+  press(BTN_CROSS, 0);  // the cursor stayed on NAME
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_WORD, app.menu_level);
+  n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_STRING("name:repo", menu_row_id(&items[app_menu_resolve(&app, items, n)]));  // opens on it
+  app.menu_cursor = 3;  // NO NAME
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL_STRING("", app.sessions[0].focus);
 }
 
-// The repo and the branch (sent by our hook command) are offered as nicknames; picking one names the session
+// The repo and the branch (sent by our hook command) are offered as names; picking one names the session
 // and the list opens on it next time. A later hook without branch / title keeps them.
-static void test_nickname_pick_offers_the_repo_and_the_branch(void) {
+static void test_name_level_offers_the_repo_and_the_branch(void) {
   post_json("/hooks", "{\"session_id\":\"s-br\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"/Users/me/Developer/hdk\","
                       "\"tidbyt_branch\":\"feat/session-tag\",\"tidbyt_title\":\"Tidbyt session tags\"}", "mac-a");
   TEST_ASSERT_EQUAL_STRING("feat/session-tag", app.sessions[0].branch);
@@ -682,10 +690,10 @@ static void test_nickname_pick_offers_the_repo_and_the_branch(void) {
   press(BTN_CROSS, 0);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(3 + 6, n);  // NO NICKNAME, REPO, BRANCH, 6 words
-  TEST_ASSERT_EQUAL_STRING("nickname:branch", menu_row_id(&items[2]));
-  app.menu_cursor = 2;
-  render_golden("menu_nickname_picks");
+  TEST_ASSERT_EQUAL_INT(5, n);  // PICK, TYPE, REPO, BRANCH, NO NAME
+  TEST_ASSERT_EQUAL_STRING("name:branch", menu_row_id(&items[3]));
+  app.menu_cursor = 3;
+  render_golden("menu_name_picks");
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL_STRING("FEAT/SESSION-TAG", app.sessions[0].focus);  // upper case, <= 16
   press(BTN_CROSS, 0);  // back into the list: it opens on BRANCH
@@ -694,6 +702,146 @@ static void test_nickname_pick_offers_the_repo_and_the_branch(void) {
   post_json("/hooks", "{\"session_id\":\"s-br\",\"hook_event_name\":\"Stop\",\"cwd\":\"/Users/me/Developer/hdk\"}", "mac-a");
   TEST_ASSERT_EQUAL_STRING("feat/session-tag", app.sessions[0].branch);
   TEST_ASSERT_EQUAL_STRING("Tidbyt session tags", app.sessions[0].title);
+}
+
+// The suggested names: sorted, unique, A-Z only, short enough for the 2x pick view, ~300, and the old fixed words.
+static void test_suggested_names_are_sorted_unique_and_short(void) {
+  TEST_ASSERT_TRUE(NAME_SUGGESTION_COUNT >= 280 && NAME_SUGGESTION_COUNT <= 340);
+  for (int i = 0; i < NAME_SUGGESTION_COUNT; i++) {
+    const char* w = NAME_SUGGESTIONS[i];
+    size_t len = strlen(w);
+    TEST_ASSERT_TRUE_MESSAGE(len >= 2 && len <= NAME_SUGGESTION_MAX_LEN, w);
+    for (const char* c = w; *c; c++) TEST_ASSERT_TRUE_MESSAGE(*c >= 'A' && *c <= 'Z', w);
+    if (i) TEST_ASSERT_TRUE_MESSAGE(strcmp(NAME_SUGGESTIONS[i - 1], w) < 0, w);  // sorted + unique
+  }
+  const char* old[] = {"TESTS", "DOCS", "BUILD", "REVIEW", "FIX", "DEPLOY"};  // the old NICKNAME words live on here
+  for (int k = 0; k < 6; k++) {
+    bool found = false;
+    for (int i = 0; i < NAME_SUGGESTION_COUNT; i++) found |= !strcmp(NAME_SUGGESTIONS[i], old[k]);
+    TEST_ASSERT_TRUE_MESSAGE(found, old[k]);
+  }
+}
+
+static int name_index(const char* w) {
+  for (int i = 0; i < NAME_SUGGESTION_COUNT; i++)
+    if (!strcmp(NAME_SUGGESTIONS[i], w)) return i;
+  return -1;
+}
+
+static void open_name_picker(menu_kind_t which) {
+  open_session_menu();
+  menu_select(MENU_SESSION_WORD, -1);
+  press(BTN_CROSS, 0);
+  menu_select(which, 0);
+  press(BTN_CROSS, 0);
+}
+
+// PICK A NAME: ↑/↓ one name (wraps), ←/→ and L1/R1 jump a letter (wraps), ✕ names the session, ○ cancels.
+static void test_pick_a_name_browses_jumps_letters_and_picks(void) {
+  post("/hooks", "session_start", "mac-a");
+  open_name_picker(MENU_WORD_LIST);
+  TEST_ASSERT_EQUAL(VIEW_NAME_LIST, app.view);
+  TEST_ASSERT_EQUAL_INT(name_index("HARBOR"), app.name_edit.pick);  // no name: starts at the repo's letter (HDK → H)
+  render_golden("name_list_h");
+  press(BTN_UP, 0);
+  TEST_ASSERT_EQUAL_STRING("GUSTO", NAME_SUGGESTIONS[app.name_edit.pick]);  // the one before
+  press(BTN_R1, 0);
+  TEST_ASSERT_EQUAL_INT(name_index("HARBOR"), app.name_edit.pick);  // next letter's first
+  press(BTN_RIGHT, 0);
+  TEST_ASSERT_EQUAL_STRING("IGLOO", NAME_SUGGESTIONS[app.name_edit.pick]);
+  press(BTN_LEFT, 0);
+  press(BTN_L1, 0);
+  TEST_ASSERT_EQUAL_STRING("GALE", NAME_SUGGESTIONS[app.name_edit.pick]);  // previous letter's first
+  app.name_edit.pick = 0;
+  press(BTN_UP, 0);
+  TEST_ASSERT_EQUAL_INT(NAME_SUGGESTION_COUNT - 1, app.name_edit.pick);  // wraps to the end
+  press(BTN_R1, 0);
+  TEST_ASSERT_EQUAL_INT(0, app.name_edit.pick);  // and the letter jump wraps to A
+  press(BTN_L1, 0);
+  TEST_ASSERT_EQUAL_INT('Z', NAME_SUGGESTIONS[app.name_edit.pick][0]);  // A ← wraps to the first Z
+  TEST_ASSERT_NOT_EQUAL('Z', NAME_SUGGESTIONS[app.name_edit.pick - 1][0]);
+  press(BTN_CIRCLE, 0);  // cancel: back to the NAME level, nothing set
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_WORD, app.menu_level);
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].focus);
+  press(BTN_CROSS, 0);  // PICK A NAME again (the cursor stayed on it)
+  TEST_ASSERT_EQUAL(VIEW_NAME_LIST, app.view);
+  app.name_edit.pick = (int16_t)name_index("NEBULA");
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("NEBULA", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);  // saved: up to the session, like the other picks
+  press(BTN_CROSS, 0);  // NAME again (the cursor stayed on it)
+  menu_select(MENU_WORD_LIST, 0);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_INT(name_index("NEBULA"), app.name_edit.pick);  // reopens on the current name
+  render_golden("name_list_current");
+}
+
+// TYPE A NAME: starts from the current name; ✕ types, □ deletes, OPTIONS or ✓ saves, ○ cancels; ≤ 16 characters.
+static void test_type_a_name_types_deletes_saves_and_cancels(void) {
+  post("/hooks", "session_start", "mac-a");
+  app_set_focus(&app, "mac-a", app.sessions[0].id, "ab", 0);  // "AB"
+  open_name_picker(MENU_WORD_TYPE);
+  TEST_ASSERT_EQUAL(VIEW_NAME_KEYS, app.view);
+  TEST_ASSERT_EQUAL_STRING("AB", app.name_edit.buf);
+  render_golden("name_keys_hint");  // until the first press: how it works
+  press(BTN_RIGHT, 0);  // B
+  press(BTN_RIGHT, 0);  // C
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("ABC", app.name_edit.buf);
+  press(BTN_SQUARE, 0);
+  press(BTN_SQUARE, 0);
+  TEST_ASSERT_EQUAL_STRING("A", app.name_edit.buf);
+  press(BTN_UP, 0);  // wraps to the digits row
+  press(BTN_CROSS, 0);  // 2 (column 2)
+  TEST_ASSERT_EQUAL_STRING("A2", app.name_edit.buf);
+  render_golden("name_keys_typing");
+  press(BTN_CIRCLE, 0);  // cancel: nothing changes
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_WORD, app.menu_level);
+  TEST_ASSERT_EQUAL_STRING("AB", app.sessions[0].focus);
+  press(BTN_CROSS, 0);  // TYPE A NAME again (the cursor stayed on it)
+  TEST_ASSERT_EQUAL(VIEW_NAME_KEYS, app.view);
+  for (int i = 0; i < 20; i++) press(BTN_CROSS, 0);  // types up to the limit
+  TEST_ASSERT_EQUAL_INT(APP_FOCUS_MAX, app.name_edit.len);
+  for (int i = 0; i < 20; i++) press(BTN_SQUARE, 0);
+  TEST_ASSERT_EQUAL_STRING("", app.name_edit.buf);
+  press(BTN_CROSS, 0);  // A
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);  // row 3: UVWXYZ .-✓, column 0 = U
+  press(BTN_RIGHT, 0);
+  press(BTN_RIGHT, 0);  // W
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("AW", app.name_edit.buf);
+  press(BTN_OPTIONS, 0);  // save
+  TEST_ASSERT_EQUAL_STRING("AW", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+  press(BTN_CROSS, 0);  // NAME again
+  menu_select(MENU_WORD_TYPE, 0);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("AW", app.name_edit.buf);
+  press(BTN_SQUARE, 0);
+  press(BTN_SQUARE, 0);
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);
+  press(BTN_LEFT, 0);  // wraps to the last column: the ✓ key
+  press(BTN_CROSS, 0);  // ✓ with nothing typed: back to automatic
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+}
+
+// The session ends while you're naming it: nothing is saved, the menu goes HOME.
+static void test_naming_a_session_that_ends_saves_nothing(void) {
+  post("/hooks", "session_start", "mac-a");
+  open_name_picker(MENU_WORD_LIST);
+  TEST_ASSERT_EQUAL(VIEW_NAME_LIST, app.view);
+  post("/hooks", "session_end", "mac-a");
+  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));  // not re-created by the save
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(MENU_LEVEL_HOME, app.menu_level);
 }
 
 // Home: REPO:BRANCH @ MACHINE - AI TITLE on the third row (ticker).
@@ -1161,7 +1309,30 @@ static void test_nickname_endpoint_and_state_show_nickname_branch_title(void) {
   TEST_ASSERT_NOT_NULL(strstr(st, "\"title\":\"Fix the stutter\""));
   TEST_ASSERT_NOT_NULL(strstr(st, "\"cwd\":\"/u/me/hdk\""));
   TEST_ASSERT_NOT_NULL(strstr(st, "\"seen_s\":"));
+  TEST_ASSERT_NOT_NULL(strstr(st, "\"name\":\"OLD NAME\""));
   free(st);
+  // NAME is the user's word now: /api/v1/name {"name"} (the older endpoints and fields keep working, above)
+  id = post_json("/api/v1/name", "{\"session_id\":\"s-t\",\"name\":\"nebula\"}", "mac-a");
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"name\":\"NEBULA\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"nickname\":\"NEBULA\""));
+  TEST_ASSERT_EQUAL_STRING("NEBULA", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_INT(400, status_of(post_json("/api/v1/name", "{\"session_id\":\"s-t\"}", "mac-a")));
+}
+
+// GET /api/v1/names: the suggested names for the web page, the same list as PICK A NAME. Open (not secret), but
+// never on the WiFi setup network.
+static void test_suggested_names_endpoint(void) {
+  snprintf(app.token, sizeof(app.token), "dev");  // like the device on WiFi: still open without the token
+  uint32_t id = send("GET", "/api/v1/names", NULL, NULL, NULL, false, false);
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  const char* b = body_of(id);
+  TEST_ASSERT_NOT_NULL(strstr(b, "\"names\":[\"ACORN\""));
+  TEST_ASSERT_NOT_NULL(strstr(b, "\"NEBULA\""));
+  int n = 0;
+  for (const char* c = b; *c; c++) n += *c == ',';
+  TEST_ASSERT_EQUAL_INT(NAME_SUGGESTION_COUNT - 1, n);
+  TEST_ASSERT_EQUAL_INT(403, status_of(send("GET", "/api/v1/names", NULL, NULL, NULL, false, true)));
 }
 
 // ================================================================ quiet sessions ("NO NEWS")
@@ -2584,8 +2755,12 @@ int main(void) {
   RUN_TEST(test_circle_on_home_returns_to_the_app_you_came_from);
   RUN_TEST(test_mode_pick_rides_on_the_next_yes);
   RUN_TEST(test_mode_pick_current_cancels_and_no_does_not_send_it);
-  RUN_TEST(test_word_pick_sets_and_clears_the_focus_word);
-  RUN_TEST(test_nickname_pick_offers_the_repo_and_the_branch);
+  RUN_TEST(test_name_level_quick_picks_set_and_clear_the_name);
+  RUN_TEST(test_suggested_names_are_sorted_unique_and_short);
+  RUN_TEST(test_pick_a_name_browses_jumps_letters_and_picks);
+  RUN_TEST(test_type_a_name_types_deletes_saves_and_cancels);
+  RUN_TEST(test_naming_a_session_that_ends_saves_nothing);
+  RUN_TEST(test_name_level_offers_the_repo_and_the_branch);
   RUN_TEST(test_home_shows_repo_branch_and_ai_title);
   RUN_TEST(test_session_ending_under_its_submenu_falls_back_to_home);
   RUN_TEST(test_state_reports_menu_path_and_row);
@@ -2619,6 +2794,7 @@ int main(void) {
   RUN_TEST(test_focus_word_keeps_only_printable_ascii);
   RUN_TEST(test_focus_creates_an_unknown_session);
   RUN_TEST(test_nickname_endpoint_and_state_show_nickname_branch_title);
+  RUN_TEST(test_suggested_names_endpoint);
   // quiet sessions + timers
   RUN_TEST(test_quiet_session_shows_no_news);
   RUN_TEST(test_quiet_is_wrap_safe_and_not_fooled_by_an_earlier_now);

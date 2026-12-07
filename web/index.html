@@ -155,8 +155,9 @@ kbd{font:12px ui-monospace,Menlo,monospace;background:#22222e;border:1px solid v
 
 <section id=s-sessions>
 <h2>Sessions</h2>
-<p class="dim small">Every Claude Code session the Tidbyt knows. Click a nickname to change it: that's what you'll see the session as on the Tidbyt (the big word on its screen, up to 16 letters). With no nickname the Tidbyt shows Claude's spinner word, and under it the repo and branch. Open a session for everything else it knows, including Claude's own title for it.</p>
+<p class="dim small">Every Claude Code session the Tidbyt knows. Give each one a <b>name</b>: that's what you'll see it as on the Tidbyt (the big word on its screen, up to 16 letters). Type one, or press Suggest (or pick from the list as you type) for one of the Tidbyt's ideas; the same list is on the Tidbyt under PS → the session → NAME. With no name the Tidbyt shows Claude's spinner word, and under it the repo and branch. Open a session for everything else it knows, including Claude's own title for it.</p>
 <div id=sessions></div>
+<datalist id=namelist></datalist>
 </section>
 
 <details class=more id=s-more><summary>This Tidbyt · developer API</summary>
@@ -189,7 +190,7 @@ function ago(s){return s<0?'not seen since the Tidbyt started':s<90?'seen just n
 function stName(s){return s.waiting?'needs you':s.status==='tool'?'working':s.status}
 const where=s=>(s.project||'?')+(s.branch?':'+s.branch:'');  // REPO:BRANCH, like the Tidbyt shows it
 function sessRow(s){
-  const r=el('div','sess');const p=el('span','p',where(s));r.append(p);const t=s.nickname||s.focus;if(t)r.append(el('span','chip',t.toUpperCase()));
+  const r=el('div','sess');const p=el('span','p',where(s));r.append(p);const t=s.name||s.nickname||s.focus;if(t)r.append(el('span','chip',t.toUpperCase()));
   r.append(el('span','st '+(s.waiting?'needs':s.status),stName(s)+(s.waiting>1?' ('+s.waiting+')':'')));return r;
 }
 const sameHost=(name,host)=>{const a=name.toLowerCase(),b=(host||'').toLowerCase();return b&&(a===b||a.startsWith(b)||b.startsWith(a))};
@@ -251,15 +252,30 @@ function drawYou(){
     return c});
   pb.replaceChildren(...(ps.length?ps:[el('div','dim small','Nothing waiting.')]));
 }
-// Sessions: each one's NICKNAME (what you want to see it as on the Tidbyt), edited in place, plus everything the Tidbyt
+// Sessions: each one's NAME (what you want to see it as on the Tidbyt), edited in place, plus everything the Tidbyt
 // knows about it. Reads /api/v1/state: this browser connected, or the USB bridge (a trusted link).
 const openSess=new Set(), drafts={}, savedAt={};  // kept across the 2 s refresh: opened details, unsaved typing, "Saved ✓"
 function fmtSeen(s){return s==null?'':s<60?s+' s ago':s<5400?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago'}
-async function setNickname(s,nick,card){
+// The Tidbyt's suggested names (GET /api/v1/names, the same list as PS → session → NAME → PICK A NAME), once.
+let names=[];
+async function loadNames(){
+  if(names.length)return;
+  try{const r=await fetch('/api/v1/names');if(!r.ok)throw new Error('HTTP '+r.status);names=(await r.json()).names||[];
+    $('namelist').replaceChildren(...names.map(n=>{const o=el('option');o.value=n;return o}));
+    console.log('[tidbyt] suggested names:',names.length)}
+  catch(e){console.warn('[tidbyt] suggested names not loaded:',e)}
+}
+// A suggestion no other session uses (and not this one's current name).
+function suggestName(cur){
+  const used=new Set((st&&st.sessions||[]).map(z=>(z.name||z.nickname||z.focus||'').toUpperCase()));
+  const free=names.filter(n=>n!==cur&&!used.has(n));const pool=free.length?free:names;
+  return pool.length?pool[Math.floor(Math.random()*pool.length)]:'';
+}
+async function setName(s,name,card){
   card.querySelectorAll('button,input').forEach(b=>b.disabled=true);
-  const r=await api('/api/v1/nickname',{method:'POST',body:JSON.stringify({session_id:s.session_id,nickname:nick})});
-  console.log('[tidbyt] nickname',s.session_id.slice(0,8),JSON.stringify(nick),'→',r.s,r.b);
-  if(r.s===200){delete drafts[s.session_id];savedAt[s.session_id]=Date.now();const x=st&&st.sessions.find(z=>z.session_id===s.session_id);if(x)x.nickname=x.focus=r.b.nickname}
+  const r=await api('/api/v1/name',{method:'POST',body:JSON.stringify({session_id:s.session_id,name:name})});
+  console.log('[tidbyt] name',s.session_id.slice(0,8),JSON.stringify(name),'→',r.s,r.b);
+  if(r.s===200){delete drafts[s.session_id];savedAt[s.session_id]=Date.now();const x=st&&st.sessions.find(z=>z.session_id===s.session_id);if(x)x.name=x.nickname=x.focus=r.b.name}
   else card.append(el('div','dim small','Not saved: the Tidbyt said '+r.s+(r.b.error?' ('+r.b.error+')':'')));
   if(card.contains(document.activeElement))document.activeElement.blur();
   drawSessions();tick();
@@ -267,24 +283,27 @@ async function setNickname(s,nick,card){
 function drawSessions(){
   const box=$('sessions'),a=document.activeElement;
   if(box.contains(a)&&a.tagName==='INPUT')return;  // never redraw under your typing
-  if(!st){box.replaceChildren(el('div','card dim small',tok||onBridge()?'Loading…':'Connect this browser (under Waiting for you) to see sessions and give them nicknames.'));return}
+  if(!st){box.replaceChildren(el('div','card dim small',tok||onBridge()?'Loading…':'Connect this browser (under Waiting for you) to see sessions and give them names.'));return}
   if(!st.sessions.length){box.replaceChildren(el('div','card dim small','No Claude Code sessions right now.'));return}
+  loadNames();
   box.replaceChildren(...st.sessions.map(s=>{
-    const id=s.session_id,nick=s.nickname||s.focus||'',c=el('div','card sess-card');
-    // line 1: the nickname, editable right here
+    const id=s.session_id,nick=s.name||s.nickname||s.focus||'',c=el('div','card sess-card');
+    // line 1: the name, editable right here (the suggestions drop down as you type)
     const f=el('div','row');f.style.flexWrap='wrap';
-    const inp=el('input');inp.value=drafts[id]??nick;inp.maxLength=16;inp.placeholder='no nickname';inp.setAttribute('aria-label','nickname for '+where(s));
-    inp.title='What you want to see this session as on the Tidbyt. Enter saves, Esc undoes.';
+    const inp=el('input');inp.value=drafts[id]??nick;inp.maxLength=16;inp.placeholder='no name (automatic)';inp.setAttribute('aria-label','name for '+where(s));inp.setAttribute('list','namelist');
+    inp.title='Name: what you want to see this session as on the Tidbyt. Type, or pick a suggestion. Enter saves, Esc undoes.';
     inp.style.cssText='font:700 16px ui-monospace,Menlo,monospace;text-transform:uppercase;background:#0e0e14;color:var(--yel);border:1px solid var(--line);border-radius:7px;padding:7px 10px;width:13em';
     const save=el('button','acc','Save');save.hidden=(drafts[id]??nick)===nick;
     inp.oninput=()=>{drafts[id]=inp.value;save.hidden=inp.value.trim().toUpperCase()===nick};
     inp.onkeydown=e=>{if(e.key==='Enter')save.click();if(e.key==='Escape'){delete drafts[id];inp.value=nick;save.hidden=true;inp.blur()}};
-    save.onclick=()=>setNickname(s,inp.value.trim(),c);
-    f.append(inp,save);
-    if(nick){const b=el('button',null,'Clear');b.title='No nickname: the Tidbyt goes back to the spinner word, with the repo and branch under it';b.onclick=()=>setNickname(s,'',c);f.append(b)}
+    save.onclick=()=>setName(s,inp.value.trim(),c);
+    const sug=el('button',null,'Suggest');sug.title='One of the Tidbyt\'s suggested names (not used by another session); Save keeps it';
+    sug.onclick=()=>{const n=suggestName(inp.value.trim().toUpperCase());if(!n)return;inp.value=drafts[id]=n;save.hidden=n===nick;console.log('[tidbyt] suggested',n,'for',id.slice(0,8))};
+    f.append(inp,save,sug);
+    if(nick){const b=el('button',null,'Clear');b.title='No name: the Tidbyt goes back to the spinner word, with the repo and branch under it';b.onclick=()=>setName(s,'',c);f.append(b)}
     const up=v=>(v||'').slice(0,16).toUpperCase();
-    if(s.project&&up(s.project)!==nick){const b=el('button',null,'Use '+s.project);b.title='The repo as nickname';b.onclick=()=>setNickname(s,s.project,c);f.append(b)}
-    if(s.branch&&up(s.branch)!==nick){const b=el('button',null,'Use '+s.branch);b.title='The git branch as nickname';b.onclick=()=>setNickname(s,s.branch,c);f.append(b)}
+    if(s.project&&up(s.project)!==nick){const b=el('button',null,'Use '+s.project);b.title='The repo as its name';b.onclick=()=>setName(s,s.project,c);f.append(b)}
+    if(s.branch&&up(s.branch)!==nick){const b=el('button',null,'Use '+s.branch);b.title='The git branch as its name';b.onclick=()=>setName(s,s.branch,c);f.append(b)}
     if(Date.now()-(savedAt[id]||0)<2500)f.append(el('span','dim small','Saved ✓ (on the Tidbyt now)'));
     f.append(el('span','st '+(s.waiting?'needs':s.status),stName(s)+(s.waiting>1?' ('+s.waiting+')':'')));
     c.append(f);

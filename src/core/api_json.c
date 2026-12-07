@@ -81,7 +81,8 @@ char* api_state_json(const app_t* app) {
     cJSON_AddStringToObject(o, "detail", s->detail);
     cJSON_AddNumberToObject(o, "subagents", s->subagents);
     cJSON_AddStringToObject(o, "mode", s->mode);
-    cJSON_AddStringToObject(o, "nickname", s->focus);
+    cJSON_AddStringToObject(o, "name", s->focus);
+    cJSON_AddStringToObject(o, "nickname", s->focus);  // older name of "name"
     cJSON_AddStringToObject(o, "focus", s->focus);  // old name of "nickname"
     cJSON_AddStringToObject(o, "branch", s->branch);
     cJSON_AddStringToObject(o, "title", s->title);  // Claude Code's AI title for the session

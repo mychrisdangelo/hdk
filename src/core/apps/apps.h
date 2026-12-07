@@ -34,7 +34,7 @@ typedef struct {
 } app_def_t;
 
 extern const app_def_t APP_CONTROLLER_TEST, APP_PAIR_CONTROLLER, APP_SNAKE, APP_LANDER, APP_DUSTRUN, APP_WISP, APP_SAVER, APP_WIFI_PICK, APP_WIFI_KEYS, APP_COMPUTERS, APP_NETWORK,
-    APP_CONTROLLER_SETTINGS, APP_WIFI_SETUP, APP_ABOUT;
+    APP_CONTROLLER_SETTINGS, APP_WIFI_SETUP, APP_ABOUT, APP_NAME_KEYS, APP_NAME_LIST;
 
 int apps_count(void);
 const app_def_t* apps_at(int i);             // menu order

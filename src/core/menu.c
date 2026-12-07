@@ -1,9 +1,10 @@
 // The PS menu: a stack of levels, all drawn alike (header, three rows, the soft highlight on the selected one).
 //   HOME      every Claude session (one row each), then the apps (apps/registry.c order)
-//   session   OPEN · STOP (while it works) · MODE · NICKNAME
+//   session   OPEN · STOP (while it works) · MODE · NAME
 //   MODE      the permission modes; the pick rides on the session's next YES (a hook can't set it any other way)
-//   NICKNAME  what you want to see the session as: the big word on its screen (instead of the spinner
-//             word): its repo, its branch, a word, or none
+//   NAME      what you want to see the session as: the big word on its screen (instead of the spinner word):
+//             PICK A NAME (~300 suggestions) · TYPE A NAME (letters) · its repo · its branch · NO NAME (automatic)
+//             (MENU_LEVEL_WORD; the two pickers are apps/name_pick.c)
 //   NETWORK   how this Tidbyt is reachable (✕ = details) · WIFI ON/OFF · SET UP WIFI · FORGET WIFI (rows: apps/network.c)
 //   FORGET    FORGET <SSID>? NO (default) / YES
 // ↑/↓ move · ✕ choose / drill down · ○ up one level; on HOME, ○ goes back to the screen you came from.
@@ -16,6 +17,7 @@
 #include "core/app_internal.h"
 #include "core/apps/apps.h"
 #include "core/log.h"
+#include "core/names.h"
 #include "core/ui/widgets.h"
 #include "core/util.h"
 
@@ -24,17 +26,16 @@ static const char* TAG = "menu";
 static const char* const MODE_IDS[] = {"default", "acceptEdits", "plan"};
 static const char* const MODE_LABELS[] = {"DEFAULT", "ACCEPT EDITS", "PLAN"};
 #define N_MODES ((int)(sizeof(MODE_IDS) / sizeof(MODE_IDS[0])))
-// NICKNAME picks: arg 0 = none, 1.. = these, and two from the session itself: its repo and its git branch.
-static const char* const WORDS[] = {"", "TESTS", "DOCS", "BUILD", "REVIEW", "FIX", "DEPLOY"};  // "" = none
-#define N_WORDS ((int)(sizeof(WORDS) / sizeof(WORDS[0])))
+// NAME quick picks (MENU_WORD_PICK): arg 0 = no name, and two from the session itself: its repo and its git branch.
+// (The fixed words that used to be here are in the suggested names now: core/names.h.)
 #define NICK_REPO (-1)
 #define NICK_BRANCH (-2)
 static const char* nick_text(const session_t* s, int arg) {
   if (arg == NICK_REPO) return s->project;
   if (arg == NICK_BRANCH) return s->branch;
-  return arg >= 0 && arg < N_WORDS ? WORDS[arg] : "";
+  return "";
 }
-// The nickname as stored (upper case, ≤ APP_FOCUS_MAX), to compare a pick with the current one.
+// The name as stored (upper case, ≤ APP_FOCUS_MAX), to compare a pick with the current one.
 static bool nick_is(const session_t* s, int arg) {
   const char* t = nick_text(s, arg);
   size_t i = 0;
@@ -91,12 +92,13 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
     case MENU_LEVEL_MODE:
       for (int i = 0; s && i < N_MODES && n < max; i++) out[n++] = (menu_item_t){.kind = MENU_MODE_PICK, .session = si, .arg = i};
       break;
-    case MENU_LEVEL_WORD:
-      for (int i = 0; s && i < N_WORDS && n < max; i++) {
-        out[n++] = (menu_item_t){.kind = MENU_WORD_PICK, .session = si, .arg = i};
-        if (i == 0 && s->project[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_WORD_PICK, .session = si, .arg = NICK_REPO};
-        if (i == 0 && s->branch[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_WORD_PICK, .session = si, .arg = NICK_BRANCH};
-      }
+    case MENU_LEVEL_WORD:  // NAME
+      if (!s) break;
+      if (n < max) out[n++] = (menu_item_t){.kind = MENU_WORD_LIST, .session = si};
+      if (n < max) out[n++] = (menu_item_t){.kind = MENU_WORD_TYPE, .session = si};
+      if (s->project[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_WORD_PICK, .session = si, .arg = NICK_REPO};
+      if (s->branch[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_WORD_PICK, .session = si, .arg = NICK_BRANCH};
+      if (n < max) out[n++] = (menu_item_t){.kind = MENU_WORD_PICK, .session = si, .arg = 0};  // NO NAME
       break;
     case MENU_LEVEL_NETWORK:
     case MENU_LEVEL_FORGET:
@@ -122,14 +124,14 @@ const char* menu_row_id(const menu_item_t* it) {
     case MENU_SESSION_OPEN: return "open";
     case MENU_SESSION_STOP: return "stop";
     case MENU_SESSION_MODE: return "mode";
-    case MENU_SESSION_WORD: return "nickname";
+    case MENU_SESSION_WORD: return "name";
+    case MENU_WORD_LIST: return "name:pick";
+    case MENU_WORD_TYPE: return "name:type";
     case MENU_MODE_PICK:
       snprintf(buf, sizeof(buf), "mode:%s", it->arg >= 0 && it->arg < N_MODES ? MODE_IDS[it->arg] : "?");
       return buf;
     case MENU_WORD_PICK:
-      snprintf(buf, sizeof(buf), "nickname:%s", it->arg == NICK_REPO     ? "repo"
-                                           : it->arg == NICK_BRANCH ? "branch"
-                                           : it->arg > 0 && it->arg < N_WORDS ? WORDS[it->arg] : "none");
+      snprintf(buf, sizeof(buf), "name:%s", it->arg == NICK_REPO ? "repo" : it->arg == NICK_BRANCH ? "branch" : "none");
       return buf;
     case MENU_NET_STATUS: return "net:status";
     case MENU_NET_WIFI: return "net:wifi";
@@ -168,7 +170,7 @@ int app_menu_path(const app_t* app, char (*out)[32], int max) {
       const session_t* s = si >= 0 && si < APP_MAX_SESSIONS ? &app->sessions[si] : NULL;
       snprintf(out[d++], 32, "session:%.23s", s && s->used ? (s->project[0] ? s->project : s->id) : "?");
     } else snprintf(out[d++], 32, "%s", level == MENU_LEVEL_MODE      ? "mode"
-                                         : level == MENU_LEVEL_WORD    ? "nickname"
+                                         : level == MENU_LEVEL_WORD    ? "name"
                                          : level == MENU_LEVEL_NETWORK ? "network"
                                                                        : "forget");
   }
@@ -321,15 +323,19 @@ static void choose(app_t* app, const menu_item_t* it, uint32_t now, fx_list_t* f
       push(app, MENU_LEVEL_MODE, it->session, &want);
       break;
     }
-    case MENU_SESSION_WORD: {
-      menu_item_t want = {.kind = MENU_WORD_PICK, .session = it->session};
-      for (int i = 1; i < N_WORDS; i++)
-        if (!strcmp(s->focus, WORDS[i])) want.arg = i;
-      if (s->focus[0] && s->branch[0] && nick_is(s, NICK_BRANCH)) want.arg = NICK_BRANCH;
-      if (s->focus[0] && s->project[0] && nick_is(s, NICK_REPO)) want.arg = NICK_REPO;
+    case MENU_SESSION_WORD: {  // NAME: the cursor starts on what the name is now (repo / branch), else PICK A NAME
+      menu_item_t want = {.kind = MENU_WORD_LIST, .session = it->session};
+      if (s->focus[0] && s->branch[0] && nick_is(s, NICK_BRANCH)) want = (menu_item_t){.kind = MENU_WORD_PICK, .session = it->session, .arg = NICK_BRANCH};
+      if (s->focus[0] && s->project[0] && nick_is(s, NICK_REPO)) want = (menu_item_t){.kind = MENU_WORD_PICK, .session = it->session, .arg = NICK_REPO};
       push(app, MENU_LEVEL_WORD, it->session, &want);
       break;
     }
+    case MENU_WORD_LIST:
+      name_list_open(app, it->session, now);
+      break;
+    case MENU_WORD_TYPE:
+      name_keys_open(app, it->session, now);
+      break;
     case MENU_MODE_PICK: {
       const char* m = MODE_IDS[it->arg];
       if (!strcmp(s->mode[0] ? s->mode : "default", m)) {
@@ -375,7 +381,7 @@ void menu_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx) {
 // ---------------------------------------------------------------- drawing
 
 static void session_label(const session_t* s, char* label, size_t n) {
-  // NICKNAME - REPO:BRANCH @ MACHINE (nickname and branch when known)
+  // NAME - REPO:BRANCH @ MACHINE (name and branch when known)
   // Pieces appended with a bound (the row scrolls whatever fits; snprintf here trips -Wformat-truncation).
   const char* parts[] = {s->focus, s->focus[0] ? " - " : "", s->project[0] ? s->project : "?", s->branch[0] ? ":" : "",
                          s->branch, " @ ", s->host};
@@ -432,8 +438,8 @@ static void row_look(const app_t* app, const menu_item_t* it, uint32_t now, char
     case MENU_SESSION_WORD:
       *g = GLYPH_SPARK;
       *gc = C_YELLOW;
-      if (s->focus[0]) snprintf(label, n, "NICKNAME %s", s->focus);
-      else snprintf(label, n, "NICKNAME");  // none yet ("- NONE" didn't fit the 64 px row)
+      if (s->focus[0]) snprintf(label, n, "NAME %s", s->focus);
+      else snprintf(label, n, "NAME");  // none yet: automatic
       break;
     case MENU_MODE_PICK: {
       const char* m = MODE_IDS[it->arg];
@@ -449,9 +455,19 @@ static void row_look(const app_t* app, const menu_item_t* it, uint32_t now, char
       *gc = on ? C_GREEN : C_FAINT;
       if (it->arg == NICK_REPO) snprintf(label, n, "%s - REPO", s->project);
       else if (it->arg == NICK_BRANCH) snprintf(label, n, "%s - BRANCH", s->branch);
-      else snprintf(label, n, "%s", it->arg ? WORDS[it->arg] : "NO NICKNAME");
+      else snprintf(label, n, "NO NAME - AUTOMATIC");
       break;
     }
+    case MENU_WORD_LIST:
+      *g = GLYPH_SPARK;
+      *gc = C_YELLOW;
+      snprintf(label, n, "PICK A NAME - %d IDEAS", NAME_SUGGESTION_COUNT);
+      break;
+    case MENU_WORD_TYPE:
+      *g = GLYPH_CHEVRON;
+      *gc = C_YELLOW;
+      snprintf(label, n, "TYPE A NAME");
+      break;
     default: break;
   }
   for (char* c = label; *c; c++) *c = (char)toupper((unsigned char)*c);
@@ -461,7 +477,7 @@ void menu_render(const app_t* app, fb_t* fb, uint32_t now) {
   CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack (one per function: they nest)
   int n = app_menu_items(app, items, APP_MENU_MAX);
   int cur = app_menu_resolve(app, items, n);  // follows the selected item if rows moved
-  // header: ✸ HOME / ✸ <SESSION> / ✸ MODE / ✸ NICKNAME, and how many prompts wait (anywhere)
+  // header: ✸ HOME / ✸ <SESSION> / ✸ MODE / ✸ NAME, and how many prompts wait (anywhere)
   int waiting = app_pending_count(app);
   char w[8] = "";
   if (waiting) snprintf(w, sizeof(w), "%d!", waiting);
@@ -480,7 +496,7 @@ void menu_render(const app_t* app, fb_t* fb, uint32_t now) {
     char title[48];
     const char* who = s->focus[0] ? s->focus : s->project[0] ? s->project : "CLAUDE";
     if (app->menu_level == MENU_LEVEL_SESSION) snprintf(title, sizeof(title), "%s", who);
-    else snprintf(title, sizeof(title), "%s", app->menu_level == MENU_LEVEL_MODE ? "MODE" : "NICKNAME");
+    else snprintf(title, sizeof(title), "%s", app->menu_level == MENU_LEVEL_MODE ? "MODE" : "NAME");
     for (char* c = title; *c; c++) *c = (char)toupper((unsigned char)*c);
     text_draw_clip(fb, 7, 0, title, C_WHITE, 7, right);
   }
