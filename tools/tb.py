@@ -15,6 +15,8 @@ Usage:
   python3 tools/tb.py backup
   python3 tools/tb.py restore --image backups/<file>.bin --yes
   python3 tools/tb.py test    [unit|integration|e2e|device|all]   # e2e = real claude -p (spends tokens)
+  python3 tools/tb.py stack   [--top 5] [--budget B] [--host]       # worst static shell-task stack path
+  python3 tools/tb.py smoke   --url U [--seconds 60]                # post-flash soak: no reboot, floors, frames
   python3 tools/tb.py sim
   python3 tools/tb.py screen  [--host IP | --serial] [--scale 10]  # live 64x32 frame -> logs/screen-*.png
   python3 tools/tb.py health  [--host IP | --serial]
@@ -278,6 +280,66 @@ def cmd_build(a: argparse.Namespace) -> None:
     if elf.exists():
         log.info("firmware: %s (%d KiB)", elf.relative_to(ROOT), elf.stat().st_size // 1024)
     log.info("build OK (env=%s)", a.env)
+    if a.env == DEFAULT_ENV and not a.project:  # static shell-stack estimate: a warning unless --strict
+        ok = stack_check(a.env, top=3, full=False, strict=a.strict)
+        if not ok and a.strict:
+            log.error("build --strict: shell stack estimate over budget (python3 tools/tb.py stack for the paths)")
+            sys.exit(1)
+
+
+def stack_check(env: str, top: int = 5, full: bool = True, strict: bool = False, budget: int | None = None,
+                margin: int = 1024, allowance: int = 0) -> bool:
+    """Worst static shell-task stack path from the device ELF + GCC call graphs (tools/stackcheck.py). Logs the
+    report (also logs/stack-report.txt); returns False when the estimate is over budget. Never raises."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        import stackcheck as sc
+        t0 = time.time()
+        an = sc.analyse(ROOT, env, budget=budget, margin=margin, indirect_allowance=allowance)
+    except Exception as e:  # noqa: BLE001 — a broken analysis must never break a build
+        (log.error if strict else log.warning)("stack check could not run: %s", e)
+        return not strict
+    lines = sc.format_report(an, top=top, full=full)
+    LOG_DIR.mkdir(exist_ok=True)
+    (LOG_DIR / "stack-report.txt").write_text("\n".join(sc.format_report(an, top=10, full=True)) + "\n")
+    for line in lines:
+        (log.info if an.ok else log.warning)("stack: %s", line)
+    log.info("stack check %s in %.1fs (estimate %d of %d B, budget %d; full report logs/stack-report.txt)",
+             "OK" if an.ok else "OVER BUDGET", time.time() - t0, an.estimate, an.stack, an.budget)
+    return an.ok
+
+
+def cmd_stack(a: argparse.Namespace) -> None:
+    """Static worst-case stack of the shell task (the core's task) from the last device build."""
+    elf = ROOT / ".pio" / "build" / a.env / "firmware.elf"
+    if a.build or not elf.exists():
+        log.info("building %s first (the analysis reads its ELF and .ci call graphs)", a.env)
+        run(["pio", "run", "-e", a.env], env=firmware_env())
+    ok = stack_check(a.env, top=a.top, full=True, strict=True, budget=a.budget, margin=a.margin, allowance=a.indirect_allowance)
+    if a.host:
+        stack_host_calibration()
+    sys.exit(0 if ok else 1)
+
+
+def stack_host_calibration() -> None:
+    """Host (clang, sim build) vs device (GCC xtensa) frames for the same core functions: why the sim's measured
+    high-water and the device's differ."""
+    import glob
+    sys.path.insert(0, str(ROOT / "tools"))
+    import stackcheck as sc
+    run(["pio", "run", "-e", "sim"])
+    host = sc.parse_su(glob.glob(str(ROOT / ".pio/build/sim/src/core/**/*.su"), recursive=True))
+    dev: dict[str, int] = {}
+    for d in sc.parse_ci(glob.glob(str(ROOT / ".pio/build" / DEFAULT_ENV / "src/core/**/*.ci"), recursive=True)).values():
+        dev[d["name"]] = max(dev.get(d["name"], 0), d["frame"])
+    common = sorted(set(host) & set(dev))
+    if not common:
+        log.warning("calibration: no common functions (build both: tb.py build && pio run -e sim)")
+        return
+    hs, ds = sum(host[f][0] for f in common), sum(dev[f] for f in common)
+    log.info("calibration: %d core functions: host frames %d B vs xtensa %d B (x%.2f)", len(common), hs, ds, hs / ds)
+    for f in sorted(common, key=lambda f: -(host[f][0] - dev[f]))[:8]:
+        log.info("calibration:   %-28s host %5d  xtensa %5d", f, host[f][0], dev[f])
 
 
 def cmd_flash(a: argparse.Namespace) -> None:
@@ -1020,7 +1082,16 @@ def main() -> None:
     w.set_defaults(fn=cmd_wifi)
     sub.add_parser("deps").set_defaults(fn=cmd_deps)
     b = sub.add_parser("build"); b.add_argument("--env", default=DEFAULT_ENV); b.add_argument("--project")
+    b.add_argument("--strict", action="store_true", help="fail when the shell-stack estimate is over budget")
     b.set_defaults(fn=cmd_build)
+    st = sub.add_parser("stack", help="static worst-case shell-task stack from the device build (ELF + GCC call graphs)")
+    st.add_argument("--env", default=DEFAULT_ENV); st.add_argument("--top", type=int, default=5)
+    st.add_argument("--budget", type=int, help="bytes (default: SHELL_STACK_BYTES - --margin)")
+    st.add_argument("--margin", type=int, default=1024, help="headroom kept for what static analysis can't see")
+    st.add_argument("--indirect-allowance", type=int, default=0, help="bytes charged per unresolved indirect call")
+    st.add_argument("--build", action="store_true", help="rebuild first")
+    st.add_argument("--host", action="store_true", help="also compare host (sim) vs xtensa frames")
+    st.set_defaults(fn=cmd_stack)
     f = sub.add_parser("flash"); f.add_argument("--env", default=DEFAULT_ENV); f.add_argument("--project")
     f.add_argument("--no-backup-check", action="store_true"); f.set_defaults(fn=cmd_flash)
     m = sub.add_parser("monitor"); m.add_argument("--seconds", type=float, default=15)
