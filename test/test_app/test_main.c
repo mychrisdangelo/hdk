@@ -546,15 +546,16 @@ static void test_session_submenu_rows_follow_the_session(void) {
   open_session_menu();
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(3, n);
+  TEST_ASSERT_EQUAL_INT(4, n);
   TEST_ASSERT_EQUAL(MENU_SESSION_OPEN, items[0].kind);
-  TEST_ASSERT_EQUAL(MENU_SESSION_MODE, items[1].kind);
-  TEST_ASSERT_EQUAL(MENU_SESSION_WORD, items[2].kind);
+  TEST_ASSERT_EQUAL(MENU_SESSION_OPEN_BIG, items[1].kind);  // straight into READ (big letters)
+  TEST_ASSERT_EQUAL(MENU_SESSION_MODE, items[2].kind);
+  TEST_ASSERT_EQUAL(MENU_SESSION_WORD, items[3].kind);
   render_golden("claude_session_menu_idle");
   post("/hooks", "user_prompt_submit", "mac-a");  // starts working while the submenu is open: STOP appears
   n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(4, n);
-  TEST_ASSERT_EQUAL(MENU_SESSION_STOP, items[1].kind);
+  TEST_ASSERT_EQUAL_INT(5, n);
+  TEST_ASSERT_EQUAL(MENU_SESSION_STOP, items[2].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION_OPEN, items[app_menu_resolve(&app, items, n)].kind);  // still on OPEN
 }
 
@@ -567,6 +568,7 @@ static void test_circle_climbs_the_menu_one_level_at_a_time(void) {
   int home_cursor = app.menu_cursor;
   press(BTN_CROSS, 0);  // its submenu
   TEST_ASSERT_EQUAL_INT(MENU_LEVEL_SESSION, app.menu_level);
+  press(BTN_DOWN, 0);  // OPEN BIG
   press(BTN_DOWN, 0);  // MODE
   press(BTN_CROSS, 0);  // the MODE picker
   TEST_ASSERT_EQUAL_INT(MENU_LEVEL_MODE, app.menu_level);

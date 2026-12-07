@@ -25,6 +25,12 @@ static inline int text_draw(fb_t* fb, int x, int y, const char* s, rgb_t c) {
 int text_ticker_offset(int text_w, uint32_t now_ms);
 // Static if s fits in w pixels, otherwise scrolls left (see TICKER_*) within [x, x+w).
 void text_ticker(fb_t* fb, int x, int y, int w, const char* s, rgb_t c, uint32_t now_ms);
+// Big letters (ui/bigfont.c): a 5x7 proportional font (real M / W / N; I, 1, punctuation narrow), each pixel drawn
+// sx wide and sy tall (crisp blocks). Height = TEXT_BIG_H * sy; 1 px (× sx) between glyphs. Only pixels with
+// clip_x0 <= px < clip_x1 are drawn. Returns x after the last glyph (and its space).
+#define TEXT_BIG_H 7
+int text_width_big(const char* s, int sx);
+int text_draw_big(fb_t* fb, int x, int y, const char* s, rgb_t c, int sx, int sy, int clip_x0, int clip_x1);
 // 5x5 glyph sprites for controller buttons.
 typedef enum { GLYPH_CROSS, GLYPH_CIRCLE, GLYPH_TRIANGLE, GLYPH_SQUARE, GLYPH_SPARK, GLYPH_CHECK, GLYPH_BANG,
               GLYPH_FF /* ⏵⏵ */, GLYPH_PAUSE /* ⏸ */,

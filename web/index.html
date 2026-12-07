@@ -261,6 +261,10 @@ function drawSessions(){
     const w=el('div','small mono');w.style.marginTop='6px';w.append(el('span',null,where(s)+' @ '+s.host));
     if(s.title)w.append(el('span','dim',' — '+s.title));
     c.append(w);
+    // line 3: what was last said (the Tidbyt's READ view, △): Claude's narration / final message, or your prompt
+    if(s.said){const q=el('div','small');q.style.cssText='margin-top:6px;white-space:pre-wrap';
+      q.append(el('span',s.said_by==='you'?'':'mono',(s.said_by==='you'?'You: ':'Claude: ')+s.said),
+               el('span','dim',s.said_s>=0?' · '+fmtSeen(s.said_s):''));c.append(q)}
     // details: everything else
     const d=el('details');d.open=openSess.has(id);d.ontoggle=()=>d.open?openSess.add(id):openSess.delete(id);
     const sm=el('summary','dim small','Details');sm.style.cursor='pointer';sm.style.marginTop='6px';d.append(sm);

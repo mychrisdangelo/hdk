@@ -39,6 +39,17 @@ ENRICH_SH = (
     "| tr -cd 'A-Za-z0-9 ._,:()/+-' | tr -s ' ' | cut -c1-63); "
     "printf '%s' \"$j\" | sed \"1s|^{|{\\\"tidbyt_branch\\\":\\\"$b\\\",\\\"tidbyt_title\\\":\\\"$a\\\",|\" | "
 )
+# PreToolUse also sends Claude's latest words from the transcript (the narration between tool calls) for the
+# Tidbyt's READ view. Same as tools/tb.py SAY_SH (a test keeps them equal).
+SAY_EVENTS = ("PreToolUse",)
+SAY_SH = (
+    r"""j=$(cat); t=$(printf '%s' "$j" | sed -n 's/.*"transcript_path" *: *"\([^"]*\)".*/\1/p' | head -n 1); """
+    r"""m=$([ -f "$t" ] && tail -c 262144 "$t" | grep '"role":"assistant"' | grep -v '"isSidechain":true' """
+    r"""| grep -E -o '"type":"text","text":"([^"\\]|\\.)*"' | tail -n 1 | cut -c23- """
+    r"""| sed -e 's/"$//' -e 's/\\\\/\//g' -e 's/\\[nrtbf]/ /g' -e 's/\\u[0-9a-fA-F]\{4\}//g' -e 's/\\"/"/g' """
+    r"""| tr -d '\134' | tr '\042' '\047' | tr -s ' ' | cut -c1-300 | sed -e 's/[&|]/\\&/g'); """
+    r"""printf '%s' "$j" | sed "1s|^{|{\"tidbyt_say\":\"$m\",|" | """
+)
 
 
 def log(msg):
@@ -68,6 +79,8 @@ def hooks_config(base, host, token, decide_timeout=300):
         hooks[ev][0]["hooks"][0]["command"] = ENRICH_SH + hooks[ev][0]["hooks"][0]["command"]
     for ev in TOOL_STATUS_EVENTS:
         hooks[ev] = [{"matcher": "*", "hooks": [h("/hooks", 5)]}]
+    for ev in SAY_EVENTS:  # + what Claude last said (see SAY_SH)
+        hooks[ev][0]["hooks"][0]["command"] = SAY_SH + hooks[ev][0]["hooks"][0]["command"]
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [h("/hooks/decide", decide_timeout)]})
     hooks["PermissionRequest"] = [{"matcher": "*", "hooks": [h("/hooks/decide", decide_timeout)]}]
     hooks["Stop"] = [{"hooks": [h("/hooks", 5), next_hook()]}]

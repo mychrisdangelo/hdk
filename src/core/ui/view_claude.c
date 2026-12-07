@@ -5,7 +5,9 @@
 #include <string.h>
 
 #include "core/app_internal.h"
+#include "core/claude/said.h"
 #include "core/ui/widgets.h"
+#include "core/util.h"
 
 static int ordinal(const app_t* app, int si, int* total) {
   int k = 0, pos = 0;
@@ -180,6 +182,12 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
     for (int i = 0; i < s->n_bg && i < HOOK_MAX_BG; i++) shells = shells && (!s->bg[i].type[0] || !strcmp(s->bg[i].type, "shell"));
     snprintf(buf, sizeof(buf), "%d %s%s", s->bg_tasks, shells ? "SHELL" : "TASK", s->bg_tasks == 1 ? "" : "S");
     text_draw(fb, x, 24, buf, C_CYAN);
+    x += text_width(buf);
+  }
+  // △ READ: the big-letter view of what Claude said, bottom right when the footer has room
+  if (x <= 64 - 21 - 3) {
+    ui_role_btn(app, fb, 64 - 21, 24, BTN_TRIANGLE, C_DIM);
+    text_draw(fb, 64 - 15, 24, "READ", C_DIM);
   }
 
 
@@ -198,6 +206,115 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
   // bottom: which session you're on — only when there is more than one
   if (total > 1)
     for (int i = 0; i < total && i < 12; i++) fb_rect(fb, i * 5, 31, 3, 1, i == pos ? C_ORANGE : C_FAINT);
+}
+
+// ---------------------------------------------------------------- READ (△): big letters, full screen
+//   ✽ TESTS              2!    state glyph · nickname / project (tool name while one runs) · waiting prompts
+//   MERGING THE RE…            Claude's latest words: the 5x7 font drawn double height (14 px), scrolling
+//   CLAUDE  12S AGO      1/3   who said it · when · which session
+//   ━━━━━━━━──────────────     how far through the text
+#define READ_SX 1
+#define READ_SY 2
+#define READ_Y 8
+#define READ_GAP 40  // px between the end of the text and its next lap
+
+const char* claude_read_text(const session_t* s, said_by_t* by) {
+  if (s->said[0]) {
+    *by = (said_by_t)s->said_by;
+    return s->said;
+  }
+  *by = SAID_NONE;  // nothing said yet: what it's doing (the header names the tool), cleaned the same way
+  CORE_PSRAM_BSS static char line[APP_SAID_MAX];  // static: small task stack; rendering is single-threaded
+  said_clean(line, sizeof(line), s->detail);
+  return line;
+}
+
+int claude_read_offset(int tw, uint32_t t, int speed) {
+  if (tw <= 64) return 0;  // fits: holds still
+  const uint32_t step_ms = speed <= 0 ? 50 : 25;  // whole frames (FRAME_MS 25): every step shows equally long
+  const uint32_t px = speed >= 2 ? 2 : 1;
+  const uint32_t lap_px = (uint32_t)(tw + READ_GAP);  // after a lap the next copy sits exactly where the text began
+  const uint32_t lap_ms = APP_READ_PAUSE_MS + (lap_px + px - 1) / px * step_ms;
+  uint32_t tt = t % lap_ms;
+  if (tt < APP_READ_PAUSE_MS) return 0;
+  uint32_t off = (tt - APP_READ_PAUSE_MS) / step_ms * px;
+  return off >= lap_px ? 0 : (int)off;
+}
+
+void view_claude_read(const app_t* app, fb_t* fb, uint32_t now) {
+  int si = app->focus_session;
+  if (si < 0 || !app->sessions[si].used) {
+    view_empty(app, fb, now);
+    return;
+  }
+  const session_t* s = &app->sessions[si];
+  int total, pos = ordinal(app, si, &total);
+  bool working = s->status == SESS_THINKING || s->status == SESS_TOOL || s->status == SESS_NEEDS_YOU;
+
+  // header: state glyph · nickname (or project; the tool while one runs) · waiting prompts
+  rgb_t sc = s->status == SESS_NEEDS_YOU ? C_MAGENTA : working ? C_ORANGE : s->status == SESS_DONE ? C_GREEN : C_DIM;
+  if (s->status == SESS_DONE) glyph_draw(fb, 0, 0, GLYPH_CHECK, C_GREEN);
+  else if (working)
+    glyph_draw(fb, 0, 0, s->status == SESS_NEEDS_YOU ? GLYPH_BANG : GLYPH_SPARK, (now / 300) % 2 ? rgb_dim(sc, 55) : sc);
+  else glyph_draw(fb, 0, 0, GLYPH_CHEVRON, C_DIM);
+  int right = 64;
+  int waiting = app_pending_count(app);
+  if (waiting) {
+    char w[16];  // sized for any int: GCC -Wformat-truncation on the device build
+    snprintf(w, sizeof(w), "%d!", waiting > 9 ? 9 : waiting);
+    right -= text_width(w);
+    text_draw(fb, right, 0, w, (now / 500) % 2 ? C_MAGENTA : rgb(120, 20, 90));
+    right -= 3;
+  }
+  const char* label = s->focus[0] ? s->focus : s->project[0] ? s->project : "CLAUDE";
+  if (s->status == SESS_TOOL && s->tool[0] && !s->focus[0]) label = s->tool;
+  text_ticker(fb, 7, 0, right - 7, label, sc, now);
+
+  // the words
+  said_by_t by;
+  const char* text = claude_read_text(s, &by);
+  rgb_t tc = by == SAID_YOU ? C_CYAN : by == SAID_CLAUDE ? C_WHITE : rgb(150, 150, 165);
+  if (!text[0]) {
+    text = "NOTHING SAID YET";
+    tc = C_FAINT;
+  }
+  uint32_t anchor = s->said_ms;
+  if (!anchor || (int32_t)(app->read_since - anchor) > 0) anchor = app->read_since;  // opened / switched later
+  uint32_t since = (int32_t)(now - anchor) > 0 ? now - anchor : 0;
+  if (s->said_ms && (int32_t)(now - s->said_ms) >= 0 && now - s->said_ms < APP_READ_FADE_MS)
+    tc = rgb_dim(tc, (int)((now - s->said_ms) * 100 / APP_READ_FADE_MS));  // new words fade in
+  int tw = text_width_big(text, READ_SX);
+  int off = claude_read_offset(tw, since, app->read_speed);
+  text_draw_big(fb, -off, READ_Y, text, tc, READ_SX, READ_SY, 0, 64);
+  if (tw > 64) text_draw_big(fb, -off + tw + READ_GAP, READ_Y, text, tc, READ_SX, READ_SY, 0, 64);
+
+  // footer: who · when · which session, and how far through the text
+  char foot[48], ago[16];
+  fmt_elapsed(s->said_ms && (int32_t)(now - s->said_ms) > 0 ? now - s->said_ms : 0, ago, sizeof(ago));
+  int fr = 64;
+  if (total > 1) {
+    char n[24];  // sized for any two ints (device -Wformat-truncation)
+    snprintf(n, sizeof(n), "%d/%d", pos + 1, total);
+    fr -= text_width(n);
+    text_draw(fb, fr, 25, n, C_DIM);
+    fr -= 3;
+  }
+  const char* who = by == SAID_YOU ? "YOU" : "CLAUDE";
+  if (by != SAID_NONE) {
+    snprintf(foot, sizeof(foot), "%s %s AGO", who, ago);
+    if (text_width(foot) > fr) snprintf(foot, sizeof(foot), "%s %s", who, ago);  // beside 1/3: no room for AGO
+  } else {
+    snprintf(foot, sizeof(foot), "%s", working ? "WORKING" : s->status == SESS_DONE ? "DONE" : "READY");
+  }
+  rgb_t fc = by == SAID_YOU ? rgb_dim(C_CYAN, 70) : by == SAID_CLAUDE ? rgb_dim(C_ORANGE, 80) : C_DIM;
+  text_draw_clip(fb, 0, 25, foot, fc, 0, fr);
+  fb_rect(fb, 0, 31, 64, 1, C_FAINT);
+  if (tw > 64) {
+    int shown = off + 64 > tw ? tw : off + 64;
+    fb_rect(fb, 0, 31, 64 * shown / tw, 1, by == SAID_YOU ? C_CYAN : C_ORANGE);
+  } else if (tw > 0) {
+    fb_rect(fb, 0, 31, 64, 1, by == SAID_YOU ? C_CYAN : C_ORANGE);
+  }
 }
 
 // Header bar; "+N" on the right when N other prompts are waiting.

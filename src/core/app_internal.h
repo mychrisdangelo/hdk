@@ -76,6 +76,12 @@ void boot_render(const app_t* app, fb_t* fb, uint32_t now);
 
 // ---- ui/view_claude.c (the Claude app's screens)
 void view_claude_home(const app_t* app, fb_t* fb, uint32_t now);
+// READ: the focused session's latest words in big letters, scrolling (△ on its screen). See app->read_mode.
+void view_claude_read(const app_t* app, fb_t* fb, uint32_t now);
+// The READ view's text for a session (cleaned) and who said it (SAID_NONE: a tool / status line, not words).
+const char* claude_read_text(const session_t* s, said_by_t* by);
+// Scroll offset (px) of READ text tw px wide, t ms after it (re)started, at speed 0..2. Pure function of t.
+int claude_read_offset(int tw, uint32_t t, int speed);
 void view_claude_prompt(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now);
 void view_claude_stop(const app_t* app, fb_t* fb, uint32_t now);
 void view_claude_next(const app_t* app, const poll_t* p, fb_t* fb, uint32_t now);

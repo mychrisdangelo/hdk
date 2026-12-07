@@ -63,6 +63,7 @@ void app_init(app_t* app, uint32_t now_ms) {
   memset(app, 0, sizeof(*app));
   app->focus_session = -1;
   app->focus_pending = -1;
+  app->read_speed = 1;  // READ view: normal (40 px/s, 5 letters a second)
   app->focus_poll = -1;
   app->decide_timeout_ms = APP_DEFAULT_DECIDE_TIMEOUT_MS;
   app->boot_ms = now_ms;
@@ -152,7 +153,8 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   } else if (app->view == VIEW_NEXT && app->focus_poll >= 0 && app->polls[app->focus_poll].used) {
     view_claude_next(app, &app->polls[app->focus_poll], fb, now_ms);
   } else {
-    view_claude_home(app, fb, now_ms);
+    if (app->read_mode) view_claude_read(app, fb, now_ms);  // △: the same session, its words in big letters
+    else view_claude_home(app, fb, now_ms);
     overlay_render_hint(app, fb, now_ms);
   }
 }

@@ -38,6 +38,11 @@
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_FOCUS_MAX 16
+// READ view (△ on a session's screen): Claude's latest words in big letters, full screen.
+#define APP_SAID_MAX 256        // cleaned text kept per session (ASCII the panel font can draw)
+#define APP_READ_PAUSE_MS 1500  // the start of the text holds still this long before it scrolls (each lap)
+#define APP_READ_FADE_MS 400    // new text fades in
+typedef enum { SAID_NONE, SAID_CLAUDE, SAID_YOU } said_by_t;
 #define APP_SCAN_MAX 12
 #define APP_MAX_CLIENTS 8       // computers approved on the controller (per-computer tokens)
 #define APP_PAIR_TTL_MS 60000u  // a connect request waits this long for ✕ / ○
@@ -90,6 +95,12 @@ typedef struct {
   char branch[32];      // git branch (our SessionStart / UserPromptSubmit hook command adds it), "" unknown
   char title[64];       // Claude Code's own AI title for the session (from its transcript), "" unknown
   char cwd[96];         // working directory, for the web page's session details
+  // READ view: the latest thing said in this session, cleaned for the panel font (core/claude/said.c).
+  char said[APP_SAID_MAX];  // Claude's narration / final message, or your prompt
+  uint8_t said_by;          // said_by_t
+  uint32_t said_ms;         // when said last changed (the READ view fades it in and scrolls it from the start)
+  uint32_t said_key;        // fingerprint of Claude's latest text from any source: PreToolUse keeps repeating the
+                            // transcript's last text until Claude writes something new (it may be last turn's)
   char mode_next[20];   // MODE picked in the PS menu, not yet applied: rides on the next YES to a permission prompt
   uint32_t created_ms, updated_ms;
 } session_t;
@@ -148,7 +159,8 @@ typedef enum {
   MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET,
   MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_WISP, MENU_APP_SAVER, MENU_APP_ABOUT,
   // a session's submenu
-  MENU_SESSION_OPEN, MENU_SESSION_STOP, MENU_SESSION_MODE, MENU_SESSION_WORD,
+  MENU_SESSION_OPEN, MENU_SESSION_OPEN_BIG /* straight into READ */, MENU_SESSION_STOP, MENU_SESSION_MODE,
+  MENU_SESSION_WORD,
   // MODE / WORD pickers (arg = index into the list)
   MENU_MODE_PICK, MENU_WORD_PICK,
   // NETWORK's submenu (core/apps/network.c): how this Tidbyt is reachable + WiFi on/off, set up, forget
@@ -219,6 +231,11 @@ typedef struct {
   wisp_t wisp;         // the WISP app (PS menu)
   saver_t saver;       // the SCREENSAVER app (PS menu)
   uint32_t now_ms;     // last time the shell gave us (seeds games)
+  // READ view: △ on a session's screen. A way of looking at HOME (not a view of its own), so prompts, the menu and
+  // ○ from apps come back to it. ○ / △ turn it off. read_since restarts the scroll when you open it or change session.
+  bool read_mode;
+  uint8_t read_speed;  // 0 slow · 1 normal · 2 fast (↑ / ↓)
+  uint32_t read_since;
   char hint[32];       // short on-screen tip until hint_until
   uint32_t hint_until;
   char pad_name[32];   // connected controller's name ("" = none); shell keeps it fresh

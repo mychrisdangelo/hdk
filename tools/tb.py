@@ -724,6 +724,20 @@ ENRICH_SH = (
     "| tr -cd 'A-Za-z0-9 ._,:()/+-' | tr -s ' ' | cut -c1-63); "
     "printf '%s' \"$j\" | sed \"1s|^{|{\\\"tidbyt_branch\\\":\\\"$b\\\",\\\"tidbyt_title\\\":\\\"$a\\\",|\" | "
 )
+# PreToolUse also sends what Claude last SAID (the "⏺ Merging the branch…" narration between tool calls): no hook
+# carries it, but Claude Code has already written it to the session transcript as its own line before the tool call.
+# The latest assistant text block in the last 256 KB (not a subagent's), JSON escapes undone (\n → space, \" → '),
+# first 300 bytes, & and | escaped for sed; spliced in as "tidbyt_say". The Tidbyt's READ view (△) shows it big.
+# Plain sh + grep/sed/tr (no python, no git); ~15 ms; nothing there → "" and the hook still posts.
+SAY_EVENTS = ("PreToolUse",)
+SAY_SH = (
+    r"""j=$(cat); t=$(printf '%s' "$j" | sed -n 's/.*"transcript_path" *: *"\([^"]*\)".*/\1/p' | head -n 1); """
+    r"""m=$([ -f "$t" ] && tail -c 262144 "$t" | grep '"role":"assistant"' | grep -v '"isSidechain":true' """
+    r"""| grep -E -o '"type":"text","text":"([^"\\]|\\.)*"' | tail -n 1 | cut -c23- """
+    r"""| sed -e 's/"$//' -e 's/\\\\/\//g' -e 's/\\[nrtbf]/ /g' -e 's/\\u[0-9a-fA-F]\{4\}//g' -e 's/\\"/"/g' """
+    r"""| tr -d '\134' | tr '\042' '\047' | tr -s ' ' | cut -c1-300 | sed -e 's/[&|]/\\&/g'); """
+    r"""printf '%s' "$j" | sed "1s|^{|{\"tidbyt_say\":\"$m\",|" | """
+)
 
 
 def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int = 300) -> dict:
@@ -768,6 +782,8 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
         hooks[ev][0]["hooks"][0]["command"] = ENRICH_SH + hooks[ev][0]["hooks"][0]["command"]
     for ev in TOOL_STATUS_EVENTS:
         hooks[ev] = [{"matcher": "*", "hooks": [h("/hooks", 5)]}]
+    for ev in SAY_EVENTS:  # + what Claude last said (see SAY_SH)
+        hooks[ev][0]["hooks"][0]["command"] = SAY_SH + hooks[ev][0]["hooks"][0]["command"]
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [h("/hooks/decide", decide_timeout)]})
     hooks["PermissionRequest"] = [{"matcher": "*", "hooks": [h("/hooks/decide", decide_timeout)]}]
     hooks["Stop"] = [{"hooks": [h("/hooks", 5), next_hook()]}]

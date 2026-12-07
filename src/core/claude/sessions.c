@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core/app_internal.h"
+#include "core/claude/said.h"
 #include "core/log.h"
 #include "core/padmap.h"
 #include "core/util.h"
@@ -264,6 +265,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     LOG_I(TAG, "session %s/%.8s AI title = '%s'", host, s->id, h->title);
     str_copy(s->title, sizeof(s->title), h->title);
   }
+  said_on_hook(s, h, now);  // the READ view's text: your prompt, Claude's narration / final message
   LOG_I(TAG, "hook %s%s %s/%.8s tool=%s", h->event_name, decide ? " (decide)" : "", host, h->session_id, h->tool_name);
 
   // STOP was confirmed while this session was working: the first hook that can stop Claude does.
@@ -472,10 +474,30 @@ void claude_press_home(app_t* app, button_t b, uint32_t held, uint32_t now, fx_l
   session_t* fs = sessions_focused(app);
   bool working = sessions_working(fs);
   (void)fx;
-  if (b == BTN_CIRCLE) menu_open(app);  // ○ = back, always (never stops Claude)
-  else if (b == BTN_LEFT || b == BTN_L1) sessions_cycle(app, -1);
-  else if (b == BTN_RIGHT || b == BTN_R1) sessions_cycle(app, 1);
-  else if (b == BTN_CROSS) {
+  if (b == BTN_TRIANGLE && fs) {  // △ = READ: Claude's latest words in big letters (and △ again = back)
+    app->read_mode = !app->read_mode;
+    app->read_since = now;
+    LOG_I(TAG, "READ view %s (session %.8s, %u chars said)", app->read_mode ? "on" : "off", fs->id,
+          (unsigned)strlen(fs->said));
+  } else if (b == BTN_CIRCLE && app->read_mode) {  // ○ in READ = back to the normal session screen
+    app->read_mode = false;
+    LOG_I(TAG, "READ view off (○)");
+  } else if (app->read_mode && (b == BTN_UP || b == BTN_DOWN)) {  // ↑ faster · ↓ slower
+    int sp = app->read_speed + (b == BTN_UP ? 1 : -1);
+    app->read_speed = (uint8_t)(sp < 0 ? 0 : sp > 2 ? 2 : sp);
+    static const char* NAMES[] = {"SLOW", "NORMAL", "FAST"};
+    char tip[32];
+    snprintf(tip, sizeof(tip), "SPEED %s", NAMES[app->read_speed]);
+    app_set_hint(app, tip, now);
+    LOG_I(TAG, "READ speed %s", NAMES[app->read_speed]);
+  } else if (b == BTN_CIRCLE) menu_open(app);  // ○ = back, always (never stops Claude)
+  else if (b == BTN_LEFT || b == BTN_L1) {
+    sessions_cycle(app, -1);
+    app->read_since = now;  // READ: the next session's words from the start
+  } else if (b == BTN_RIGHT || b == BTN_R1) {
+    sessions_cycle(app, 1);
+    app->read_since = now;
+  } else if (b == BTN_CROSS) {
     int pi = prompts_oldest(app, app->focus_session);
     if (pi < 0) pi = prompts_oldest(app, -1);
     int poll = prompts_poll_for_session(app, app->focus_session);

@@ -83,6 +83,7 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
     case MENU_LEVEL_SESSION:
       if (!s) break;
       if (n < max) out[n++] = (menu_item_t){.kind = MENU_SESSION_OPEN, .session = si};
+      if (n < max) out[n++] = (menu_item_t){.kind = MENU_SESSION_OPEN_BIG, .session = si};  // READ, big letters
       // STOP only while it works and no stop is on its way (then a confirm screen)
       if (sessions_working(s) && !s->stop_requested && n < max) out[n++] = (menu_item_t){.kind = MENU_SESSION_STOP, .session = si};
       if (n < max) out[n++] = (menu_item_t){.kind = MENU_SESSION_MODE, .session = si};
@@ -120,6 +121,7 @@ const char* menu_row_id(const menu_item_t* it) {
   switch (it->kind) {
     case MENU_SESSION: return "session";
     case MENU_SESSION_OPEN: return "open";
+    case MENU_SESSION_OPEN_BIG: return "open_big";
     case MENU_SESSION_STOP: return "stop";
     case MENU_SESSION_MODE: return "mode";
     case MENU_SESSION_WORD: return "nickname";
@@ -300,11 +302,15 @@ static void choose(app_t* app, const menu_item_t* it, uint32_t now, fx_list_t* f
       push(app, MENU_LEVEL_SESSION, it->session, &open);
       break;
     }
-    case MENU_SESSION_OPEN: {
+    case MENU_SESSION_OPEN:
+    case MENU_SESSION_OPEN_BIG: {  // OPEN: the session screen · OPEN BIG: its words in big letters (READ)
       app->focus_session = it->session;
       app->view = VIEW_HOME;
-      int pi = prompts_oldest(app, it->session);
-      LOG_I(TAG, "menu → session %s/%.8s%s", s->host, s->id, pi >= 0 ? " (has a prompt)" : "");
+      app->read_mode = it->kind == MENU_SESSION_OPEN_BIG;
+      app->read_since = now;
+      int pi = prompts_oldest(app, it->session);  // a waiting prompt still comes first; answering it returns here
+      LOG_I(TAG, "menu → session %s/%.8s%s%s", s->host, s->id, app->read_mode ? " (big)" : "",
+            pi >= 0 ? " (has a prompt)" : "");
       if (pi >= 0) prompts_open(app, pi);
       break;
     }
@@ -419,6 +425,11 @@ static void row_look(const app_t* app, const menu_item_t* it, uint32_t now, char
       else snprintf(label, n, "OPEN");
       break;
     }
+    case MENU_SESSION_OPEN_BIG:
+      *g = GLYPH_CHEVRON;
+      *gc = C_WHITE;
+      snprintf(label, n, "OPEN BIG - WHAT CLAUDE SAYS, BIG LETTERS");
+      break;
     case MENU_SESSION_STOP:
       *gc = C_RED;
       snprintf(label, n, "STOP CLAUDE");

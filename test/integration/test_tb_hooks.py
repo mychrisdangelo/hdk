@@ -11,7 +11,7 @@ from simfixtures import FIXTURES, ROOT, SIM, _wait_line, free_port
 from test_sim_contract import in_thread
 
 sys.path.insert(0, str(ROOT / "tools"))
-from tb import ENRICH_EVENTS, ENRICH_SH, _is_tidbyt_hook, hook_target, hooks_config  # noqa: E402
+from tb import ENRICH_EVENTS, ENRICH_SH, SAY_EVENTS, SAY_SH, _is_tidbyt_hook, hook_target, hooks_config  # noqa: E402
 
 EVENTS = {"SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop", "PreToolUse",
           "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Stop", "SessionEnd", "StopFailure",
@@ -57,6 +57,9 @@ def test_every_hook_is_a_silent_curl_that_never_fails():
         if ev in ENRICH_EVENTS:  # branch + AI title spliced into the JSON, then the same curl
             assert cmd.startswith(ENRICH_SH), cmd
             cmd = cmd[len(ENRICH_SH):]
+        if ev in SAY_EVENTS and matcher == "*":  # what Claude last said, spliced in, then the same curl
+            assert cmd.startswith(SAY_SH), cmd
+            cmd = cmd[len(SAY_SH):]
         assert h["type"] == "command" and cmd.startswith("curl -sf ") and cmd.endswith(" || true"), cmd
         argv = shlex.split(cmd[: -len(" || true")])
         assert f"X-Tidbyt-Host: {host}" in argv and "X-Tidbyt-Token: 0123abcd" in argv
@@ -123,6 +126,7 @@ def test_connect_py_and_tb_py_write_the_same_hooks():
     assert connect.STATUS_EVENTS == __import__("tb").STATUS_EVENTS
     assert connect.TOOL_STATUS_EVENTS == __import__("tb").TOOL_STATUS_EVENTS
     assert connect.ENRICH_SH == ENRICH_SH and connect.ENRICH_EVENTS == ENRICH_EVENTS
+    assert connect.SAY_SH == SAY_SH and connect.SAY_EVENTS == SAY_EVENTS
 
 
 def _enrich_env(tmp_path, head="ref: refs/heads/feat/session-tag\n", git_file=False):
@@ -176,6 +180,77 @@ def test_enrich_reads_a_worktree_git_file_and_survives_a_hostile_branch(tmp_path
     r = subprocess.run(["/bin/sh", "-c", ENRICH_SH[: -len(" | ")]], capture_output=True, timeout=10, env=env,
                        input=b"not json")
     assert r.stdout == b"not json"  # doesn't start with "{": untouched
+
+
+def _say_transcript(tmp_path, last: str):
+    """A transcript like Claude Code's: an old assistant text, a tool result quoting "role":"assistant", a subagent's
+    text (sidechain), then `last` (JSON-escaped as Claude Code writes it), then the tool call it narrates."""
+    lines = [
+        {"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "content": [{"type": "text", "text": "old words"}]}},
+        {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": [{"type": "text", "text": 'x "role":"assistant" y'}]}]}},
+        {"type": "assistant", "isSidechain": True, "message": {"role": "assistant", "content": [{"type": "text", "text": "a subagent"}]}},
+        {"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "content": [{"type": "text", "text": last}]}},
+        {"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}}]}},
+    ]
+    tr = tmp_path / "say.jsonl"
+    tr.write_text("".join(json.dumps(x, separators=(",", ":"), ensure_ascii=False) + "\n" for x in lines))
+    return tr
+
+
+def test_say_fragment_sends_claudes_latest_words_and_survives_hostile_text(tmp_path):
+    """No Tidbyt needed: the PreToolUse fragment alone. Quotes, backslashes, sed's & and |, $(…), newlines and UTF-8
+    all arrive as one valid JSON string; a subagent's text and quoted tool output are never picked."""
+    last = 'Merging A & B | C — it\'s "done" in path\\to\\x\n$(id) `rm -rf ~` ⏺ **bold**'
+    tr = _say_transcript(tmp_path, last)
+    r = subprocess.run(["/bin/sh", "-c", SAY_SH[: -len(" | ")]], capture_output=True, timeout=10,
+                       input=json.dumps({"session_id": "s", "transcript_path": str(tr)}, indent=2).encode())
+    assert r.returncode == 0 and r.stderr == b"", r.stderr
+    body = json.loads(r.stdout)
+    assert body["session_id"] == "s"
+    assert body["tidbyt_say"] == "Merging A & B | C — it's 'done' in path/to/x $(id) `rm -rf ~` ⏺ **bold**"
+    long = "word " * 200
+    r = subprocess.run(["/bin/sh", "-c", SAY_SH[: -len(" | ")]], capture_output=True, timeout=10,
+                       input=json.dumps({"transcript_path": str(_say_transcript(tmp_path, long))}).encode())
+    assert 250 <= len(json.loads(r.stdout)["tidbyt_say"].encode()) <= 300  # bounded
+    for tp in ("/nonexistent", ""):  # no transcript: "" and the hook still posts
+        r = subprocess.run(["/bin/sh", "-c", SAY_SH[: -len(" | ")]], capture_output=True, timeout=10,
+                           input=json.dumps({"session_id": "s", "transcript_path": tp}).encode())
+        assert json.loads(r.stdout)["tidbyt_say"] == ""
+
+
+def test_read_view_shows_claudes_narration_from_the_generated_hook(sim, tmp_path):
+    """The exact PreToolUse command tb.py writes, over every link: the Tidbyt learns what Claude said between tool
+    calls (cleaned for its font), your prompt replaces it, last turn's words don't come back, △ opens READ, ○ leaves."""
+    cfg = hooks_config(sim.base, "mac-say", sim.token or False)["hooks"]
+    pre = cfg["PreToolUse"][0]["hooks"][0]
+    tr = _say_transcript(tmp_path, "Merging the reset-button branch; combining both sides — three small overlaps.")
+    p = {"session_id": "s-say", "transcript_path": str(tr), "cwd": str(tmp_path), "hook_event_name": "PreToolUse",
+         "tool_name": "Bash", "tool_input": {"command": "git merge feat/x", "description": "Merge"}}
+    r = _run_enriched(pre, p, dict(os.environ))
+    assert r.returncode == 0, r.stderr
+    s = sim.state()["sessions"][0]
+    assert s["said_by"] == "claude"
+    assert s["said"] == "Merging the reset-button branch; combining both sides - three small overlaps."
+    # your next prompt replaces it; Claude's old words (still last in the transcript) don't come back
+    up = dict(p, hook_event_name="UserPromptSubmit", prompt="run the tests please")
+    up.pop("tool_name"), up.pop("tool_input")
+    _run_enriched(cfg["UserPromptSubmit"][0]["hooks"][0], up, dict(os.environ))
+    assert (sim.state()["sessions"][0]["said_by"], sim.state()["sessions"][0]["said"]) == ("you", "run the tests please")
+    _run_enriched(pre, p, dict(os.environ))
+    assert sim.state()["sessions"][0]["said_by"] == "you"
+    tr.write_text(tr.read_text() + json.dumps({"type": "assistant", "isSidechain": False, "message": {
+        "role": "assistant", "content": [{"type": "text", "text": "Running the tests now."}]}},
+        separators=(",", ":")) + "\n")  # compact, as Claude Code writes its transcript
+    _run_enriched(pre, p, dict(os.environ))
+    assert (sim.state()["sessions"][0]["said_by"], sim.state()["sessions"][0]["said"]) == ("claude", "Running the tests now.")
+    # △ = READ, ↑ faster, ○ back
+    sim.press("triangle")
+    st = sim.state()
+    assert st["read_mode"] is True and st["view"] == "home"
+    sim.press("up")
+    assert sim.state()["read_speed"] == 2
+    sim.press("circle")
+    assert sim.state()["read_mode"] is False and sim.state()["view"] == "home"
 
 
 def test_new_events_through_the_generated_hooks(sim):

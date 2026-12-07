@@ -46,6 +46,8 @@ char* api_state_json(const app_t* app) {
   cJSON* root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "view", app_view_name(app->view));
   if (app->view == VIEW_ABOUT) cJSON_AddNumberToObject(root, "about_page", app->about_page);
+  cJSON_AddBoolToObject(root, "read_mode", app->read_mode);  // △ READ: home shows the big-letter view
+  cJSON_AddNumberToObject(root, "read_speed", app->read_speed);
   if (app->view == VIEW_MENU) {  // which row is selected (tests / tools drive the menu by name)
     CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack
     int n = app_menu_items(app, items, APP_MENU_MAX);
@@ -86,6 +88,10 @@ char* api_state_json(const app_t* app) {
     cJSON_AddStringToObject(o, "branch", s->branch);
     cJSON_AddStringToObject(o, "title", s->title);  // Claude Code's AI title for the session
     cJSON_AddStringToObject(o, "cwd", s->cwd);
+    // the READ view's text (authed state only: it can be your prompt), who said it, seconds ago
+    cJSON_AddStringToObject(o, "said", s->said);
+    cJSON_AddStringToObject(o, "said_by", s->said_by == SAID_YOU ? "you" : s->said_by == SAID_CLAUDE ? "claude" : "");
+    cJSON_AddNumberToObject(o, "said_s", s->said_ms ? (double)((uint32_t)(app->now_ms - s->said_ms) / 1000u) : -1);
     cJSON_AddNumberToObject(o, "seen_s", (double)((uint32_t)(app->now_ms - s->updated_ms) / 1000u));  // since last hook
     int waiting = 0;
     for (int p = 0; p < APP_MAX_PENDING; p++) waiting += app->pending[p].used && app->pending[p].session == i;

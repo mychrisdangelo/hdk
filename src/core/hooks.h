@@ -24,6 +24,7 @@ typedef enum {
 #define HOOK_MAX_QUESTIONS 4
 #define HOOK_MAX_OPTIONS 4
 #define HOOK_MAX_BG 4  // background_tasks entries kept by name (the count covers them all)
+#define HOOK_SAY_MAX 320  // what Claude said / you typed, as received (the session keeps APP_SAID_MAX of it, cleaned)
 
 // Tools whose allow must echo the tool input as updatedInput, or Claude Code ignores the allow and asks in the
 // terminal anyway (hooks docs, "Tools that require user interaction"). ExitPlanMode is the one that reaches
@@ -53,6 +54,10 @@ typedef struct {
   // and Claude Code's own AI title for the session (its transcript's latest "ai-title"). Empty = not sent.
   char branch[32];
   char title[64];
+  // What was said, longer than detail (the READ view): UserPromptSubmit "prompt" (you), Stop "last_assistant_message"
+  // (Claude's final message), or PreToolUse "tidbyt_say" — Claude's latest text from its transcript (the "⏺ …"
+  // narration between tool calls; Claude Code doesn't put it in any hook), added by our hook command. "" = none.
+  char say[HOOK_SAY_MAX];
   char tool_name[32];
   char detail[160];           // human summary: command / file / prompt / message
   char summary[96];           // Claude's own short description of the tool call (Bash "description"), or ""

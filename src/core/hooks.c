@@ -137,6 +137,7 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
   str_copy(h->cwd, sizeof(h->cwd), jstr(root, "cwd"));
   str_copy(h->branch, sizeof(h->branch), jstr(root, "tidbyt_branch"));
   str_copy(h->title, sizeof(h->title), jstr(root, "tidbyt_title"));
+  str_copy(h->say, sizeof(h->say), jstr(root, "tidbyt_say"));
   str_copy(h->tool_name, sizeof(h->tool_name), jstr(root, "tool_name"));
 
   str_copy(h->permission_mode, sizeof(h->permission_mode), jstr(root, "permission_mode"));
@@ -155,12 +156,18 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
     if (!strcmp(h->tool_name, "AskUserQuestion")) parse_questions(in, h);
   }
   switch (h->kind) {
-    case HOOK_USER_PROMPT_SUBMIT: str_copy(h->detail, sizeof(h->detail), jstr(root, "prompt")); break;
+    case HOOK_USER_PROMPT_SUBMIT:
+      str_copy(h->detail, sizeof(h->detail), jstr(root, "prompt"));
+      str_copy(h->say, sizeof(h->say), jstr(root, "prompt"));
+      break;
     case HOOK_NOTIFICATION:
       str_copy(h->detail, sizeof(h->detail), jstr(root, "message"));
       str_copy(h->notification_type, sizeof(h->notification_type), jstr(root, "notification_type"));
       break;
     case HOOK_STOP:
+      str_copy(h->detail, sizeof(h->detail), jstr(root, "last_assistant_message"));
+      str_copy(h->say, sizeof(h->say), jstr(root, "last_assistant_message"));
+      break;
     case HOOK_SUBAGENT_STOP: str_copy(h->detail, sizeof(h->detail), jstr(root, "last_assistant_message")); break;
     case HOOK_STOP_FAILURE: {  // last_assistant_message is the API error text here ("API Error: Rate limit reached")
       str_copy(h->error, sizeof(h->error), jstr(root, "error"));
