@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include "core/app.h"
+#include "core/frame.h"
 #include "core/jsontrim.h"
 #include "core/log.h"
 #include "core/router.h"
@@ -497,9 +498,18 @@ static void tether_noise_tick(uint32_t t) {
 
 // ---------------------------------------------------------------- terminal screen + keyboard
 
+// Same pacing as the device (core/frame.h): frames on the FRAME_MS grid, rendered at grid time, and the terminal
+// is only rewritten when the frame changed.
+static frame_dedupe_t term_shown;
+
 static void draw_term(uint32_t t) {
   static fb_t fb;
   app_render(&app, &fb, t);
+  static int shown_sessions = -1, shown_pending = -1;  // the footer line shows these
+  bool footer = app_session_count(&app) != shown_sessions || app_pending_count(&app) != shown_pending;
+  if (!frame_dedupe_changed(&term_shown, &fb) && !footer) return;
+  shown_sessions = app_session_count(&app);
+  shown_pending = app_pending_count(&app);
   char out[64 * 16 * 48 + 64];
   size_t o = 0;
   o += (size_t)snprintf(out + o, sizeof(out) - o, "\x1b[H");
@@ -635,7 +645,8 @@ int main(int argc, char** argv) {
     fflush(stdout);
   }
 
-  uint32_t last_draw = 0;
+  frame_pacer_t pacer;
+  frame_pacer_init(&pacer, now_ms());
   while (!quit) {
     struct pollfd pfd[MAX_CONNS + 4];
     int idx[MAX_CONNS + 4], n = 0;
@@ -658,7 +669,7 @@ int main(int argc, char** argv) {
         pfd[n] = (struct pollfd){.fd = conns[i].fd, .events = POLLIN};
         idx[n++] = i;
       }
-    int r = poll(pfd, (nfds_t)n, 33);
+    int r = poll(pfd, (nfds_t)n, term_mode ? (int)frame_pacer_wait_ms(&pacer, now_ms()) : 33);
     if (r < 0 && errno != EINTR) {
       LOG_E(TAG, "poll: %s", strerror(errno));
       break;
@@ -692,10 +703,8 @@ int main(int argc, char** argv) {
     run_effects(&fx);
     simnet_tick(t);
     tether_noise_tick(t);
-    if (term_mode && t - last_draw >= 50) {
-      draw_term(t);
-      last_draw = t;
-    }
+    uint32_t frame_t;
+    if (term_mode && frame_pacer_due(&pacer, t, &frame_t)) draw_term(frame_t);
   }
   LOG_I(TAG, "sim shutting down");
   for (int i = 0; i < MAX_CONNS; i++)

@@ -54,19 +54,22 @@ int text_draw_clip(fb_t* fb, int x, int y, const char* s, rgb_t c, int clip_x0, 
   return x;
 }
 
+int text_ticker_offset(int text_w, uint32_t now_ms) {
+  uint32_t period = (uint32_t)(text_w + TICKER_GAP);  // px per lap
+  uint32_t cycle = TICKER_PAUSE_MS + period * TICKER_STEP_MS;
+  uint32_t t = now_ms % cycle;
+  return t < TICKER_PAUSE_MS ? 0 : (int)((t - TICKER_PAUSE_MS) / TICKER_STEP_MS);
+}
+
 void text_ticker(fb_t* fb, int x, int y, int w, const char* s, rgb_t c, uint32_t now_ms) {
   int tw = text_width(s);
   if (tw <= w) {
     text_draw_clip(fb, x, y, s, c, x, x + w);
     return;
   }
-  const int gap = 12, period = tw + gap;
-  const uint32_t pause_ms = 1000, speed = 20;  // px per second
-  uint32_t cycle = pause_ms + (uint32_t)period * 1000 / speed;
-  uint32_t t = now_ms % cycle;
-  int off = t < pause_ms ? 0 : (int)((t - pause_ms) * speed / 1000);
+  int off = text_ticker_offset(tw, now_ms);
   text_draw_clip(fb, x - off, y, s, c, x, x + w);
-  text_draw_clip(fb, x - off + period, y, s, c, x, x + w);
+  text_draw_clip(fb, x - off + tw + TICKER_GAP, y, s, c, x, x + w);
 }
 
 static const char* GLYPHS[][5] = {
