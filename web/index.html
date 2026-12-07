@@ -105,6 +105,12 @@ details.more{margin-top:40px}details.more>summary{cursor:pointer;font:700 15px u
 <div id=browser></div>
 </section>
 
+<section id=s-sessions>
+<h2>Sessions</h2>
+<p class="dim small">Every Claude Code session the Tidbyt knows. Click a nickname to change it: that's what you'll see the session as on the Tidbyt (the big word on its screen, up to 16 letters). With no nickname the Tidbyt shows Claude's spinner word, and under it the repo and branch. Open a session for everything else it knows, including Claude's own title for it.</p>
+<div id=sessions></div>
+</section>
+
 <details class=more id=s-more><summary>This Tidbyt · developer API</summary>
 <div class=card><div id=device></div>
 <div id=tnamerow class=hide style="margin-top:12px"><div class="row"><label for=tname class=dim>Tidbyt name</label><input id=tname maxlength=12 placeholder="e.g. DESK" autocomplete=off><button id=tnamesave>Save</button><span id=tnamenote class="dim small"></span></div>
@@ -133,8 +139,9 @@ function base(){
 }
 function ago(s){return s<0?'not seen since the Tidbyt started':s<90?'seen just now':s<5400?'seen '+Math.round(s/60)+' min ago':'seen '+Math.round(s/3600)+' h ago'}
 function stName(s){return s.waiting?'needs you':s.status==='tool'?'working':s.status}
+const where=s=>(s.project||'?')+(s.branch?':'+s.branch:'');  // REPO:BRANCH, like the Tidbyt shows it
 function sessRow(s){
-  const r=el('div','sess');const p=el('span','p',s.project||'?');r.append(p);if(s.focus)r.append(el('span','chip',s.focus.toUpperCase()));
+  const r=el('div','sess');const p=el('span','p',where(s));r.append(p);const t=s.nickname||s.focus;if(t)r.append(el('span','chip',t.toUpperCase()));
   r.append(el('span','st '+(s.waiting?'needs':s.status),stName(s)+(s.waiting>1?' ('+s.waiting+')':'')));return r;
 }
 const sameHost=(name,host)=>{const a=name.toLowerCase(),b=(host||'').toLowerCase();return b&&(a===b||a.startsWith(b)||b.startsWith(a))};
@@ -151,7 +158,7 @@ function drawComputers(){
     cards.push(c)});
   const other=home.sessions.filter((s,k)=>!used.has(k));
   if(other.length){const c=el('div','card comp');c.append(el('div','name','Other sessions'),el('div','dim small','from the USB bridge or a developer key'));
-    other.forEach(s=>{const r=sessRow(s);r.querySelector('.p').textContent=(s.project||'?')+' @ '+s.host;c.append(r)});cards.push(c)}
+    other.forEach(s=>{const r=sessRow(s);r.querySelector('.p').textContent=where(s)+' @ '+s.host;c.append(r)});cards.push(c)}
   box.replaceChildren(...(cards.length?cards:[el('div','card dim','No computers yet. Add one below (Add a computer).')]));
   $('comp-note').textContent=home.computers.length&&!tok?'To remove a computer from here, connect this browser first (bottom of the page).':'';
 }
@@ -196,6 +203,60 @@ function drawYou(){
     return c});
   pb.replaceChildren(...(ps.length?ps:[el('div','dim small','Nothing waiting.')]));
 }
+// Sessions: each one's NICKNAME (what you want to see it as on the Tidbyt), edited in place, plus everything the Tidbyt
+// knows about it. Reads /api/v1/state: this browser connected, or the USB bridge (a trusted link).
+const openSess=new Set(), drafts={}, savedAt={};  // kept across the 2 s refresh: opened details, unsaved typing, "Saved ✓"
+function fmtSeen(s){return s==null?'':s<60?s+' s ago':s<5400?Math.round(s/60)+' min ago':Math.round(s/3600)+' h ago'}
+async function setNickname(s,nick,card){
+  card.querySelectorAll('button,input').forEach(b=>b.disabled=true);
+  const r=await api('/api/v1/nickname',{method:'POST',body:JSON.stringify({session_id:s.session_id,nickname:nick})});
+  console.log('[tidbyt] nickname',s.session_id.slice(0,8),JSON.stringify(nick),'→',r.s,r.b);
+  if(r.s===200){delete drafts[s.session_id];savedAt[s.session_id]=Date.now();const x=st&&st.sessions.find(z=>z.session_id===s.session_id);if(x)x.nickname=x.focus=r.b.nickname}
+  else card.append(el('div','dim small','Not saved: the Tidbyt said '+r.s+(r.b.error?' ('+r.b.error+')':'')));
+  if(card.contains(document.activeElement))document.activeElement.blur();
+  drawSessions();tick();
+}
+function drawSessions(){
+  const box=$('sessions'),a=document.activeElement;
+  if(box.contains(a)&&a.tagName==='INPUT')return;  // never redraw under your typing
+  if(!st){box.replaceChildren(el('div','card dim small',tok||onBridge()?'Loading…':'Connect this browser (under Waiting for you) to see sessions and give them nicknames.'));return}
+  if(!st.sessions.length){box.replaceChildren(el('div','card dim small','No Claude Code sessions right now.'));return}
+  box.replaceChildren(...st.sessions.map(s=>{
+    const id=s.session_id,nick=s.nickname||s.focus||'',c=el('div','card sess-card');
+    // line 1: the nickname, editable right here
+    const f=el('div','row');f.style.flexWrap='wrap';
+    const inp=el('input');inp.value=drafts[id]??nick;inp.maxLength=16;inp.placeholder='no nickname';inp.setAttribute('aria-label','nickname for '+where(s));
+    inp.title='What you want to see this session as on the Tidbyt. Enter saves, Esc undoes.';
+    inp.style.cssText='font:700 16px ui-monospace,Menlo,monospace;text-transform:uppercase;background:#0e0e14;color:var(--yel);border:1px solid var(--line);border-radius:7px;padding:7px 10px;width:13em';
+    const save=el('button','acc','Save');save.hidden=(drafts[id]??nick)===nick;
+    inp.oninput=()=>{drafts[id]=inp.value;save.hidden=inp.value.trim().toUpperCase()===nick};
+    inp.onkeydown=e=>{if(e.key==='Enter')save.click();if(e.key==='Escape'){delete drafts[id];inp.value=nick;save.hidden=true;inp.blur()}};
+    save.onclick=()=>setNickname(s,inp.value.trim(),c);
+    f.append(inp,save);
+    if(nick){const b=el('button',null,'Clear');b.title='No nickname: the Tidbyt goes back to the spinner word, with the repo and branch under it';b.onclick=()=>setNickname(s,'',c);f.append(b)}
+    const up=v=>(v||'').slice(0,16).toUpperCase();
+    if(s.project&&up(s.project)!==nick){const b=el('button',null,'Use '+s.project);b.title='The repo as nickname';b.onclick=()=>setNickname(s,s.project,c);f.append(b)}
+    if(s.branch&&up(s.branch)!==nick){const b=el('button',null,'Use '+s.branch);b.title='The git branch as nickname';b.onclick=()=>setNickname(s,s.branch,c);f.append(b)}
+    if(Date.now()-(savedAt[id]||0)<2500)f.append(el('span','dim small','Saved ✓ (on the Tidbyt now)'));
+    f.append(el('span','st '+(s.waiting?'needs':s.status),stName(s)+(s.waiting>1?' ('+s.waiting+')':'')));
+    c.append(f);
+    // line 2: where it runs, Claude's own title
+    const w=el('div','small mono');w.style.marginTop='6px';w.append(el('span',null,where(s)+' @ '+s.host));
+    if(s.title)w.append(el('span','dim',' — '+s.title));
+    c.append(w);
+    // details: everything else
+    const d=el('details');d.open=openSess.has(id);d.ontoggle=()=>d.open?openSess.add(id):openSess.delete(id);
+    const sm=el('summary','dim small','Details');sm.style.cursor='pointer';sm.style.marginTop='6px';d.append(sm);
+    const g=el('div','small');g.style.cssText='display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;margin:8px 0 0';
+    const row=(k,v)=>{if(v===''||v==null)return;g.append(el('span','dim',k),el('span','mono',String(v)))};
+    row('Claude\'s title',s.title||'(not sent yet: it comes with the next prompt)');row('repo',s.project);
+    row('branch',s.branch||'(not sent: older hooks, or not a git repo)');row('folder',s.cwd);row('machine',s.host);
+    row('state',stName(s)+(s.waiting?' · '+s.waiting+' waiting':''));row('now',(s.tool?s.tool+': ':'')+(s.detail||''));
+    row('mode',(s.mode||'?')+(s.mode_next?' → '+s.mode_next+' on the next yes':''));
+    if(s.subagents)row('subagents',s.subagents);if(s.bg_tasks>0)row('background',s.bg_tasks+' task'+(s.bg_tasks>1?'s':''));
+    if(s.error)row('error',s.error);row('last heard',fmtSeen(s.seen_s));row('session id',id);
+    d.append(g);c.append(d);return c}));
+}
 function draw(){
   if(!home)return;
   const m=home.mode.id;
@@ -208,7 +269,7 @@ function draw(){
   const names=[home.unit.host,home.unit.alias].filter(Boolean).join(' · ');
   $('via').textContent=(onBridge()?'You\'re on the USB bridge on this Mac ('+location.host+'). ':'')+(names?'On the network as '+names+'. ':'')+
     (home.unit.alias_taken?'Another Tidbyt answers claude-tidbyt.local: use this one\'s own name. ':'');
-  drawComputers();drawSteps();drawYou();
+  drawComputers();drawSteps();drawYou();drawSessions();
   $('device').replaceChildren(el('div',null,label+' · firmware '+home.version+(home.commit&&home.commit!=='-'?' ('+home.commit+(home.built&&home.built!=='-'?', built '+home.built:'')+')':'')),
     el('div','dim small','WiFi: '+(home.wifi.ip?home.wifi.ip+' on '+home.wifi.ssid:home.wifi.on?'not connected':'off')+(home.unit.host?' · '+home.unit.host:'')),
     el('div','dim small','Controller: '+(home.controller&&home.controller.connected?home.controller.name:'none connected (restart the Tidbyt, then hold PS + Create on a DualSense or the sync button on a Switch pad)')));
@@ -221,7 +282,7 @@ $('tnamesave').onclick=async()=>{
   if(r.s===200)tnameDirty=false;tick()};
 async function tick(){
   try{const h=await api('/api/v1/home');if(h.s===200)home=h.b;
-    if(tok){const s=await api('/api/v1/state');if(s.s===200)st=s.b}
+    if(tok||onBridge()){const s=await api('/api/v1/state');if(s.s===200)st=s.b;else st=null}  // the USB link is trusted
   }catch(e){$('mode').textContent='Tidbyt not reachable…'}
   draw();
 }

@@ -109,7 +109,6 @@ static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_lis
   reply_json(fx, req->req_id, 200, dup_str("{\"ok\":true}"));
 }
 
-// POST /api/v1/focus {"session_id": "...", "label": "TESTS"}  — label "" clears it.
 // GET / POST {"order": "rgb"|"rbg"|"grb"|"gbr"|"brg"|"bgr"} /api/v1/display: this unit's LED colour order (some
 // Gen1 panels are wired differently: orange shows purple, blue shows green). Saved on the device;
 // `tb.py display --order brg` (USB). "brg" = the wires get (blue, red, green) of each pixel.
@@ -159,13 +158,18 @@ static void handle_tidbyt_name(app_t* app, const http_req_t* req, bool post, fx_
   cJSON_Delete(r);
 }
 
-static void handle_focus(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
+// POST /api/v1/nickname {"session_id": "...", "nickname": "TESTS"} — what you want to see the session as on the
+// Tidbyt (the big word on its screen); "" clears it (back to the automatic look: spinner word, REPO:BRANCH).
+// /api/v1/focus and "label" are the old names, still accepted.
+static void handle_nickname(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   cJSON* root = json_parse_bounded(req->body, req->body_len);
   const cJSON* id = cJSON_GetObjectItemCaseSensitive(root, "session_id");
-  const cJSON* label = cJSON_GetObjectItemCaseSensitive(root, "label");
+  const cJSON* label = cJSON_GetObjectItemCaseSensitive(root, "nickname");
+  if (!cJSON_IsString(label)) label = cJSON_GetObjectItemCaseSensitive(root, "label");
   if (!cJSON_IsString(id) || !id->valuestring[0] || !cJSON_IsString(label)) {
     cJSON_Delete(root);
-    reply_error(fx, req->req_id, 400, "need {session_id, label}");
+    LOG_W(TAG, "req %u %s: missing session_id or nickname", (unsigned)req->req_id, req->path);
+    reply_error(fx, req->req_id, 400, "need {session_id, nickname}");
     return;
   }
   int si = app_set_focus(app, req->host, id->valuestring, label->valuestring, now);
@@ -176,8 +180,10 @@ static void handle_focus(app_t* app, const http_req_t* req, uint32_t now, fx_lis
   }
   cJSON* out = cJSON_CreateObject();
   cJSON_AddBoolToObject(out, "ok", true);
-  cJSON_AddStringToObject(out, "focus", app->sessions[si].focus);
+  cJSON_AddStringToObject(out, "nickname", app->sessions[si].focus);
+  cJSON_AddStringToObject(out, "focus", app->sessions[si].focus);  // old name (skills / scripts from before)
   cJSON_AddStringToObject(out, "project", app->sessions[si].project);
+  cJSON_AddStringToObject(out, "branch", app->sessions[si].branch);
   char* body = cJSON_PrintUnformatted(out);
   cJSON_Delete(out);
   reply_json(fx, req->req_id, 200, body);
@@ -289,7 +295,7 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   else if (post && !strcmp(req->path, "/hooks/decide")) handle_hook(app, req, true, now, fx);
   else if (post && !strcmp(req->path, "/hooks/next")) handle_next(app, req, now, fx);
   else if (post && !strcmp(req->path, "/api/v1/input")) handle_input(app, req, now, fx);
-  else if (post && !strcmp(req->path, "/api/v1/focus")) handle_focus(app, req, now, fx);
+  else if (post && (!strcmp(req->path, "/api/v1/nickname") || !strcmp(req->path, "/api/v1/focus"))) handle_nickname(app, req, now, fx);
   else if (get && !strcmp(req->path, "/api/v1/state")) reply_json(fx, req->req_id, 200, api_state_json(app));
   else if (post && !strcmp(req->path, "/api/v1/reset")) {
     app_clear(app, fx);

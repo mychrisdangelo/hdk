@@ -704,6 +704,26 @@ DECIDE_STATUS_MESSAGE = "Waiting on the Tidbyt…"  # Claude Code's spinner text
 # /hooks/next; a reply picked on the Tidbyt comes back as text → printed to stderr + exit 2 → Claude wakes with it.
 # Empty answer / Tidbyt unreachable → exit 0, silent. The device answers first (APP_POLL_TIMEOUT_MS 3500 s).
 NEXT_TIMEOUT = 3600
+# SessionStart / UserPromptSubmit also tell the Tidbyt the git branch and Claude Code's own AI title for the session,
+# so it can show REPO:BRANCH and the title without running a model. Plain sh, nothing installed:
+#   branch: walk up from $CLAUDE_PROJECT_DIR to the .git (a worktree's .git file → its gitdir), read HEAD's
+#           refs/heads/… — no git binary (so never macOS's "install developer tools" popup), "" when detached / none;
+#   title:  the latest "aiTitle" in the last 256 KB of the session transcript (transcript_path from the hook JSON;
+#           Claude Code writes these "ai-title" lines itself; an undocumented format, so "" when it isn't there).
+# Both are reduced to a safe character set, then spliced in as the first JSON members ("tidbyt_branch",
+# "tidbyt_title"); a body that doesn't start with "{" passes through untouched. Anything failing → "" and the hook
+# still posts. The device keeps the last non-empty value.
+ENRICH_EVENTS = ("SessionStart", "UserPromptSubmit")
+ENRICH_SH = (
+    "j=$(cat); d=${CLAUDE_PROJECT_DIR:-$PWD}; "
+    "while [ \"$d\" != / ] && [ ! -e \"$d/.git\" ]; do d=$(dirname \"$d\"); done; "
+    "g=$d/.git; [ -f \"$g\" ] && g=$(sed -n 's/^gitdir: *//p' \"$g\") && case $g in /*) ;; *) g=$d/$g;; esac; "
+    "b=$(sed -n 's|^ref: refs/heads/||p' \"$g/HEAD\" 2>/dev/null | tr -cd 'A-Za-z0-9._/+-' | cut -c1-31); "
+    "t=$(printf '%s' \"$j\" | sed -n 's/.*\"transcript_path\" *: *\"\\([^\"]*\\)\".*/\\1/p' | head -n 1); "
+    "a=$([ -f \"$t\" ] && tail -c 262144 \"$t\" | grep -o '\"aiTitle\":\"[^\"]*\"' | tail -n 1 | cut -d '\"' -f 4 "
+    "| tr -cd 'A-Za-z0-9 ._,:()/+-' | tr -s ' ' | cut -c1-63); "
+    "printf '%s' \"$j\" | sed \"1s|^{|{\\\"tidbyt_branch\\\":\\\"$b\\\",\\\"tidbyt_title\\\":\\\"$a\\\",|\" | "
+)
 
 
 def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int = 300) -> dict:
@@ -744,6 +764,8 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
         return {"type": "command", "command": cmd, "timeout": NEXT_TIMEOUT + 10, "asyncRewake": True}
 
     hooks: dict = {ev: [{"hooks": [h("/hooks", 5)]}] for ev in STATUS_EVENTS}
+    for ev in ENRICH_EVENTS:  # + branch and AI title (see ENRICH_SH)
+        hooks[ev][0]["hooks"][0]["command"] = ENRICH_SH + hooks[ev][0]["hooks"][0]["command"]
     for ev in TOOL_STATUS_EVENTS:
         hooks[ev] = [{"matcher": "*", "hooks": [h("/hooks", 5)]}]
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [h("/hooks/decide", decide_timeout)]})

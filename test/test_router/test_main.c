@@ -231,7 +231,7 @@ static void test_status_page_is_open_and_shallow(void) {
 static void test_status_page_lists_every_endpoint(void) {
   const char* html = status_page();
   static const char* const eps[] = {"/hooks", "/hooks/decide", "/api/v1/health", "/api/v1/state",
-                                    "/api/v1/focus", "/api/v1/input", "/api/v1/screen.ppm", "/api/v1/reset",
+                                    "/api/v1/nickname", "/api/v1/input", "/api/v1/screen.ppm", "/api/v1/reset",
                                     "/api/v1/pair", "No Claude Code sessions yet."};
   for (size_t i = 0; i < sizeof(eps) / sizeof(eps[0]); i++) TEST_ASSERT_NOT_NULL_MESSAGE(strstr(html, eps[i]), eps[i]);
   TEST_ASSERT_NULL(strstr(html, "/mcp"));  // no MCP server any more

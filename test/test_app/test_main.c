@@ -2,6 +2,7 @@
 // Driven like the shells drive it (HTTP through the router, presses, ticks). HTTP API details: test_router.
 #include "../harness.h"
 #include "core/api_json.h"
+#include "core/app_internal.h"
 #include "core/jsontrim.h"
 #include "core/pairing.h"
 
@@ -644,13 +645,14 @@ static void test_mode_pick_current_cancels_and_no_does_not_send_it(void) {
   TEST_ASSERT_EQUAL_STRING("", app.sessions[0].mode_next);
 }
 
-// WORD: pick the big word for the session (or none) from a list.
+// NICKNAME: pick the big word for the session (or none) from a list: NO NICKNAME, the repo, the branch, words.
 static void test_word_pick_sets_and_clears_the_focus_word(void) {
   post("/hooks", "session_start", "mac-a");
   open_session_menu();
   menu_select(MENU_SESSION_WORD, -1);
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL_INT(MENU_LEVEL_WORD, app.menu_level);
+  press(BTN_DOWN, 0);  // HDK - REPO (no branch known: the fixture's hook has none)
   press(BTN_DOWN, 0);  // TESTS
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL_STRING("TESTS", app.sessions[0].focus);
@@ -660,9 +662,44 @@ static void test_word_pick_sets_and_clears_the_focus_word(void) {
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
   TEST_ASSERT_EQUAL_INT(1, items[app_menu_resolve(&app, items, n)].arg);  // opens on the current word
-  app.menu_cursor = 0;  // NO WORD
+  app.menu_cursor = 0;  // NO NICKNAME
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL_STRING("", app.sessions[0].focus);
+}
+
+// The repo and the branch (sent by our hook command) are offered as nicknames; picking one names the session
+// and the list opens on it next time. A later hook without branch / title keeps them.
+static void test_nickname_pick_offers_the_repo_and_the_branch(void) {
+  post_json("/hooks", "{\"session_id\":\"s-br\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"/Users/me/Developer/hdk\","
+                      "\"tidbyt_branch\":\"feat/session-tag\",\"tidbyt_title\":\"Tidbyt session tags\"}", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("feat/session-tag", app.sessions[0].branch);
+  TEST_ASSERT_EQUAL_STRING("Tidbyt session tags", app.sessions[0].title);
+  TEST_ASSERT_EQUAL_STRING("/Users/me/Developer/hdk", app.sessions[0].cwd);
+  open_session_menu();
+  menu_select(MENU_SESSION_WORD, -1);
+  press(BTN_CROSS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(3 + 6, n);  // NO NICKNAME, REPO, BRANCH, 6 words
+  TEST_ASSERT_EQUAL_STRING("nickname:branch", menu_row_id(&items[2]));
+  app.menu_cursor = 2;
+  render_golden("menu_nickname_picks");
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("FEAT/SESSION-TAG", app.sessions[0].focus);  // upper case, <= 16
+  press(BTN_CROSS, 0);  // back into the list: it opens on BRANCH
+  n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(-2, items[app_menu_resolve(&app, items, n)].arg);
+  post_json("/hooks", "{\"session_id\":\"s-br\",\"hook_event_name\":\"Stop\",\"cwd\":\"/Users/me/Developer/hdk\"}", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("feat/session-tag", app.sessions[0].branch);
+  TEST_ASSERT_EQUAL_STRING("Tidbyt session tags", app.sessions[0].title);
+}
+
+// Home: REPO:BRANCH @ MACHINE - AI TITLE on the third row (ticker).
+static void test_home_shows_repo_branch_and_ai_title(void) {
+  post_json("/hooks", "{\"session_id\":\"s-br\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"/Users/me/Developer/hdk\","
+                      "\"tidbyt_branch\":\"main\",\"tidbyt_title\":\"Session tags\"}", "mac-a");
+  app.view = VIEW_HOME;
+  render_golden("claude_home_repo_branch_title");
 }
 
 // A session ending while you're in its submenu: the menu falls back to HOME, never a stale slot.
@@ -1102,6 +1139,27 @@ static void test_focus_creates_an_unknown_session(void) {
   TEST_ASSERT_EQUAL_STRING("mac-z", app.sessions[0].host);
   post_json("/api/v1/focus", "{\"session_id\":\"abc-124\",\"label\":\"x\"}", NULL);
   TEST_ASSERT_EQUAL_STRING("local", app.sessions[1].host);  // no host header
+}
+
+// /api/v1/nickname is the new name ({"nickname"}; /api/v1/focus + "label" still work); the reply and /api/v1/state
+// carry nickname + branch + title.
+static void test_nickname_endpoint_and_state_show_nickname_branch_title(void) {
+  post_json("/hooks", "{\"session_id\":\"s-t\",\"hook_event_name\":\"UserPromptSubmit\",\"cwd\":\"/u/me/hdk\","
+                      "\"prompt\":\"go\",\"tidbyt_branch\":\"main\",\"tidbyt_title\":\"Fix the stutter\"}", "mac-a");
+  uint32_t id = post_json("/api/v1/nickname", "{\"session_id\":\"s-t\",\"nickname\":\"stutter\"}", "mac-a");
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"nickname\":\"STUTTER\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"branch\":\"main\""));
+  id = post_json("/api/v1/nickname", "{\"session_id\":\"s-t\",\"label\":\"old name\"}", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("OLD NAME", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_INT(400, status_of(post_json("/api/v1/nickname", "{\"session_id\":\"s-t\"}", "mac-a")));
+  char* st = api_state_json(&app);
+  TEST_ASSERT_NOT_NULL(strstr(st, "\"nickname\":\"OLD NAME\""));
+  TEST_ASSERT_NOT_NULL(strstr(st, "\"branch\":\"main\""));
+  TEST_ASSERT_NOT_NULL(strstr(st, "\"title\":\"Fix the stutter\""));
+  TEST_ASSERT_NOT_NULL(strstr(st, "\"cwd\":\"/u/me/hdk\""));
+  TEST_ASSERT_NOT_NULL(strstr(st, "\"seen_s\":"));
+  free(st);
 }
 
 // ================================================================ quiet sessions ("NO NEWS")
@@ -2361,6 +2419,8 @@ int main(void) {
   RUN_TEST(test_mode_pick_rides_on_the_next_yes);
   RUN_TEST(test_mode_pick_current_cancels_and_no_does_not_send_it);
   RUN_TEST(test_word_pick_sets_and_clears_the_focus_word);
+  RUN_TEST(test_nickname_pick_offers_the_repo_and_the_branch);
+  RUN_TEST(test_home_shows_repo_branch_and_ai_title);
   RUN_TEST(test_session_ending_under_its_submenu_falls_back_to_home);
   RUN_TEST(test_state_reports_menu_path_and_row);
   RUN_TEST(test_controller_test_keeps_every_button_but_ps);
@@ -2392,6 +2452,7 @@ int main(void) {
   RUN_TEST(test_focus_word_replaces_the_spinner_word);
   RUN_TEST(test_focus_word_keeps_only_printable_ascii);
   RUN_TEST(test_focus_creates_an_unknown_session);
+  RUN_TEST(test_nickname_endpoint_and_state_show_nickname_branch_title);
   // quiet sessions + timers
   RUN_TEST(test_quiet_session_shows_no_news);
   RUN_TEST(test_quiet_is_wrap_safe_and_not_fooled_by_an_earlier_now);
