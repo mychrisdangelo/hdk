@@ -54,7 +54,12 @@ void boot_render(const app_t* app, fb_t* fb, uint32_t now) {
   char n[8];
   snprintf(n, sizeof(n), "%d", left);
   text_draw(fb, 63 - text_width(n), 1, n, C_YELLOW);
-  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC", C_WHITE, now);
+  char how[128];  // no controller to hand? the web page's Remote drives everything
+  if (app->net_ip[0])
+    snprintf(how, sizeof(how), "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC   NO CONTROLLER? OPEN HTTP://%s",
+             app->net_ip);
+  else snprintf(how, sizeof(how), "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC");
+  text_ticker(fb, 0, 9, 64, how, C_WHITE, now);
   char press[24];
   snprintf(press, sizeof(press), "OR PRESS %s", ui_role_name(app, BTN_PS));
   text_draw(fb, 0, 17, press, C_DIM);

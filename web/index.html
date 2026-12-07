@@ -35,6 +35,19 @@ ul.what{margin:6px 0 10px;padding-left:20px}ul.what li{margin:5px 0;color:#d2d2d
 .code{font:800 40px ui-monospace,Menlo,monospace;letter-spacing:10px;color:var(--yel);margin:8px 0}
 details.more{margin-top:40px}details.more>summary{cursor:pointer;font:700 15px ui-monospace,Menlo,monospace;color:var(--dim)}
 .hide{display:none}
+/* Remote (s-remote): a controller on the page, beside a big copy of the live screen */
+.remote{display:flex;gap:22px;flex-wrap:wrap;align-items:center}
+#bigled{width:min(100%,384px);aspect-ratio:2/1;image-rendering:pixelated;border-radius:8px;background:#050507;border:1px solid var(--line)}
+.pad{flex:1;min-width:290px;max-width:430px;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+.pad button{touch-action:manipulation;-webkit-tap-highlight-color:transparent;min-width:52px;min-height:52px;padding:4px 6px;line-height:1.1}
+.pad button.on{background:var(--or);color:#111}.pad button.on .role{color:#111}
+.pad .role{display:block;font-size:9px;letter-spacing:.08em;color:var(--dim);font-weight:600}
+.pad .sh{display:flex;gap:6px}.pad .sh .grow{flex:1}
+.pad .body{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px}
+.pad .g3{display:grid;grid-template-columns:repeat(3,54px);grid-template-rows:repeat(3,54px);gap:4px}
+.pad .face button{border-radius:50%;font-size:17px}.pad .mid{display:flex;flex-direction:column;gap:6px}
+.pad .mid button{min-height:40px;font-size:12px}
+kbd{font:12px ui-monospace,Menlo,monospace;background:#22222e;border:1px solid var(--line);border-radius:4px;padding:0 5px}
 @media(max-width:700px){#led{margin-left:0}}
 </style></head><body>
 <header><span class=logo><b>✷</b> Claude Tidbyt</span><span id=unit>TIDBYT</span><span id=ver></span><span id=pill class="pill none">…</span><canvas id=led width=512 height=256 title="the Tidbyt's screen"></canvas></header>
@@ -42,6 +55,24 @@ details.more{margin-top:40px}details.more>summary{cursor:pointer;font:700 15px u
 
 <p id=mode class=dim>Connecting to the Tidbyt…</p>
 <p id=via class="dim small"></p>
+
+<section id=s-remote class=hide>
+<h2>Remote <span class="dim small">· drive the Tidbyt from here, no controller needed</span></h2>
+<div class=remote>
+<canvas id=bigled width=512 height=256 title="the Tidbyt's screen"></canvas>
+<div class=pad id=rpad>
+ <div class=sh><button data-b=l2>L2</button><button data-b=l1>L1</button><span class=grow></span><button data-b=r1>R1</button><button data-b=r2>R2</button></div>
+ <div class=body>
+  <div class=g3><span></span><button data-b=up aria-label=up>▲</button><span></span><button data-b=left aria-label=left>◀</button><span></span><button data-b=right aria-label=right>▶</button><span></span><button data-b=down aria-label=down>▼</button><span></span></div>
+  <div class=mid><button data-b=create>CREATE</button><button data-b=ps>PS</button><button data-b=options>OPTIONS</button></div>
+  <div class="g3 face"><span></span><button data-pos=top></button><span></span><button data-pos=left></button><span></span><button data-pos=right></button><span></span><button data-pos=bottom></button><span></span></div>
+ </div>
+</div>
+</div>
+<p class="dim small" id=rhint></p>
+<p class="dim small hide" id=rlock>Connect this browser (<a href="#s-you">below</a>) to drive the Tidbyt from here. Over the USB cable it works straight away.</p>
+<p class=small id=rnote></p>
+</section>
 
 <section id=s-computers>
 <h2><span class=n>1</span> Computers using this Tidbyt</h2>
@@ -301,7 +332,7 @@ async function tick(){
   try{const h=await api('/api/v1/home');if(h.s===200)home=h.b;
     if(tok||onBridge()){const s=await api('/api/v1/state');if(s.s===200)st=s.b;else st=null}  // the USB link is trusted
   }catch(e){$('mode').textContent='Tidbyt not reachable…'}
-  draw();
+  draw();remoteDraw();
 }
 async function startPair(){
   const name='Browser '+(navigator.platform||'');
@@ -329,20 +360,74 @@ document.querySelectorAll('button.copy').forEach(b=>b.onclick=()=>{const t=$(b.d
 const cv=$('led'),cx=cv.getContext('2d');
 function dots(px){cx.fillStyle='#050507';cx.fillRect(0,0,512,256);
   for(let y=0;y<32;y++)for(let x=0;x<64;x++){const i=(y*64+x)*3,r=px[i],g=px[i+1],b=px[i+2],on=r+g+b>24;
-    cx.fillStyle=on?`rgb(${r},${g},${b})`:'#16161e';cx.beginPath();cx.arc(x*8+4,y*8+4,on?3.4:2.6,0,7);cx.fill()}}
+    cx.fillStyle=on?`rgb(${r},${g},${b})`:'#16161e';cx.beginPath();cx.arc(x*8+4,y*8+4,on?3.4:2.6,0,7);cx.fill()}
+  const bl=$('bigled');if(bl)bl.getContext('2d').drawImage(cv,0,0)}
 const demo=new Image(),demoPx=new Uint8Array(64*32*3);  // a real Tidbyt frame (a permission prompt), 437 B PNG
 demo.onload=()=>{const c=document.createElement('canvas');c.width=64;c.height=32;const x=c.getContext('2d');x.drawImage(demo,0,0);
   const d=x.getImageData(0,0,64,32).data;for(let i=0;i<2048;i++){demoPx[i*3]=d[i*4];demoPx[i*3+1]=d[i*4+1];demoPx[i*3+2]=d[i*4+2]}led()};
 demo.src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAABfElEQVR42u1Xy00EMQydM3fOnLhwoAFqoAAoYqmAhqiICvZIC8tIkSzznv3GCcNnV7GijNexPX7P8Ui73F3dnvVa2uP08g4K6OwDp82ShdsR7JxE+ITvXTggq0B4ap8sT0jTZp4YADC0CSAkD9hi8oSd8xQ7NtiBDECR+7Dub3UgLE6wuDkDxXu8zwyc91doyj+Q4/FjXU0Bo1lA8Z6QBHx8Hs4viuHY0B+TCp0L4jy8h4omQsQGGETRgol6B3YEcKEdgBnI9Ky4ro5V7rTIkwKY8qdyOLyuy3Tbi/7+Z68/BNrbw3p87JfAzEkUVIQakiLI4sw6toNRQA/+9Q4LAGHOKoAuXsc6oAFU+vDbAMKXZTPAPlnn61d9ypRBeX47+b0tOzLdy83DEyim8xHbfVST68d7270yAgDsWfVQVmjPdpa14rYYTAcGpjyj31gEAN7umWacPwggO6p0AICFAEIMO3fAz8PmFQqLFvOQdWB8Bi7h3/3mmt/qPeUTwGLoujE7nMQAAAAASUVORK5CYII=';
-let ledBusy=false,ledAt=0;
+let ledBusy=false,ledAt=0,ledAgain=false;
+function ledNow(){ledAt=0;if(ledBusy)ledAgain=true;else led()}  // right after a Remote press
 async function led(){
   if(document.hidden)return;
-  if(!tok){dots(demoPx);cv.title='example frame: connect this browser to see the Tidbyt live';return}
+  if(!tok&&!onBridge()){dots(demoPx);cv.title='example frame: connect this browser to see the Tidbyt live';return}  // USB: trusted
   if(ledBusy||performance.now()-ledAt<1000)return;ledBusy=true;ledAt=performance.now();
-  try{const r=await fetch('/api/v1/screen.ppm',{headers:{'X-Tidbyt-Token':tok}});
+  try{const r=await fetch('/api/v1/screen.ppm',{headers:tok?{'X-Tidbyt-Token':tok}:{}});
     if(r.ok){const b=new Uint8Array(await r.arrayBuffer());let n=0,o=0;while(n<3&&o<b.length)if(b[o++]===10)n++;  // P6\n64 32\n255\n
       dots(b.subarray(o));cv.title='the Tidbyt right now (live)'}}
-  catch(e){}ledBusy=false}
+  catch(e){}ledBusy=false;if(ledAgain){ledAgain=false;setTimeout(ledNow,0)}}
+// Remote (s-remote): drive the Tidbyt without a controller. POST /api/v1/input {button, action} by ROLE:
+// "down" presses and holds, "hold" every 250 ms while it stays down, "up" lets go (core/router.c handle_input; the
+// Tidbyt lets go by itself if the page goes quiet). Face buttons sit where the controller in use has them and carry
+// its names (home.controller.remote); PlayStation names until a controller has been used.
+const RKEYS={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'left',ArrowRight:'right',Enter:'cross',x:'cross',Escape:'circle',
+  Backspace:'circle',z:'circle',m:'ps',o:'options',c:'create',a:'square',s:'triangle',q:'l1',w:'r1','1':'l2','3':'r2'};
+const RROLE={cross:'YES',circle:'BACK',ps:'MENU'}, rDown={}, rUpAt={};
+const canDrive=()=>!!tok||onBridge();
+async function rSend(b,action){
+  try{const r=await api('/api/v1/input',{method:'POST',body:JSON.stringify({button:b,action})});
+    if(r.s===200){if(action!=='hold')$('rnote').textContent='';return true}
+    $('rnote').textContent=r.s===401?'This browser isn’t connected to the Tidbyt any more: connect it again below.'
+      :r.s===403?'Not available on the WiFi setup network.':((r.b&&r.b.error)||('The Tidbyt said '+r.s));
+  }catch(e){$('rnote').textContent='Tidbyt not reachable.'}
+  return false}
+function rMark(b,on){document.querySelectorAll('#rpad [data-b="'+b+'"]').forEach(e=>e.classList.toggle('on',on))}
+function rPress(b){
+  if(!b||!canDrive()||rDown[b]||performance.now()-(rUpAt[b]||0)<60)return;  // already down / a bounce
+  rMark(b,true);rDown[b]=setInterval(()=>rSend(b,'hold'),250);
+  rSend(b,'down').then(()=>{ledNow();setTimeout(ledNow,400)});
+}
+function rRelease(b){
+  if(!rDown[b])return;clearInterval(rDown[b]);delete rDown[b];rUpAt[b]=performance.now();rMark(b,false);rSend(b,'up');
+}
+const rpad=$('rpad');
+rpad.addEventListener('pointerdown',e=>{const t=e.target.closest('button[data-b]');if(!t)return;e.preventDefault();
+  try{t.setPointerCapture(e.pointerId)}catch(_){}rPress(t.dataset.b)});
+['pointerup','pointercancel','lostpointercapture'].forEach(n=>rpad.addEventListener(n,e=>{const t=e.target.closest&&e.target.closest('button[data-b]');if(t)rRelease(t.dataset.b)}));
+rpad.addEventListener('contextmenu',e=>e.preventDefault());  // a long press on a phone holds, it doesn't open a menu
+const rKey=e=>{if(e.metaKey||e.ctrlKey||e.altKey||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))return null;
+  if($('s-remote').classList.contains('hide')||!canDrive())return null;return RKEYS[e.key]||RKEYS[e.key.toLowerCase()]||null};
+document.addEventListener('keydown',e=>{const b=rKey(e);if(!b)return;e.preventDefault();if(!e.repeat)rPress(b)});
+document.addEventListener('keyup',e=>{const b=rKey(e);if(b)rRelease(b)});
+window.addEventListener('blur',()=>Object.keys(rDown).forEach(rRelease));  // tabbed away: let everything go
+function remoteDraw(){
+  if(!home)return;
+  $('s-remote').classList.remove('hide');
+  const ok=canDrive();$('rpad').style.opacity=ok?'':'.35';$('rlock').classList.toggle('hide',ok);
+  const rm=(home.controller||{}).remote||{}, nm=rm.names||{},
+    face=rm.face||{bottom:'cross',right:'circle',left:'square',top:'triangle'},
+    def={cross:'✕',circle:'○',square:'□',triangle:'△',ps:'PS',options:'OPTIONS',create:'CREATE',l1:'L1',r1:'R1',l2:'L2',r2:'R2'},
+    name=b=>nm[b]||def[b];
+  document.querySelectorAll('#rpad [data-pos]').forEach(t=>{const b=face[t.dataset.pos];if(!b||rDown[t.dataset.b])return;t.dataset.b=b});
+  document.querySelectorAll('#rpad button[data-b]').forEach(t=>{const b=t.dataset.b;if(!def[b])return;
+    const txt=name(b)+(RROLE[b]||'');if(t.dataset.txt===txt)return;t.dataset.txt=txt;
+    t.replaceChildren(document.createTextNode(name(b)));if(RROLE[b])t.append(el('span','role',RROLE[b]))});
+  const h=$('rhint');if(h.dataset.txt!==name('square')+name('triangle')+name('ps')){h.dataset.txt=name('square')+name('triangle')+name('ps');
+    h.replaceChildren('Keys: ',el('kbd',null,'arrows'),' move · ',el('kbd',null,'Enter'),' yes ('+name('cross')+') · ',el('kbd',null,'Esc'),' back ('+name('circle')+') · ',
+      el('kbd',null,'M'),' menu ('+name('ps')+') · ',el('kbd',null,'O'),' '+name('options')+' · ',el('kbd',null,'A'),' '+name('square')+' · ',el('kbd',null,'S'),' '+name('triangle')+
+      ' · ',el('kbd',null,'Q'),el('kbd',null,'W'),' '+name('l1')+' '+name('r1')+' · ',el('kbd',null,'1'),el('kbd',null,'3'),' '+name('l2')+' '+name('r2')+
+      '. Hold a button (or key) to hold it, e.g. thrust in the games.')}
+}
 setInterval(led,250);led();tick();setInterval(tick,2000);
 </script>
 <script>

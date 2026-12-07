@@ -987,7 +987,7 @@ static void draw_title_word(fb_t* fb, int x, int y, uint32_t now) {
 }
 
 void prism_render(const prism_t* g, fb_t* fb, uint32_t now, bool prompt_waiting, prism_labels_t labels) {
-  char l1[24], l3[96];
+  char l1[24], l3[160];  // the title help line is ~130 characters
   fb_clear(fb);
   draw_stars(g, fb);
   draw_rock(g, fb);
@@ -1013,7 +1013,7 @@ void prism_render(const prism_t* g, fb_t* fb, uint32_t now, bool prompt_waiting,
   switch (g->state) {
     case PRISM_TITLE: {
       snprintf(l3, sizeof(l3), "HOLD %s TO FIRE - CATCH SHARDS WHEN THEY SHOW YOUR COLOUR: RED POWER, GREEN SPREAD, "
-               "BLUE SPEED - %s FLARES A FULL PRISM%s", fire_name, flare_name, g->best ? "" : "");
+               "BLUE SPEED - %s FLARES A FULL PRISM", fire_name, flare_name);
       int w = 60, h = 23, x = 2, y = PRISM_FIELD_Y + 1;
       fb_rect(fb, x, y, w, h, C_RULE);
       fb_rect(fb, x + 1, y + 1, w - 2, h - 2, rgb(0, 0, 0));

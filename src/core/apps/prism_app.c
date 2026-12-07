@@ -37,12 +37,11 @@ static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
 }
 
 static void tick(app_t* app, uint32_t now, fx_list_t* fx) {
-  // Hold to move / fire: held roles (through the face layout) and the left stick. Keyboard / API presses pulse.
-  uint32_t held = 0;
+  // Hold to move / fire: held roles (the controller through its face layout, or the web Remote's press-and-hold)
+  // and the left stick. Keyboard / single API presses pulse.
+  uint32_t held = app_held_roles(app, now);  // the controller's + the web Remote's
   int lx = 0, ly = 0;
   if (app->pad.connected) {
-    pad_kind_t k = app_pad_kind(app);
-    held = padmap_to_roles(k, app_face_layout(app, k), app->pad.buttons);
     lx = app->pad.lx;
     ly = app->pad.ly;
   }
