@@ -690,6 +690,19 @@ static void test_state_reports_menu_path_and_row(void) {
   cJSON_Delete(r);
 }
 
+// The shell hands the controller state in through app_set_pad: the name only counts while connected.
+static void test_set_pad_keeps_the_name_only_while_connected(void) {
+  pad_state_t st = {.connected = true, .kind = PAD_KIND_SWITCH_PRO, .battery = 200};
+  app_set_pad(&app, &st, "Pro Controller", 120);
+  TEST_ASSERT_EQUAL_STRING("Pro Controller", app.pad_name);
+  TEST_ASSERT_EQUAL(PAD_KIND_SWITCH_PRO, app_pad_kind(&app));
+  TEST_ASSERT_EQUAL_UINT32(120, app.pad_hz);
+  st.connected = false;
+  app_set_pad(&app, &st, "Pro Controller", 0);
+  TEST_ASSERT_EQUAL_STRING("", app.pad_name);
+  TEST_ASSERT_EQUAL(PAD_KIND_SWITCH_PRO, app_pad_kind(&app));  // labels keep the last kind
+}
+
 static void test_controller_test_keeps_every_button_but_ps(void) {
   press(BTN_CREATE, 0);  // Create toggles it too
   TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
@@ -1501,6 +1514,7 @@ int main(void) {
   RUN_TEST(test_menu_cursor_moves_wraps_and_remembers_the_session);
   RUN_TEST(test_menu_selection_follows_its_item_when_rows_move);
   RUN_TEST(test_menu_survives_a_session_ending_under_the_cursor);
+  RUN_TEST(test_set_pad_keeps_the_name_only_while_connected);
   RUN_TEST(test_home_menu_has_no_stop_row_only_sessions_and_apps);
   RUN_TEST(test_session_submenu_rows_follow_the_session);
   RUN_TEST(test_circle_climbs_the_menu_one_level_at_a_time);

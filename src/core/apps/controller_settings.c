@@ -6,6 +6,7 @@
 #include "core/apps/apps.h"
 #include "core/log.h"
 #include "core/ui/widgets.h"
+#include "core/util.h"
 
 static const char* TAG = "app.padset";
 
@@ -25,6 +26,15 @@ void app_set_face_layout(app_t* app, pad_kind_t kind, face_layout_t layout) {
   }
   app->face_layout[kind] = layout == FACE_CONFIRM_RIGHT ? FACE_CONFIRM_RIGHT : FACE_CONFIRM_BOTTOM;
   LOG_I(TAG, "face layout %s = %s (saved setting)", padmap_kind_id(kind), padmap_layout_name(kind, layout));
+}
+
+void app_set_pad(app_t* app, const pad_state_t* st, const char* name, uint32_t report_hz) {
+  if (st->connected != app->pad.connected || st->kind != app->pad.kind)
+    LOG_I(TAG, "controller %s: %s%s%s", st->connected ? "connected" : "gone", padmap_kind_id((pad_kind_t)(st->kind < PAD_KIND_COUNT ? st->kind : PAD_KIND_OTHER)),
+          name && name[0] ? " " : "", name ? name : "");
+  app->pad = *st;
+  str_copy(app->pad_name, sizeof(app->pad_name), st->connected && name ? name : "");
+  app->pad_hz = report_hz;
 }
 
 static void row(const app_t* app, char* label, size_t n, glyph_t* g, rgb_t* c) {

@@ -209,6 +209,9 @@ void app_on_pad_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_he
 // Controller kind the screen labels follow: the connected (or last connected) controller's.
 pad_kind_t app_pad_kind(const app_t* app);
 face_layout_t app_face_layout(const app_t* app, pad_kind_t kind);
+// Shell → app: the controller's latest state (every frame on the device), its Bluetooth name and reports/s.
+// Screens and the power-on window read it; logs connects / disconnects / kind changes.
+void app_set_pad(app_t* app, const pad_state_t* st, const char* name, uint32_t report_hz);
 // Shell → app at boot: a saved face layout for a kind (no effect emitted).
 void app_set_face_layout(app_t* app, pad_kind_t kind, face_layout_t layout);
 void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);

@@ -13,7 +13,7 @@
 #include "core/pairing.h"
 #include <nvs.h>
 #include <esp_random.h>
-#include "core/app.h"
+#include "core/core.h"
 #include "core/frame.h"
 #include "core/padmap.h"
 #include "core/router.h"
@@ -283,9 +283,7 @@ static void handle(const shell_ev_t* ev) {
 static void render(uint32_t t) {
   pad_info_t pi;  // the core's Controller test reads the latest pad state from app_t
   pad_info(&pi);
-  s_app.pad = pi.state;
-  snprintf(s_app.pad_name, sizeof(s_app.pad_name), "%s", pi.state.connected ? pi.name : "");
-  s_app.pad_hz = pi.report_hz;
+  app_set_pad(&s_app, &pi.state, pi.name, pi.report_hz);
   int64_t t0 = esp_timer_get_time();
   app_render(&s_app, &s_fb, t);
   bool changed = frame_dedupe_changed(&s_shown, &s_fb);
@@ -389,7 +387,7 @@ int shell_start(const char* token, const char* transport_label) {
   {
     pad_info_t pi;  // labels follow the kind before the first frame (pad.c keeps the last kind)
     pad_info(&pi);
-    s_app.pad = pi.state;
+    app_set_pad(&s_app, &pi.state, pi.name, pi.report_hz);
   }
   // No button on the Tidbyt: power-on = 30 s pairing window. Countdown screen only if nothing ever paired;
   // otherwise straight to normal and the search runs quietly (a stolen/forgotten controller can re-pair).
