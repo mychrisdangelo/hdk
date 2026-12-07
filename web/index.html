@@ -300,7 +300,7 @@ function drawSessions(){
     row('Claude\'s title',s.title||'(not sent yet: it comes with the next prompt)');row('repo',s.project);
     row('branch',s.branch||'(not sent: older hooks, or not a git repo)');row('folder',s.cwd);row('machine',s.host);
     row('state',stName(s)+(s.waiting?' · '+s.waiting+' waiting':''));row('now',(s.tool?s.tool+': ':'')+(s.detail||''));
-    row('mode',(s.mode||'?')+(s.mode_next?' → '+s.mode_next+' on the next yes':''));
+    row('mode',(s.mode||'?')+(s.mode_next?' → '+s.mode_next+' at Claude\'s next step':''));
     if(s.subagents)row('subagents',s.subagents);if(s.bg_tasks>0)row('background',s.bg_tasks+' task'+(s.bg_tasks>1?'s':''));
     if(s.error)row('error',s.error);row('last heard',fmtSeen(s.seen_s));row('session id',id);
     d.append(g);c.append(d);return c}));

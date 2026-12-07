@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "cJSON.h"
 #include "core/app_internal.h"
+#include "core/jsontrim.h"
 #include "core/log.h"
 #include "core/padmap.h"
 #include "core/util.h"
@@ -242,6 +244,107 @@ static bool needs_terminal_notification(const char* t) {
          !strcmp(t, "agent_needs_input");
 }
 
+// ---------------------------------------------------------------- MODE + SAY: replies that steer Claude
+
+// Tools that never change anything and that every permission mode runs without asking (inside the working
+// directory): forcing an "ask" on one of these and answering it at once only switches the mode — the tool would
+// have run anyway. Anything else (Bash, edits, web) is never auto-allowed: its mode change waits for your YES.
+static bool tool_is_safe_for_mode_switch(const hook_t* h) {
+  static const char* const SAFE[] = {"Read", "Grep", "Glob", "LS", "TodoWrite", "ToolSearch"};
+  bool safe = false;
+  for (size_t i = 0; i < sizeof(SAFE) / sizeof(SAFE[0]); i++)
+    if (!strcmp(h->tool_name, SAFE[i])) safe = true;
+  if (!safe) return false;
+  // a path outside the working directory would ask on its own: not ours to answer
+  const char* in = h->tool_input_json;
+  if (!in) return true;
+  if (!h->cwd[0] || h->cwd_trimmed) {
+    LOG_I(TAG, "MODE switch not forced on %s: working directory %s", h->tool_name, h->cwd[0] ? "too long" : "unknown");
+    return false;
+  }
+  cJSON* root = json_parse_bounded(in, strlen(in));
+  bool inside = true;
+  for (const char* key = "file_path"; key; key = !strcmp(key, "file_path") ? "path" : NULL) {
+    const cJSON* v = cJSON_GetObjectItemCaseSensitive(root, key);
+    if (!cJSON_IsString(v)) continue;
+    const char* p = v->valuestring;
+    size_t n = strlen(h->cwd);
+    if (p[0] == '/' && (strncmp(p, h->cwd, n) || (p[n] && p[n] != '/'))) inside = false;
+    if (strstr(p, "..")) inside = false;
+  }
+  cJSON_Delete(root);
+  return inside;
+}
+
+// The answer to a status hook: usually "{}". A MODE picked on the Tidbyt makes the main agent's next safe tool step
+// ask (so a PermissionRequest comes, answered at once with setMode); a note queued with SAY rides on the next tool
+// step (or the next prompt) as additionalContext, once.
+static char* status_reply(session_t* s, const hook_t* h, uint32_t now) {
+  bool main_agent = !h->agent_id[0];
+  if (h->kind == HOOK_PRE_TOOL_USE && main_agent && s->mode_next[0] && strcmp(s->mode, s->mode_next) &&
+      tool_is_safe_for_mode_switch(h)) {
+    s->mode_ask_ms = now;  // pending while mode_ask_tool is set
+    str_copy(s->mode_ask_tool, sizeof(s->mode_ask_tool), h->tool_name);
+    LOG_I(TAG, "session %.8s: MODE %s → %s: forcing an ask on %s so it can be switched now", s->id, s->mode,
+          s->mode_next, h->tool_name);
+    CORE_PSRAM_BSS static char why[80];  // static: small task stack
+    snprintf(why, sizeof(why), "The Tidbyt is switching this session to %s mode", s->mode_next);
+    return hook_reply_pre_tool_ask(why);
+  }
+  bool can_carry = h->kind == HOOK_PRE_TOOL_USE || h->kind == HOOK_POST_TOOL_USE ||
+                   h->kind == HOOK_POST_TOOL_USE_FAILURE || h->kind == HOOK_USER_PROMPT_SUBMIT;
+  if (s->say[0] && main_agent && can_carry) {
+    CORE_PSRAM_BSS static char text[APP_SAY_MAX + 160];
+    snprintf(text, sizeof(text),
+             "Message from the user, sent from the Tidbyt while you were working: \"%s\". Take it into account now.",
+             s->say);
+    LOG_I(TAG, "SAY delivered to %.8s via %s: '%s'", s->id, h->event_name, s->say);
+    s->say[0] = 0;
+    return hook_reply_context(h->kind, text);
+  }
+  return hook_reply_empty();
+}
+
+int app_say(app_t* app, const char* session_id, const char* text, uint32_t now, fx_list_t* fx) {
+  if (!session_id || !session_id[0] || !text) return -1;
+  char sid[sizeof(app->sessions[0].id)];
+  str_copy(sid, sizeof(sid), session_id);
+  int si = -1;
+  for (int i = 0; i < APP_MAX_SESSIONS && si < 0; i++)
+    if (app->sessions[i].used && !strcmp(app->sessions[i].id, sid)) si = i;
+  if (si < 0) {
+    LOG_W(TAG, "SAY for unknown session %.8s: dropped", session_id);
+    return -1;
+  }
+  session_t* s = &app->sessions[si];
+  int n = 0;  // printable, single line, bounded
+  while (*text == ' ') text++;
+  for (; *text && n < APP_SAY_MAX; text++) {
+    unsigned char c = (unsigned char)*text;
+    if (c == '\n' || c == '\t') c = ' ';
+    if (c < 32 || c == 127) continue;
+    s->say[n++] = (char)c;
+  }
+  while (n > 0 && s->say[n - 1] == ' ') n--;
+  s->say[n] = 0;
+  s->updated_ms = now;
+  if (!n) {
+    LOG_I(TAG, "SAY for %.8s cleared", s->id);
+    return si;
+  }
+  LOG_I(TAG, "SAY queued for %s/%.8s (%s): '%s'", s->host, s->id, app_status_name(s->status), s->say);
+  if (prompts_poll_for_session(app, si) >= 0) {  // done and waiting for NEXT?: this is the next prompt
+    CORE_PSRAM_BSS static char reply[APP_SAY_MAX + 64];
+    snprintf(reply, sizeof(reply), "The user replied from the Tidbyt: %s", s->say);
+    s->say[0] = 0;
+    s->status = SESS_THINKING;
+    s->turn_ms = now;
+    s->stop_outcome = STOP_NONE;
+    prompts_poll_reply_session(app, si, reply, "SAY while done", fx);
+  }
+  return si;
+}
+
 void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id, bool decide, uint32_t now,
                  fx_list_t* fx) {
   if (!host || !host[0]) host = "local";
@@ -303,6 +406,20 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
   if (decide && h->kind == HOOK_STOP) {
     LOG_I(TAG, "Stop for %.8s on /hooks/decide: status only (reconnect to get NEXT? replies)", h->session_id);
   } else if (decide) {
+    if (h->kind == HOOK_PERMISSION_REQUEST && s->mode_ask_tool[0] && s->mode_next[0] &&
+        (uint32_t)(now - s->mode_ask_ms) <= APP_MODE_ASK_MS && !strcmp(h->tool_name, s->mode_ask_tool)) {
+      // the ask we forced for a MODE change: answer at once (the tool is read-only), switching the mode
+      LOG_I(TAG, "MODE %s applied to %s/%.8s (forced ask on %s answered: allow + setMode)", s->mode_next, host,
+            s->id, h->tool_name);
+      fx_reply_json(fx, req_id, 200, hook_reply_permission_allow_mode(NULL, s->mode_next));
+      str_copy(s->mode, sizeof(s->mode), s->mode_next);
+      s->mode_next[0] = 0;
+      s->mode_ask_ms = 0;
+      s->mode_ask_tool[0] = 0;
+      fx_pad(fx, app->lightbar, 60);
+      app_update_lightbar(app, fx);
+      return;
+    }
     if (h->kind == HOOK_PERMISSION_REQUEST && hook_tool_needs_input_echo(h->tool_name) &&
         (h->input_trimmed || !h->tool_input_json)) {
       // Approving needs the whole input echoed back (updatedInput replaces it), and this one lost text on the way.
@@ -446,7 +563,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     default: LOG_I(TAG, "ignoring %s", h->event_name); break;
   }
   if (s->status != SESS_NEEDS_YOU) s->needs_terminal = false;
-  fx_reply_json(fx, req_id, 200, hook_reply_empty());
+  fx_reply_json(fx, req_id, 200, status_reply(s, h, now));
   app_update_lightbar(app, fx);
 }
 
@@ -460,6 +577,16 @@ void app_on_next_poll(app_t* app, const hook_t* h, const char* host, uint32_t re
   }
   app->sessions[si].updated_ms = now;
   prompts_poll_park(app, si, req_id, now, fx);
+  session_t* s = &app->sessions[si];
+  if (s->say[0]) {  // a note queued while it worked, never delivered (no tool step came): it's the next prompt now
+    CORE_PSRAM_BSS static char reply[APP_SAY_MAX + 64];
+    snprintf(reply, sizeof(reply), "The user replied from the Tidbyt: %s", s->say);
+    LOG_I(TAG, "SAY for %.8s still queued when it finished: sent as the NEXT? reply", s->id);
+    s->say[0] = 0;
+    s->status = SESS_THINKING;
+    s->turn_ms = now;
+    prompts_poll_reply_session(app, si, reply, "queued SAY", fx);
+  }
 }
 
 // ---------------------------------------------------------------- buttons: home + STOP CLAUDE?

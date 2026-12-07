@@ -135,6 +135,7 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
   str_copy(h->session_id, sizeof(h->session_id), jstr(root, "session_id"));
   str_copy(h->cwd_base, sizeof(h->cwd_base), path_basename(jstr(root, "cwd")));
   str_copy(h->cwd, sizeof(h->cwd), jstr(root, "cwd"));
+  h->cwd_trimmed = jstr(root, "cwd") && strlen(jstr(root, "cwd")) >= sizeof(h->cwd);
   str_copy(h->branch, sizeof(h->branch), jstr(root, "tidbyt_branch"));
   str_copy(h->title, sizeof(h->title), jstr(root, "tidbyt_title"));
   str_copy(h->tool_name, sizeof(h->tool_name), jstr(root, "tool_name"));
@@ -269,6 +270,27 @@ char* hook_reply_permission_deny(const char* message, bool interrupt) {
   cJSON_AddStringToObject(d, "behavior", "deny");
   cJSON_AddStringToObject(d, "message", message ? message : "Denied from the Tidbyt");
   if (interrupt) cJSON_AddBoolToObject(d, "interrupt", true);
+  return print_and_free(root);
+}
+
+char* hook_reply_pre_tool_ask(const char* reason) {
+  cJSON* root = cJSON_CreateObject();
+  cJSON* h = hso(root, "PreToolUse");
+  cJSON_AddStringToObject(h, "permissionDecision", "ask");
+  cJSON_AddStringToObject(h, "permissionDecisionReason", reason ? reason : "Asked by the Tidbyt");
+  LOG_I(TAG, "PreToolUse → ask (%s)", reason ? reason : "-");
+  return print_and_free(root);
+}
+
+char* hook_reply_context(hook_kind_t kind, const char* text) {
+  if (kind != HOOK_PRE_TOOL_USE && kind != HOOK_POST_TOOL_USE && kind != HOOK_POST_TOOL_USE_FAILURE &&
+      kind != HOOK_USER_PROMPT_SUBMIT) {
+    LOG_W(TAG, "additionalContext not supported on %s: empty reply", hook_kind_name(kind));
+    return hook_reply_empty();
+  }
+  cJSON* root = cJSON_CreateObject();
+  cJSON_AddStringToObject(hso(root, hook_kind_name(kind)), "additionalContext", text ? text : "");
+  LOG_I(TAG, "%s → additionalContext (%u bytes)", hook_kind_name(kind), (unsigned)strlen(text ? text : ""));
   return print_and_free(root);
 }
 

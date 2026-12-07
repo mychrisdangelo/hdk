@@ -21,8 +21,8 @@
 
 static const char* TAG = "menu";
 
-static const char* const MODE_IDS[] = {"default", "acceptEdits", "plan"};
-static const char* const MODE_LABELS[] = {"DEFAULT", "ACCEPT EDITS", "PLAN"};
+static const char* const MODE_IDS[] = {"default", "acceptEdits", "plan", "auto"};  // setMode targets (hooks docs)
+static const char* const MODE_LABELS[] = {"DEFAULT", "ACCEPT EDITS", "PLAN", "AUTO"};
 #define N_MODES ((int)(sizeof(MODE_IDS) / sizeof(MODE_IDS[0])))
 // NICKNAME picks: arg 0 = none, 1.. = these, and two from the session itself: its repo and its git branch.
 static const char* const WORDS[] = {"", "TESTS", "DOCS", "BUILD", "REVIEW", "FIX", "DEPLOY"};  // "" = none
@@ -337,7 +337,7 @@ static void choose(app_t* app, const menu_item_t* it, uint32_t now, fx_list_t* f
         s->mode_next[0] = 0;
       } else {
         str_copy(s->mode_next, sizeof(s->mode_next), m);
-        LOG_I(TAG, "session %.8s: mode %s → %s on its next YES (hooks can only change it with a permission answer)",
+        LOG_I(TAG, "session %.8s: mode %s → %s at Claude's next safe tool step (forced ask) or the next YES",
               s->id, s->mode[0] ? s->mode : "?", m);
       }
       fx_pad(fx, app->lightbar, 60);
@@ -426,7 +426,7 @@ static void row_look(const app_t* app, const menu_item_t* it, uint32_t now, char
     case MENU_SESSION_MODE:
       *g = GLYPH_FF;
       *gc = C_AMBER;
-      if (s->mode_next[0]) snprintf(label, n, "MODE %s - %s ON NEXT YES", mode_short(s->mode), mode_short(s->mode_next));
+      if (s->mode_next[0]) snprintf(label, n, "MODE %s - %s AT CLAUDE'S NEXT STEP", mode_short(s->mode), mode_short(s->mode_next));
       else snprintf(label, n, "MODE %s", mode_short(s->mode[0] ? s->mode : "default"));
       break;
     case MENU_SESSION_WORD:
@@ -440,7 +440,7 @@ static void row_look(const app_t* app, const menu_item_t* it, uint32_t now, char
       bool now_on = !strcmp(s->mode[0] ? s->mode : "default", m), next = !strcmp(s->mode_next, m);
       *g = next ? GLYPH_FF : now_on ? GLYPH_CHECK : GLYPH_DOT;
       *gc = next ? C_AMBER : now_on ? C_GREEN : C_FAINT;
-      snprintf(label, n, next ? "%s - ON NEXT YES" : "%s", MODE_LABELS[it->arg]);
+      snprintf(label, n, next ? "%s - APPLIES AT CLAUDE'S NEXT STEP" : "%s", MODE_LABELS[it->arg]);
       break;
     }
     case MENU_WORD_PICK: {

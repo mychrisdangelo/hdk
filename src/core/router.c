@@ -220,6 +220,34 @@ static void handle_nickname(app_t* app, const http_req_t* req, uint32_t now, fx_
   reply_json(fx, req->req_id, 200, body);
 }
 
+// POST /api/v1/say {"session_id": "...", "text": "try a different approach"} — a note for Claude from the Tidbyt
+// (the SAY deck). Delivered once: at the session's next tool step, or as the next prompt if it's done. "" clears.
+static void handle_say(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
+  cJSON* root = json_parse_bounded(req->body, req->body_len);
+  const cJSON* id = cJSON_GetObjectItemCaseSensitive(root, "session_id");
+  const cJSON* text = cJSON_GetObjectItemCaseSensitive(root, "text");
+  if (!cJSON_IsString(id) || !id->valuestring[0] || !cJSON_IsString(text)) {
+    cJSON_Delete(root);
+    LOG_W(TAG, "req %u %s: missing session_id or text", (unsigned)req->req_id, req->path);
+    reply_error(fx, req->req_id, 400, "need {session_id, text}");
+    return;
+  }
+  int si = app_say(app, id->valuestring, text->valuestring, now, fx);
+  cJSON_Delete(root);
+  if (si < 0) {
+    reply_error(fx, req->req_id, 404, "no such session");
+    return;
+  }
+  const session_t* s = &app->sessions[si];
+  cJSON* out = cJSON_CreateObject();
+  cJSON_AddBoolToObject(out, "ok", true);
+  cJSON_AddStringToObject(out, "queued", s->say);  // "" once delivered (e.g. at once to a finished session)
+  cJSON_AddBoolToObject(out, "delivered", !s->say[0]);
+  char* body = cJSON_PrintUnformatted(out);
+  cJSON_Delete(out);
+  reply_json(fx, req->req_id, 200, body);
+}
+
 // POST /api/v1/wifi {"ssid": "...", "password": "..."} — setup network or USB only. Never logs the password.
 static void handle_wifi_join(app_t* app, const http_req_t* req, fx_list_t* fx) {
   cJSON* root = json_parse_bounded(req->body, req->body_len);
@@ -326,6 +354,7 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   else if (post && !strcmp(req->path, "/hooks/decide")) handle_hook(app, req, true, now, fx);
   else if (post && !strcmp(req->path, "/hooks/next")) handle_next(app, req, now, fx);
   else if (post && !strcmp(req->path, "/api/v1/input")) handle_input(app, req, now, fx);
+  else if (post && !strcmp(req->path, "/api/v1/say")) handle_say(app, req, now, fx);
   else if (post && (!strcmp(req->path, "/api/v1/nickname") || !strcmp(req->path, "/api/v1/focus"))) handle_nickname(app, req, now, fx);
   else if (get && !strcmp(req->path, "/api/v1/state")) reply_json(fx, req->req_id, 200, api_state_json(app));
   else if (post && !strcmp(req->path, "/api/v1/reset")) {

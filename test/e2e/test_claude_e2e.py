@@ -1,6 +1,6 @@
 """End-to-end: a real headless Claude Code with http hooks → simulator → controller press → tool runs.
 
-Opt-in (spends a few tokens):  python3 tools/tb.py test e2e
+Opt-in (spends a few tokens):  python3 tools/tb.py test e2e  (or CLAUDE_E2E=1 python3 -m pytest test/e2e)
 Set CLAUDE_BIN to override the claude executable; CLAUDE_E2E_MODEL to pick the model.
 """
 import json
@@ -22,6 +22,9 @@ from tb import hooks_config  # noqa: E402
 _LOCAL = Path.home() / ".claude/local/claude"
 CLAUDE = os.environ.get("CLAUDE_BIN") or (str(_LOCAL) if _LOCAL.exists() else shutil.which("claude") or "claude")
 MODEL = os.environ.get("CLAUDE_E2E_MODEL", "claude-haiku-5-5")
+
+
+pytestmark = pytest.mark.skipif(os.environ.get("CLAUDE_E2E") != "1", reason="opt-in: CLAUDE_E2E=1 (spends tokens)")
 
 
 @pytest.fixture
@@ -131,11 +134,8 @@ def test_circle_on_permission_is_back_and_prompt_waits(sim, workdir):
     assert a.exists()
 
 
-@pytest.mark.skip(reason="DONE · NEXT? wakes Claude through an asyncRewake Stop hook; `claude -p` kills background "
-                         "hooks at teardown, so this needs an interactive session (test by hand, planning.md)")
-def test_quick_reply_makes_claude_continue(sim, workdir):
-    """Claude finishes → its asyncRewake Stop hook long-polls /hooks/next → ✕ on the session, ✕ KEEP GOING →
-    the hook exits 2 with the reply → Claude wakes and answers again (needs an interactive session)."""
+# DONE · NEXT? (asyncRewake) needs an interactive session (`claude -p` kills background hooks): it is proven in
+# test_remote_e2e.py::test_done_next_reply_wakes_claude, with AskUserQuestion, ExitPlanMode, MODE and SAY.
 
 
 @pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")

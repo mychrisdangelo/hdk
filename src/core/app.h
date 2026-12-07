@@ -39,6 +39,8 @@
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_FOCUS_MAX 16
+#define APP_SAY_MAX 200            // a note queued for Claude from the Tidbyt (bytes)
+#define APP_MODE_ASK_MS 30000u     // a forced ask's PermissionRequest must come within this to be answered at once
 #define APP_SCAN_MAX 12
 #define APP_MAX_CLIENTS 8       // computers approved on the controller (per-computer tokens)
 #define APP_PAIR_TTL_MS 60000u  // a connect request waits this long for ✕ / ○
@@ -91,7 +93,12 @@ typedef struct {
   char branch[32];      // git branch (our SessionStart / UserPromptSubmit hook command adds it), "" unknown
   char title[64];       // Claude Code's own AI title for the session (from its transcript), "" unknown
   char cwd[96];         // working directory, for the web page's session details
-  char mode_next[20];   // MODE picked in the PS menu, not yet applied: rides on the next YES to a permission prompt
+  char mode_next[20];   // MODE picked in the PS menu, not yet applied: applied at Claude's next read-only tool step
+                        // (forced ask → instant allow + setMode), or rides on the next YES to a permission prompt
+  uint32_t mode_ask_ms; // the forced ask went out then: its PermissionRequest (same tool, within APP_MODE_ASK_MS)
+  char mode_ask_tool[24];  // is answered at once. "" = no forced ask outstanding
+  char say[APP_SAY_MAX + 1];  // a note for Claude queued on the Tidbyt (POST /api/v1/say): delivered once, at its
+                              // next tool step (additionalContext) or, when it's done, as the DONE · NEXT? reply
   uint32_t created_ms, updated_ms;
 } session_t;
 
@@ -384,6 +391,10 @@ bool app_always_is_accept_edits(const pending_t* p);
 // Set (or clear, with "") the focus word of a session, found by Claude Code session_id on any machine;
 // creates the session if the device hasn't seen it yet. Returns the session index, or -1.
 int app_set_focus(app_t* app, const char* host, const char* session_id, const char* label, uint32_t now);
+// SAY: queue a note for a Claude session (POST /api/v1/say). Delivered once: at its next tool step as
+// additionalContext, or at once as the NEXT? reply when the session is done and waiting. "" clears it. Returns
+// the session index, -1 unknown session.
+int app_say(app_t* app, const char* session_id, const char* text, uint32_t now, fx_list_t* fx);
 
 bool app_session_quiet(const session_t* s, uint32_t now);  // working, but no hook for APP_QUIET_MS
 

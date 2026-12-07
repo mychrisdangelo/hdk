@@ -203,6 +203,13 @@ void prompts_poll_release_session(app_t* app, int si, const char* why, fx_list_t
     if (app->polls[i].used && (si < 0 || app->polls[i].session == si)) poll_answer(app, i, "", why, fx);
 }
 
+bool prompts_poll_reply_session(app_t* app, int si, const char* text, const char* why, fx_list_t* fx) {
+  int i = prompts_poll_for_session(app, si);
+  if (i < 0) return false;
+  poll_answer(app, i, text, why, fx);
+  return true;
+}
+
 void prompts_poll_release_host(app_t* app, const char* host_in, const char* why, fx_list_t* fx) {
   char host[sizeof(app->sessions[0].host)];  // stored (truncated) form, like sessions_get_or_create
   str_copy(host, sizeof(host), host_in);
