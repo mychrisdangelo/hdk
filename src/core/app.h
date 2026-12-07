@@ -14,6 +14,7 @@
 #define APP_DEFAULT_DECIDE_TIMEOUT_MS 240000u  // < hook timeout (300s) so we always answer first
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
+#define APP_FOCUS_MAX 16
 typedef enum { SESS_IDLE, SESS_THINKING, SESS_TOOL, SESS_NEEDS_YOU, SESS_DONE } sess_status_t;
 
 typedef struct {
@@ -30,10 +31,20 @@ typedef struct {
   uint32_t turn_ms;     // when the current turn started (UserPromptSubmit), for the elapsed timer
   bool stop_requested;  // ○ pressed while working: the session's next hook answers "stop"
   uint8_t stop_outcome; // what happened to the last ○: STOP_NONE / STOP_DONE (Claude stopped) / STOP_TOO_LATE
+  bool wait_for_me;     // □ on the session screen: when Claude finishes, hold the turn for a quick reply
+  char focus[APP_FOCUS_MAX + 1];  // the word you chose for this session ("TESTS"); replaces the spinner word
   uint32_t created_ms, updated_ms;
 } session_t;
 
-typedef enum { PEND_PERMISSION, PEND_QUESTION } pend_kind_t;
+// PEND_STOP: Claude finished a turn in a session with "wait for me" on; held until you pick a quick reply.
+typedef enum { PEND_PERMISSION, PEND_QUESTION, PEND_STOP } pend_kind_t;
+
+// Quick replies offered when Claude finishes (PEND_STOP). instruction NULL = let Claude finish.
+typedef struct {
+  const char* label;        // on screen (upper case, short)
+  const char* instruction;  // sent to Claude as the Stop hook's reason
+} quick_reply_t;
+int app_quick_replies(const quick_reply_t** out);
 
 typedef struct {
   bool used;
@@ -124,6 +135,12 @@ void app_clear(app_t* app, fx_list_t* fx);
 typedef enum { PB_NONE, PB_YES, PB_ALWAYS, PB_NO } perm_button_t;
 int app_permission_buttons(const pending_t* p);
 perm_button_t app_permission_button(const pending_t* p, int i);
+// ALWAYS for a file edit is Claude Code's "accept edits for this session" (a setMode suggestion): label it EDITS.
+bool app_always_is_accept_edits(const pending_t* p);
+
+// Set (or clear, with "") the focus word of a session, found by Claude Code session_id on any machine;
+// creates the session if the device hasn't seen it yet. Returns the session index, or -1.
+int app_set_focus(app_t* app, const char* host, const char* session_id, const char* label, uint32_t now);
 
 int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps, then NETWORK (if any)
 // Shell → app: WiFi state changed (state "off"/"joining"/"up", ip "" unless up). Logs transitions.

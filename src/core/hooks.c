@@ -176,6 +176,13 @@ char* hook_reply_permission_deny(const char* message, bool interrupt) {
   return print_and_free(root);
 }
 
+char* hook_reply_continue(const char* instruction) {
+  cJSON* root = cJSON_CreateObject();
+  cJSON_AddStringToObject(root, "decision", "block");
+  cJSON_AddStringToObject(root, "reason", instruction);
+  return print_and_free(root);
+}
+
 char* hook_reply_stop(hook_kind_t kind, const char* reason) {
   cJSON* root = cJSON_CreateObject();
   cJSON_AddBoolToObject(root, "continue", false);

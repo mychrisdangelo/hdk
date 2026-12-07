@@ -119,3 +119,75 @@ def test_circle_on_permission_denies_and_stops(sim, workdir):
         time.sleep(0.25)
     assert not seen_second, "Claude tried the fallback: interrupt didn't stop it"
     assert not a.exists() and not b.exists()
+
+
+@pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
+def test_quick_reply_makes_claude_continue(sim, workdir):
+    """□ (wait for me) → Claude's Stop is held → ✕ on a quick reply → Claude continues with it → △ lets it finish."""
+    proc = run_claude(sim, workdir, "Reply with just the word READY. Do not use any tools.",
+                      extra=("--allowedTools", "Bash"))
+    end = time.time() + 60
+    while time.time() < end and not sim.state()["sessions"]:
+        time.sleep(0.1)
+    assert sim.state()["sessions"], "no session appeared"
+    sim.press("square")  # wait for me when done
+    stops = 0
+    end = time.time() + 120
+    while time.time() < end and proc.poll() is None:
+        pend = sim.state()["pending"]
+        if pend and pend[0]["kind"] == "stop":
+            stops += 1
+            if stops == 1:
+                # Claude finished "READY": send a custom follow-up through the first quick reply
+                sim.press("cross")  # KEEP GOING
+            else:
+                sim.press("triangle")  # that's all
+        time.sleep(0.2)
+    proc.wait(timeout=30)
+    out = json.loads(proc.stdout.read())
+    assert stops >= 2, f"Stop was held {stops} time(s); expected the continue to produce a second Stop"
+    assert out.get("num_turns", 0) >= 1, out
+
+
+@pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
+def test_edits_button_switches_session_to_accept_edits(sim, workdir):
+    """EDITS on a Write prompt = Claude Code's own "accept edits" suggestion → the follow-up Edit isn't asked."""
+    notes = workdir / "notes.txt"
+    proc = run_claude(sim, workdir, f"Use the Write tool to create {notes} containing hello. "
+                                    f"Then use the Edit tool to change hello to bye. Then reply DONE.")
+    prompt = wait_for_prompt(sim, proc)
+    assert prompt["tool"] == "Write"
+    sim.press("right")  # focus EDITS (YES · EDITS · NO)
+    sim.press("cross")
+    prompts = 1
+    while proc.poll() is None:
+        p = sim.state()["pending"]
+        if p:
+            prompts += 1
+            sim.press("triangle")
+        time.sleep(0.25)
+    assert prompts == 1, "the Edit asked again: accept-edits mode didn't take"
+    assert notes.read_text().strip() == "bye"
+    modes = {s.get("mode") for s in sim.state()["sessions"]}
+    assert "acceptEdits" in modes or not sim.state()["sessions"], modes
+
+
+@pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
+def test_focus_skill_sets_the_word(sim, workdir):
+    """/tidbyt-focus tests → the skill finds the Tidbyt URL in the project's hooks and labels THIS session."""
+    (workdir / ".claude" / "skills").mkdir(parents=True)
+    shutil.copytree(ROOT / ".claude" / "skills" / "tidbyt-focus", workdir / ".claude" / "skills" / "tidbyt-focus")
+    (workdir / ".claude" / "settings.local.json").write_text(json.dumps(hooks_config(sim.base, "e2e-mac", token=False)))
+    proc = subprocess.Popen([CLAUDE, "-p", "/tidbyt-focus tests", "--allowedTools", "Bash", "--model", MODEL,
+                             "--output-format", "json"], cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    seen = None  # watch while it runs: `claude -p` ends its session (SessionEnd) when it exits
+    end = time.time() + 180
+    while time.time() < end and proc.poll() is None and not seen:
+        seen = next((s for s in sim.state()["sessions"] if s["focus"] == "TESTS"), None)
+        time.sleep(0.1)
+    out, err = proc.communicate(timeout=60)
+    result = json.loads(out)
+    assert seen, (result.get("result"), err[-500:])
+    sid = result.get("session_id")
+    if sid:  # the word landed on the session that ran the skill, not some other one
+        assert seen["session_id"] == sid, (seen, sid)

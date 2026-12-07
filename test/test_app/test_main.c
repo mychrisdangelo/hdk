@@ -340,6 +340,109 @@ static void test_ps_leaves_prompt_unanswered(void) {
   TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
 }
 
+static void test_stop_finishes_normally_unless_waiting(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  uint32_t id = post("/hooks/decide", "stop", "mac-a");  // Stop now goes to /hooks/decide
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+}
+
+static void test_square_waits_and_quick_reply_continues(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_SQUARE, 0);  // wait for me when done
+  TEST_ASSERT_TRUE(app.sessions[0].wait_for_me);
+  uint32_t id = post("/hooks/decide", "stop", "mac-a");
+  TEST_ASSERT_NULL(reply_for(id));  // held
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  TEST_ASSERT_EQUAL(PEND_STOP, app.pending[app.focus_pending].kind);
+  press(BTN_DOWN, 0);  // RUN THE TESTS
+  press(BTN_CROSS, 0);
+  cJSON* r = parse(reply_for(id));
+  TEST_ASSERT_EQUAL_STRING("block", cJSON_GetObjectItem(r, "decision")->valuestring);
+  TEST_ASSERT_NOT_NULL(strstr(cJSON_GetObjectItem(r, "reason")->valuestring, "Run the tests"));
+  cJSON_Delete(r);
+  TEST_ASSERT_EQUAL(SESS_THINKING, app.sessions[0].status);
+  TEST_ASSERT_TRUE(app.sessions[0].wait_for_me);  // stays on for the next turn
+}
+
+static void test_thats_all_and_triangle_let_claude_finish(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_SQUARE, 0);
+  uint32_t id = post("/hooks/decide", "stop", "mac-a");
+  const quick_reply_t* q;
+  int n = app_quick_replies(&q);
+  TEST_ASSERT_NULL(q[n - 1].instruction);  // last = THAT'S ALL
+  press(BTN_UP, 0);  // wraps to THAT'S ALL
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
+  id = post("/hooks/decide", "stop", "mac-a");
+  press(BTN_TRIANGLE, 0);
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  press(BTN_SQUARE, 0);  // off again
+  id = post("/hooks/decide", "stop", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+}
+
+static void test_stop_not_held_while_a_prompt_is_open(void) {
+  press(BTN_SQUARE, 0);  // no session yet: nothing to toggle, must not crash
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_SQUARE, 0);
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  uint32_t id = post("/hooks/decide", "stop", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);  // every path replies
+}
+
+static void test_always_on_a_file_write_switches_to_accept_edits(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_write", "mac-a");  // real recording (scrubbed)
+  TEST_ASSERT_TRUE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
+  press(BTN_CROSS, BTN_R2);  // R2+✕ = the EDITS button
+  cJSON* r = parse(reply_for(id));
+  cJSON* d = cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision");
+  TEST_ASSERT_EQUAL_STRING("allow", cJSON_GetObjectItem(d, "behavior")->valuestring);
+  cJSON* up = cJSON_GetArrayItem(cJSON_GetObjectItem(d, "updatedPermissions"), 0);
+  TEST_ASSERT_EQUAL_STRING("setMode", cJSON_GetObjectItem(up, "type")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("acceptEdits", cJSON_GetObjectItem(up, "mode")->valuestring);
+  cJSON_Delete(r);
+  id = post("/hooks/decide", "permission_request_bash", "mac-a");  // a Bash rule is still ALWAYS
+  TEST_ASSERT_FALSE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
+}
+
+static uint32_t post_json(const char* path, const char* body, const char* host) {
+  http_req_t r = {.method = "POST", .path = path, .body = body, .body_len = strlen(body), .host = host, .req_id = next_id++};
+  router_handle(&app, &r, now, &fx);
+  return r.req_id;
+}
+
+static void test_focus_word_replaces_spinner_word(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  const char* sid = app.sessions[0].id;
+  char body[160];
+  snprintf(body, sizeof(body), "{\"session_id\":\"%s\",\"label\":\"  windows port  \"}", sid);
+  uint32_t id = post_json("/api/v1/focus", body, "mac-b");  // matched by session id, whatever the host header
+  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
+  TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
+  TEST_ASSERT_EQUAL_STRING("WINDOWS PORT", app.sessions[0].focus);  // upper-cased, trimmed
+  snprintf(body, sizeof(body), "{\"session_id\":\"%s\",\"label\":\"a really long focus label\"}", sid);
+  post_json("/api/v1/focus", body, "mac-a");
+  TEST_ASSERT_EQUAL_INT(APP_FOCUS_MAX, (int)strlen(app.sessions[0].focus));
+  snprintf(body, sizeof(body), "{\"session_id\":\"%s\",\"label\":\"\"}", sid);
+  post_json("/api/v1/focus", body, "mac-a");
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[0].focus);
+}
+
+static void test_focus_creates_unknown_session_and_rejects_bad_input(void) {
+  uint32_t id = post_json("/api/v1/focus", "{\"session_id\":\"abc-123\",\"label\":\"cli\"}", "mac-z");
+  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
+  TEST_ASSERT_EQUAL_STRING("CLI", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_STRING("mac-z", app.sessions[0].host);
+  id = post_json("/api/v1/focus", "{\"label\":\"x\"}", "mac-z");
+  TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
+  id = post_json("/api/v1/focus", "not json", "mac-z");
+  TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
+}
+
 // ---------------------------------------------------------------- router
 
 static void test_router_auth_and_errors(void) {
@@ -374,6 +477,24 @@ static void render_golden(const char* name) {
   fb_t fb;
   app_render(&app, &fb, 0);
   golden_check(&fb, name);
+}
+
+static void test_golden_quick_replies(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_SQUARE, 0);
+  render_golden("claude_home_waiting");  // □ lit in the footer
+  post("/hooks/decide", "stop", "mac-a");
+  render_golden("claude_quick_replies");
+  press(BTN_TRIANGLE, 0);
+  post("/hooks/decide", "permission_request_write", "mac-a");
+  press(BTN_RIGHT, 0);  // focus EDITS
+  render_golden("claude_permission_edits");
+  press(BTN_TRIANGLE, 0);
+  post("/hooks", "user_prompt_submit", "mac-a");
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  app.focus_session = 0;  // the session that's running Bash
+  app_set_focus(&app, "mac-a", app.sessions[0].id, "tests", now);
+  render_golden("claude_home_focus");
 }
 
 static void test_golden_views(void) {
@@ -482,7 +603,15 @@ int main(void) {
   RUN_TEST(test_circle_on_permission_is_deny_and_interrupt);
   RUN_TEST(test_circle_on_question_stops);
   RUN_TEST(test_ps_leaves_prompt_unanswered);
+  RUN_TEST(test_stop_finishes_normally_unless_waiting);
+  RUN_TEST(test_square_waits_and_quick_reply_continues);
+  RUN_TEST(test_thats_all_and_triangle_let_claude_finish);
+  RUN_TEST(test_stop_not_held_while_a_prompt_is_open);
+  RUN_TEST(test_always_on_a_file_write_switches_to_accept_edits);
+  RUN_TEST(test_focus_word_replaces_spinner_word);
+  RUN_TEST(test_focus_creates_unknown_session_and_rejects_bad_input);
   RUN_TEST(test_router_auth_and_errors);
+  RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);
   RUN_TEST(test_golden_views);
   RUN_TEST(test_router_wifi_auth);

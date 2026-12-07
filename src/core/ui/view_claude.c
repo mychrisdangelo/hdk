@@ -114,16 +114,18 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     int ew = text_width(el);
     text_draw(fb, 64 - ew, 0, el, C_DIM);
     if (s->stop_requested) text_draw(fb, 7, 0, "STOPPING", (now / 250) % 2 ? C_RED : rgb_dim(C_RED, 50));
-    else text_ticker(fb, 7, 0, 57 - ew - 2, s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : spinner_word(s->turn_ms), sc, now);
+    else text_ticker(fb, 7, 0, 57 - ew - 2,
+                     s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : s->focus[0] ? s->focus : spinner_word(s->turn_ms), sc, now);
   } else if (s->stop_outcome == STOP_DONE) {
     fb_rect(fb, 1, 1, 3, 3, C_RED);  // ■
     text_draw(fb, 7, 0, "STOPPED", C_RED);
   } else if (s->status == SESS_DONE) {
     glyph_draw(fb, 0, 0, GLYPH_CHECK, C_GREEN);
-    text_ticker(fb, 7, 0, 57, s->stop_outcome == STOP_TOO_LATE ? "FINISHED FIRST" : "DONE", C_GREEN, now);
+    text_ticker(fb, 7, 0, 57, s->stop_outcome == STOP_TOO_LATE ? "FINISHED FIRST" : s->focus[0] ? s->focus : "DONE", C_GREEN, now);
   } else {
     glyph_draw(fb, 0, 0, GLYPH_CHEVRON, C_DIM);
-    text_draw(fb, 7, 0, "READY", C_DIM);
+    if (s->focus[0]) text_ticker(fb, 7, 0, 57, s->focus, C_WHITE, now);
+    else text_draw(fb, 7, 0, "READY", C_DIM);
   }
 
   // row 1: ⏺ TOOL detail  (or the prompt / Claude's last message)
@@ -170,9 +172,12 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     text_draw(fb, x, 24, buf, C_CYAN);
   }
 
+  // □ lit = "wait for me when done" is on for this session
+  if (s->wait_for_me) glyph_draw(fb, 59, 24, GLYPH_SQUARE, C_PINK);
+
   // "esc to interrupt" → "○ STOP" while working, when there's room (like the terminal footer)
   if (working && !s->stop_requested) {
-    int hx = 64 - 21;
+    int hx = 64 - 21 - (s->wait_for_me ? 7 : 0);
     bool room = true;
     if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
     else if (s->bg_tasks > 0) room = 8 * 4 < hx - 2;
@@ -211,16 +216,17 @@ static void view_permission(const app_t* app, const pending_t* p, fb_t* fb, uint
   int focus = (app->held & BTN_R2) && p->suggestions_json ? 1 : p->cursor;  // holding R2 previews ALWAYS
   const char* label[3];
   int w[3], total = 0;
+  bool edits = app_always_is_accept_edits(p);  // ALWAYS = switch this session to accept-edits mode
   for (int i = 0; i < n; i++) {
     perm_button_t pb = app_permission_button(p, i);
-    label[i] = pb == PB_YES ? "YES" : pb == PB_ALWAYS ? "ALWAYS" : "NO";
+    label[i] = pb == PB_YES ? "YES" : pb == PB_ALWAYS ? (edits ? "EDITS" : "ALWAYS") : "NO";
     w[i] = text_width(label[i]);
     total += w[i];
   }
   int gap = (64 - total) / (n + 1), x = gap;
   for (int i = 0; i < n; i++) {
     perm_button_t pb = app_permission_button(p, i);
-    rgb_t c = pb == PB_NO ? C_GREEN : C_BLUE;
+    rgb_t c = pb == PB_NO ? C_GREEN : pb == PB_ALWAYS && edits ? rgb(175, 135, 255) : C_BLUE;  // EDITS = footer's mode colour
     bool on = i == focus;
     text_draw(fb, x, 24, label[i], on ? c : rgb_dim(c, 35));
     if (on) fb_rect(fb, x - 1, 30, w[i] + 2, 1, C_WHITE);
@@ -302,13 +308,37 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       bool needs = session_needs_you(app, items[i].session);
       g = needs ? GLYPH_BANG : s->status == SESS_DONE ? GLYPH_CHECK : s->status == SESS_IDLE ? GLYPH_CHEVRON : GLYPH_SPARK;
       gc = needs ? C_MAGENTA : s->status == SESS_DONE ? C_GREEN : s->status == SESS_IDLE ? C_DIM : C_ORANGE;
-      snprintf(label, sizeof(label), "%s @ %s", s->project[0] ? s->project : "?", s->host);
+      if (s->focus[0]) snprintf(label, sizeof(label), "%s - %s @ %s", s->focus, s->project[0] ? s->project : "?", s->host);
+      else snprintf(label, sizeof(label), "%s @ %s", s->project[0] ? s->project : "?", s->host);
     }
     glyph_draw(fb, 1, y, g, gc);
     if (sel) text_ticker(fb, 8, y, 55, label, C_WHITE, now);
     else text_draw_clip(fb, 8, y, label, C_DIM, 8, 63);
   }
   if (top + rows < n) fb_rect(fb, 62, 31, 2, 1, C_DIM);  // more below
+}
+
+// DONE · WHAT NEXT?  Claude finished in a session with "wait for me" (□) on. ↑/↓ choose, ✕ send.
+static void view_quick_reply(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now) {
+  const session_t* s = &app->sessions[p->session];
+  prompt_header(fb, "DONE - NEXT?", C_WHITE, rgb(10, 70, 40), app_pending_count(app) - 1, now);
+  char where[64];
+  snprintf(where, sizeof(where), "%s @ %s", s->project[0] ? s->project : "?", s->host);
+  text_ticker(fb, 0, 8, 64, where, C_FAINT, now);
+  const quick_reply_t* q;
+  int n = app_quick_replies(&q);
+  int cur = p->cursor < n ? p->cursor : 0;
+  const int rows = 2, top = cur < rows ? 0 : cur - rows + 1;
+  for (int r = 0; r < rows && top + r < n; r++) {
+    int i = top + r, y = 16 + r * 8;
+    bool sel = i == cur;
+    if (sel) fb_rect(fb, 0, y - 1, 64, 7, rgb(28, 36, 60));
+    glyph_draw(fb, 1, y, sel ? GLYPH_CHEVRON : GLYPH_DOT, sel ? C_ORANGE : C_FAINT);
+    rgb_t c = q[i].instruction ? C_WHITE : C_DIM;
+    if (sel) text_ticker(fb, 8, y, 55, q[i].label, c, now);
+    else text_draw_clip(fb, 8, y, q[i].label, rgb_dim(c, 45), 8, 63);
+  }
+  for (int i = 0; i < n; i++) fb_px(fb, 63, 16 + i * 3, i == cur ? C_ORANGE : C_FAINT);  // position in the list
 }
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
@@ -325,6 +355,7 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   if (app->view == VIEW_PROMPT && app->focus_pending >= 0 && app->pending[app->focus_pending].used) {
     const pending_t* p = &app->pending[app->focus_pending];
     if (p->kind == PEND_PERMISSION) view_permission(app, p, fb, now_ms);
+    else if (p->kind == PEND_STOP) view_quick_reply(app, p, fb, now_ms);
     else view_question(app, p, fb, now_ms);
     return;
   }

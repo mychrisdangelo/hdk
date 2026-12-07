@@ -210,7 +210,7 @@ static void park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kind
   p->req_id = req_id;
   p->session = si;
   p->kind = kind;
-  str_copy(p->tool, sizeof(p->tool), h->tool_name);
+  str_copy(p->tool, sizeof(p->tool), kind == PEND_STOP ? "Stop" : h->tool_name);
   str_copy(p->detail, sizeof(p->detail), h->detail);
   if (h->tool_input_json) p->tool_input_json = strdup(h->tool_input_json);
   if (h->suggestions_json) p->suggestions_json = strdup(h->suggestions_json);
@@ -221,7 +221,7 @@ static void park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kind
   p->seq = ++app->seq;
   app->sessions[si].status = SESS_NEEDS_YOU;
   LOG_I(TAG, "parked #%u req=%u %s %s '%.40s' (timeout %us)", (unsigned)p->seq, (unsigned)req_id,
-        kind == PEND_PERMISSION ? "permission" : "question", p->tool, p->detail,
+        kind == PEND_PERMISSION ? "permission" : kind == PEND_QUESTION ? "question" : "what next", p->tool, p->detail,
         (unsigned)(app->decide_timeout_ms / 1000));
   if (app->view != VIEW_PROMPT) open_prompt(app, pi);
   fx_pad(fx, status_color(SESS_NEEDS_YOU), 120);
@@ -239,6 +239,45 @@ static void remove_session(app_t* app, int si, fx_list_t* fx) {
 // ------------------------------------------------------------------ public API
 
 #define STOP_REASON "Stopped from the Tidbyt controller (○)"
+
+static const quick_reply_t QUICK_REPLIES[] = {
+    {"KEEP GOING", "Keep going."},
+    {"RUN THE TESTS", "Run the tests and fix anything that fails."},
+    {"COMMIT IT", "Commit this work with a clear commit message."},
+    {"EXPLAIN", "Briefly explain what you just did and what is left, in a few sentences."},
+    {"THAT'S ALL", NULL},
+};
+#define N_QUICK_REPLIES ((int)(sizeof(QUICK_REPLIES) / sizeof(QUICK_REPLIES[0])))
+
+int app_set_focus(app_t* app, const char* host, const char* session_id, const char* label, uint32_t now) {
+  if (!session_id || !session_id[0]) return -1;
+  int si = -1;
+  for (int i = 0; i < APP_MAX_SESSIONS && si < 0; i++)  // session ids are UUIDs: unique across machines
+    if (app->sessions[i].used && !strcmp(app->sessions[i].id, session_id)) si = i;
+  if (si < 0) si = get_or_create_session(app, host && host[0] ? host : "local", session_id, now);
+  if (si < 0) return -1;
+  session_t* s = &app->sessions[si];
+  // upper-case (the font has no lower case), trim, keep it short enough to read across the room
+  int n = 0;
+  while (*label == ' ') label++;
+  for (; *label && n < APP_FOCUS_MAX; label++) {
+    char c = *label;
+    if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+    if (c < 32 || c > 126) continue;
+    s->focus[n++] = c;
+  }
+  while (n > 0 && s->focus[n - 1] == ' ') n--;
+  s->focus[n] = 0;
+  s->updated_ms = now;
+  if (n) LOG_I(TAG, "session %s/%.8s focus = '%s'", s->host, s->id, s->focus);
+  else LOG_I(TAG, "session %s/%.8s focus cleared (spinner words again)", s->host, s->id);
+  return si;
+}
+
+int app_quick_replies(const quick_reply_t** out) {
+  *out = QUICK_REPLIES;
+  return N_QUICK_REPLIES;
+}
 
 void app_init(app_t* app, uint32_t now_ms) {
   memset(app, 0, sizeof(*app));
@@ -290,11 +329,21 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     }
   }
 
-  if (decide) {
+  // Stop arrives on /hooks/decide; it is only held when you pressed □ ("wait for me") on that session.
+  bool hold_stop = h->kind == HOOK_STOP && s->wait_for_me && !session_pending_count(app, si);
+  if (decide && h->kind == HOOK_STOP && !hold_stop) {
+    // falls through to the status update below, which replies {}
+    LOG_I(TAG, "Stop for %.8s: finish normally (%s)", h->session_id, s->wait_for_me ? "a prompt is already open" : "□ off");
+  } else if (decide) {
     if (h->kind == HOOK_PERMISSION_REQUEST) park(app, h, si, req_id, PEND_PERMISSION, now, fx);
     else if (h->kind == HOOK_PRE_TOOL_USE && !strcmp(h->tool_name, "AskUserQuestion") && h->n_questions > 0)
       park(app, h, si, req_id, PEND_QUESTION, now, fx);
-    else {
+    else if (hold_stop) {  // Claude finished: hold the turn open for a quick reply
+      s->tool[0] = 0;
+      if (h->detail[0]) str_copy(s->detail, sizeof(s->detail), h->detail);
+      if (h->background_tasks >= 0) s->bg_tasks = (int16_t)h->background_tasks;
+      park(app, h, si, req_id, PEND_STOP, now, fx);
+    } else {
       LOG_I(TAG, "decide endpoint got %s/%s: nothing to decide", h->event_name, h->tool_name);
       fx_reply(fx, req_id, 200, hook_reply_empty());
     }
@@ -398,14 +447,45 @@ static void finish_question(app_t* app, int pi, fx_list_t* fx) {
 
 int app_permission_buttons(const pending_t* p) { return p->suggestions_json ? 3 : 2; }
 
+bool app_always_is_accept_edits(const pending_t* p) {
+  return p->suggestions_json && strstr(p->suggestions_json, "\"setMode\"") && strstr(p->suggestions_json, "\"acceptEdits\"");
+}
+
 perm_button_t app_permission_button(const pending_t* p, int i) {
   if (p->suggestions_json) return i == 0 ? PB_YES : i == 1 ? PB_ALWAYS : PB_NO;
   return i == 0 ? PB_YES : PB_NO;
 }
 
+// DONE · WHAT NEXT?  ↑/↓ choose, ✕ send; △ / ○ / THAT'S ALL = let Claude finish.
+static void press_quick_reply(app_t* app, int pi, button_t b, fx_list_t* fx) {
+  pending_t* p = &app->pending[pi];
+  session_t* s = &app->sessions[p->session];
+  int n = N_QUICK_REPLIES;
+  if (b == BTN_UP || b == BTN_LEFT) p->cursor = (uint8_t)((p->cursor + n - 1) % n);
+  else if (b == BTN_DOWN || b == BTN_RIGHT) p->cursor = (uint8_t)((p->cursor + 1) % n);
+  else if (b == BTN_L1 || b == BTN_R1) cycle_pending(app, b == BTN_R1 ? 1 : -1);
+  else if (b == BTN_CROSS && QUICK_REPLIES[p->cursor].instruction) {
+    const quick_reply_t* q = &QUICK_REPLIES[p->cursor];
+    char reason[200];
+    snprintf(reason, sizeof(reason), "From the Tidbyt controller: %s", q->instruction);
+    s->status = SESS_THINKING;
+    s->stop_outcome = STOP_NONE;
+    str_copy(s->detail, sizeof(s->detail), q->label);
+    resolve(app, pi, hook_reply_continue(reason), q->label, fx);
+    fx_pad(fx, app->lightbar, 60);
+  } else if (b == BTN_CROSS || b == BTN_TRIANGLE || b == BTN_CIRCLE) {
+    s->status = SESS_DONE;
+    resolve(app, pi, hook_reply_empty(), "that's all → Claude finishes", fx);
+  }
+}
+
 static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
   int pi = app->focus_pending;
   pending_t* p = &app->pending[pi];
+  if (p->kind == PEND_STOP) {
+    press_quick_reply(app, pi, b, fx);
+    return;
+  }
   if (b == BTN_CIRCLE) {  // ○ = Esc: "no, and stop" (PS leaves a prompt without answering)
     session_t* s = &app->sessions[p->session];
     s->status = SESS_IDLE;
@@ -551,7 +631,11 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     app->view = VIEW_HOME;
     session_t* fs = app->focus_session >= 0 && app->sessions[app->focus_session].used ? &app->sessions[app->focus_session] : NULL;
     bool working = fs && (fs->status == SESS_THINKING || fs->status == SESS_TOOL);
-    if (b == BTN_CIRCLE && working && !fs->stop_requested) {  // ○ = Esc: stop at Claude's next step
+    if (b == BTN_SQUARE && fs) {
+      fs->wait_for_me = !fs->wait_for_me;
+      LOG_I(TAG, "session %s/%.8s: wait for me when done %s", fs->host, fs->id, fs->wait_for_me ? "ON" : "off");
+      fx_pad(fx, app->lightbar, fs->wait_for_me ? 120 : 40);
+    } else if (b == BTN_CIRCLE && working && !fs->stop_requested) {  // ○ = Esc: stop at Claude's next step
       fs->stop_requested = true;
       LOG_I(TAG, "STOP requested for %s/%.8s (delivered on its next hook)", fs->host, fs->id);
       fx_pad(fx, 0xff2030, 250);

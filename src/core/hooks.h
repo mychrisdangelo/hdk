@@ -60,5 +60,7 @@ char* hook_reply_permission_deny(const char* message, bool interrupt);  // inter
 // "Stop now" for a status hook (○ while Claude works): {continue:false, stopReason}; for PreToolUse the
 // tool call is also denied (continue:false alone doesn't block it).
 char* hook_reply_stop(hook_kind_t kind, const char* reason);
+// Stop hook: "don't finish yet — do this" ({decision:block, reason}); Claude continues with reason as its instruction.
+char* hook_reply_continue(const char* instruction);
 // answers[i] = comma-joined labels for question i (same order as questions in tool_input).
 char* hook_reply_question(const char* tool_input_json, const char* const* answers, int n_answers);

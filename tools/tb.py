@@ -604,7 +604,7 @@ def port_free():
 
 PORT_COMMANDS = {"flash", "monitor", "ip", "backup", "restore"}
 
-STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SubagentStart", "SubagentStop"]
+STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop"]
 TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
 
 
@@ -612,7 +612,9 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
     """Claude Code `hooks` block pointing at a Tidbyt (device, sim or USB bridge).
 
     /hooks          status events, always answered immediately with {}
-    /hooks/decide   PermissionRequest + PreToolUse(AskUserQuestion): held until a button press
+    /hooks/decide   PermissionRequest + PreToolUse(AskUserQuestion): held until a button press.
+                    Stop too: answered at once unless you pressed □ ("wait for me") on that session,
+                    then held for a quick reply (keep going / run the tests / commit it / …)
     """
     base = base.rstrip("/")
 
@@ -630,6 +632,7 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
         hooks[ev] = [{"matcher": "*", "hooks": [h("/hooks", 5)]}]
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [h("/hooks/decide", decide_timeout)]})
     hooks["PermissionRequest"] = [{"matcher": "*", "hooks": [h("/hooks/decide", decide_timeout)]}]
+    hooks["Stop"] = [{"hooks": [h("/hooks/decide", decide_timeout)]}]
     hooks["SessionEnd"] = [{"hooks": [h("/hooks", 2)]}]
     return {"hooks": hooks}
 
