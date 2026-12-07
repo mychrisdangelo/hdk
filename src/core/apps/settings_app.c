@@ -19,7 +19,7 @@ static const char* TAG = "app.settings";
 
 enum { ROW_BRIGHT, ROW_COLOURS, ROW_ORDER, ROW_SAVER, ROW_OFF, ROW_SPEED, ROW_RUMBLE, ROW_DEFAULTS, ROW_COUNT };
 static const char* const ROW_NAMES[ROW_COUNT] = {"BRIGHT", "COLOURS", "ORDER", "SAVER", "SLEEP", "SPEED", "RUMBLE", "DEFAULTS"};
-#define RESET_ARM_MS 4000u  // DEFAULTS: the second ✕ must come within this
+#define RESET_ARM_MS 6000u  // DEFAULTS: the second ✕ must come within this
 static const char* const ROW_IDS[ROW_COUNT] = {"brightness", "colours", "colour_order", "saver_after", "off_after",
                                               "text_speed", "rumble", "defaults"};
 static const char* const CH_NAMES[3] = {"RED", "GREEN", "BLUE"};
@@ -341,12 +341,18 @@ static void render_list(const app_t* app, fb_t* fb, uint32_t now) {
     char v[16];
     value_text(app, i, v, sizeof(v));
     int w = text_width(v);
+    if (i == ROW_DEFAULTS && app->setui.reset_armed && !app_time_reached(now, app->setui.reset_armed)) {
+      // armed: "SURE" + the confirm button itself (✕ on a DualSense, A on a Switch controller), blinking, so it's
+      // obvious which button says yes
+      text_draw(fb, 64 - 7 - text_width("SURE") - 1, y, "SURE", C_YELLOW);
+      if ((now / 400) % 2 == 0) ui_role_btn(app, fb, 58, y, BTN_CROSS, C_YELLOW);
+      continue;
+    }
     if (i == ROW_COLOURS) {
       text_draw(fb, 64 - w - 5, y, v, sel ? C_YELLOW : C_DIM);
       text_draw(fb, 61, y, ">", sel ? C_YELLOW : C_FAINT);
     } else text_draw(fb, 64 - w, y, v, sel ? C_YELLOW : C_DIM);
   }
-  (void)now;
   if (top > 0) fb_rect(fb, 62, 7, 2, 1, C_DIM);         // more above
   if (top + rows < n) fb_rect(fb, 62, 31, 2, 1, C_DIM);  // more below
 }

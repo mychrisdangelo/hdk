@@ -159,8 +159,11 @@ char* api_state_json(const app_t* app) {
     cJSON_AddStringToObject(o, "title", s->title);  // Claude Code's AI title for the session
     cJSON_AddStringToObject(o, "cwd", s->cwd);
     // the READ view's text (authed state only: it can be your prompt), who said it, seconds ago
+    // the latest exchange: your prompt ("you", "you_s") and Claude's latest words ("said", "said_s"); -1 = none
+    cJSON_AddStringToObject(o, "you", s->you);
+    cJSON_AddNumberToObject(o, "you_s", s->you_ms ? (double)((uint32_t)(app->now_ms - s->you_ms) / 1000u) : -1);
     cJSON_AddStringToObject(o, "said", s->said);
-    cJSON_AddStringToObject(o, "said_by", s->said_by == SAID_YOU ? "you" : s->said_by == SAID_CLAUDE ? "claude" : "");
+    cJSON_AddStringToObject(o, "said_by", s->said[0] ? "claude" : "");  // older pages: said was either side's
     cJSON_AddNumberToObject(o, "said_s", s->said_ms ? (double)((uint32_t)(app->now_ms - s->said_ms) / 1000u) : -1);
     cJSON_AddNumberToObject(o, "seen_s", (double)((uint32_t)(app->now_ms - s->updated_ms) / 1000u));  // since last hook
     int waiting = 0;

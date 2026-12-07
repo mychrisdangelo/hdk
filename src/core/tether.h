@@ -57,5 +57,10 @@ void tether_rx_free(tether_rx_t* rx);
 // incomplete after `stale_ms` is dropped when a new message needs its slot.
 tether_ev_t tether_rx_line(tether_rx_t* rx, const char* line, size_t len, uint32_t now_ms);
 
+// A METHOD starting with '!' ("!POST") = the bridge relayed it from another machine (bridge.py --relay): it is a
+// network request, NOT the cable, so it is never trusted (needs a token, never the setup network's rights).
+// Strips the '!' in place and returns true for such requests. Old firmware rejects "!POST", which fails safe.
+bool tether_req_relayed(char** method);
+
 // Request header "METHOD PATH HOST TOKEN\n": parses in place (writes NULs). Returns body offset or -1.
 int tether_req_split(char* msg, size_t len, char** method, char** path, char** host, char** token);

@@ -604,8 +604,8 @@ void claude_press_home(app_t* app, button_t b, uint32_t held, uint32_t now, fx_l
   if (b == BTN_TRIANGLE && fs) {  // △ = READ: Claude's latest words in big letters (and △ again = back)
     app->read_mode = !app->read_mode;
     app->read_since = now;
-    LOG_I(TAG, "READ view %s (session %.8s, %u chars said)", app->read_mode ? "on" : "off", fs->id,
-          (unsigned)strlen(fs->said));
+    LOG_I(TAG, "READ view %s (session %.8s, you %u chars, Claude %u chars)", app->read_mode ? "on" : "off", fs->id,
+          (unsigned)strlen(fs->you), (unsigned)strlen(fs->said));
   } else if (b == BTN_CIRCLE && app->read_mode) {  // ○ in READ = back to the normal session screen
     app->read_mode = false;
     LOG_I(TAG, "READ view off (○)");

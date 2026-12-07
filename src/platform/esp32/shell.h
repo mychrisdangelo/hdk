@@ -18,6 +18,7 @@ typedef struct {
   size_t body_len;
   bool setup_link;  // arrived over the Tidbyt's own setup network (§4c)
   bool secure;      // arrived over HTTPS (:443, the Tidbyt's own key)
+  bool relayed;     // USB, but the bridge relayed it from another machine: untrusted like WiFi
   void* block;  // freed by the shell
 } shell_req_t;
 

@@ -227,24 +227,31 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
     for (int i = 0; i < total && i < 12; i++) fb_rect(fb, i * 5, 31, 3, 1, i == pos ? C_ORANGE : C_FAINT);
 }
 
-// ---------------------------------------------------------------- READ (△): a teleprompter of the latest words
-//   ✽ HDK               YOU 2!   state glyph · name / project / spinner word · YOU (your prompt) · waiting
-//   MERGING THE              ┃   Claude's latest words in the 5x7 font, word-wrapped, 8 px rows,
-//   RESET-BUTTON             ┃   scrolling UP 1 px at a time (2 s hold at the start, 3 s at the end, then
-//   BRANCH; BOTH             ╹   again); rows dim as they slide in / out; a progress tick on the right edge
+// ---------------------------------------------------------------- READ (△): a teleprompter of the latest exchange
+//   ✽ CHURNING...       YOU 2!   state glyph · spinner word / NEEDS YOU / DONE / READY · YOU (while your prompt
+//   MERGE THE RESET          ┃     is on top) · n/N · waiting
+//   ·························┃   one script: your prompt (cyan), a faint rule, Claude's latest words (warm white),
+//   MERGING THE              ╹   word-wrapped 5x7 rows scrolling UP 1 px at a time: hold 2 s on the first rows, again
+//                                on Claude's first row, 3 s on the last, fade, loop. Rows dim at the edges; new words
+//                                slide in and the script restarts from the part that changed. Progress tick, right.
 #define READ_TOP 7        // the text area: rows READ_TOP..31 (25 px: three 8 px rows + 1 px of air on top)
 #define READ_PITCH 8      // 7 px glyphs + 1 px between rows
 #define READ_WRAP 61      // px per row: x 0..60; 61-62 blank, 63 = the progress tick
 #define READ_BOLD false   // bold: 1 px heavier strokes, but only ~8 letters a row
-#define READ_MAX_LINES 48
+#define READ_MAX_LINES 64 // the whole script: your prompt + the rule + Claude's words (each ≤ 256 chars ≈ 30 rows)
+#define READ_YOU_MAX 31   // your rows at most (leaves room for the rule and Claude's)
 #define READ_LOOP_FADE_MS 300u  // the end of a lap fades out, the next one fades in
+#define READ_VIEW_H (3 * READ_PITCH - 1)  // 23: three rows (y 8..30); the end lines up like the start
+
+enum { PART_YOU, PART_RULE, PART_CLAUDE, PART_STATUS /* what it is doing: nothing said yet */, PART_EMPTY };
+static const rgb_t READ_YOU_C = {120, 215, 235}, READ_YOU_DIM = {60, 140, 160};
 
 const char* claude_read_text(const session_t* s, said_by_t* by) {
   if (s->said[0]) {
-    *by = (said_by_t)s->said_by;
+    *by = SAID_CLAUDE;
     return s->said;
   }
-  *by = SAID_NONE;  // nothing said yet: what it's doing (the header names the session), cleaned the same way
+  *by = SAID_NONE;  // Claude hasn't said anything yet: what it's doing, cleaned the same way
   CORE_PSRAM_BSS static char line[APP_SAID_MAX];  // static: small task stack; rendering is single-threaded
   said_clean(line, sizeof(line), s->detail);
   return line;
@@ -252,18 +259,23 @@ const char* claude_read_text(const session_t* s, said_by_t* by) {
 
 static uint32_t read_step_ms(int speed) { return speed <= 0 ? 200u : speed == 1 ? 125u : 50u; }  // 5 · 8 · 20 px/s
 
-int claude_read_scroll(int content_h, uint32_t t, int speed, int* fade_pct) {
-  const int view_h = 3 * READ_PITCH - 1;  // 23: three rows (y 8..30); the end lines up like the start
-  int range = content_h > view_h ? content_h - view_h : 0;
+int claude_read_scroll(int content_h, int part_y, bool from_part, uint32_t t, int speed, int* fade_pct) {
+  int range = content_h > READ_VIEW_H ? content_h - READ_VIEW_H : 0;
   if (fade_pct) *fade_pct = 100;
   if (!range) return 0;  // fits: holds still
+  if (part_y <= 0 || part_y >= range) part_y = 0;  // no second stop (or it coincides with the end)
   const uint32_t step = read_step_ms(speed);
-  const uint32_t lap = APP_READ_HOLD_START_MS + (uint32_t)range * step + APP_READ_HOLD_END_MS;
+  const uint32_t to_part = APP_READ_HOLD_START_MS + (uint32_t)part_y * step;  // when the second stop begins
+  const uint32_t hold_part = part_y ? APP_READ_HOLD_START_MS : 0;
+  const uint32_t lap = to_part + hold_part + (uint32_t)(range - part_y) * step + APP_READ_HOLD_END_MS;
+  if (from_part && part_y) t += to_part;  // new words from Claude: start on its first row
   uint32_t tt = t % lap;
   if (fade_pct && t >= lap && tt < READ_LOOP_FADE_MS) *fade_pct = (int)(tt * 100 / READ_LOOP_FADE_MS);  // next lap in
   if (fade_pct && lap - tt <= READ_LOOP_FADE_MS) *fade_pct = (int)((lap - tt) * 100 / READ_LOOP_FADE_MS);  // lap out
   if (tt < APP_READ_HOLD_START_MS) return 0;
-  uint32_t off = (tt - APP_READ_HOLD_START_MS) / step;
+  if (tt < to_part) return (int)((tt - APP_READ_HOLD_START_MS) / step);
+  if (tt < to_part + hold_part) return part_y;
+  uint32_t off = (uint32_t)part_y + (tt - to_part - hold_part) / step;
   return off > (uint32_t)range ? range : (int)off;
 }
 
@@ -289,6 +301,26 @@ const char* claude_read_title(const session_t* s, char* buf, size_t n) {
   }
 }
 
+int claude_read_script(const session_t* s, read_row_t* rows, int max, int* part_y) {
+  said_by_t by;
+  const char* claude = claude_read_text(s, &by);
+  CORE_PSRAM_BSS static uint16_t st[READ_MAX_LINES];
+  CORE_PSRAM_BSS static uint8_t ln[READ_MAX_LINES];
+  int n = 0, you_max = max - 2 < READ_YOU_MAX ? max - 2 : READ_YOU_MAX;
+  if (part_y) *part_y = 0;
+  if (s->you[0] && you_max > 0) {
+    int k = text_wrap_big(s->you, READ_WRAP, READ_BOLD, st, ln, you_max);
+    for (int i = 0; i < k; i++) rows[n++] = (read_row_t){s->you + st[i], ln[i], PART_YOU};
+  }
+  if (claude[0] && n < max && (by == SAID_CLAUDE || !n)) {  // the status line only when nothing was said at all
+    if (n) rows[n++] = (read_row_t){"", 0, PART_RULE};
+    if (part_y && n) *part_y = n * READ_PITCH;
+    int k = text_wrap_big(claude, READ_WRAP, READ_BOLD, st, ln, max - n < READ_MAX_LINES ? max - n : READ_MAX_LINES);
+    for (int i = 0; i < k; i++) rows[n++] = (read_row_t){claude + st[i], ln[i], by == SAID_CLAUDE ? PART_CLAUDE : PART_STATUS};
+  }
+  return n;
+}
+
 void view_claude_read(const app_t* app, fb_t* fb, uint32_t now) {
   int si = app->focus_session;
   if (si < 0 || !app->sessions[si].used) {
@@ -298,10 +330,37 @@ void view_claude_read(const app_t* app, fb_t* fb, uint32_t now) {
   const session_t* s = &app->sessions[si];
   int total, pos = ordinal(app, si, &total);
   bool working = s->status == SESS_THINKING || s->status == SESS_TOOL || s->status == SESS_NEEDS_YOU;
-  said_by_t by;
-  const char* text = claude_read_text(s, &by);
 
-  // header: state glyph · name · [YOU] [n/N] [n!]
+  // the script: your prompt, a rule, Claude's words (or what it's doing; or NOTHING SAID YET)
+  CORE_PSRAM_BSS static read_row_t rows[READ_MAX_LINES];
+  int part_y = 0, nrows = claude_read_script(s, rows, READ_MAX_LINES, &part_y);
+  if (!nrows) rows[nrows++] = (read_row_t){"NOTHING SAID YET", 16, PART_EMPTY};
+  int content_h = nrows * READ_PITCH - 1;
+
+  // timing: from when it last changed (or you opened / switched to it); restart from the part that changed
+  uint32_t anchor = app->read_since;
+  bool from_part = false;
+  if (s->you_ms && (int32_t)(s->you_ms - anchor) > 0) anchor = s->you_ms;
+  if (s->said_ms && (int32_t)(s->said_ms - anchor) > 0) {
+    anchor = s->said_ms;
+    from_part = true;  // Claude's words are the newest: start on them (your prompt comes round on the next lap)
+  }
+  uint32_t since = (int32_t)(now - anchor) > 0 ? now - anchor : 0;
+  int fade = 100;
+  int off = claude_read_scroll(content_h, part_y, from_part, since, app->set.text_speed, &fade);
+  int slide = 0;  // new words: they slide down into place and fade in
+  uint32_t changed = s->you_ms;
+  if (s->said_ms && (!changed || (int32_t)(s->said_ms - changed) > 0)) changed = s->said_ms;
+  if (changed && (int32_t)(now - changed) >= 0 && now - changed < APP_READ_SLIDE_MS) {
+    uint32_t dt = now - changed;
+    slide = -(int)(((uint32_t)APP_READ_SLIDE_MS - dt) * 6 / APP_READ_SLIDE_MS);
+    int f = (int)(dt * 100 / APP_READ_SLIDE_MS);
+    if (f < fade) fade = f;
+  }
+  int top = off / READ_PITCH < nrows ? off / READ_PITCH : nrows - 1;
+  bool you_on_top = rows[top].part == PART_YOU;
+
+  // header: state glyph · spinner word · [YOU] [n/N] [n!]
   rgb_t sc = s->status == SESS_NEEDS_YOU ? C_MAGENTA : working ? C_ORANGE : s->status == SESS_DONE ? C_GREEN : C_DIM;
   if (s->status == SESS_DONE) glyph_draw(fb, 0, 0, GLYPH_CHECK, C_GREEN);
   else if (working)
@@ -323,53 +382,45 @@ void view_claude_read(const app_t* app, fb_t* fb, uint32_t now) {
     text_draw(fb, right, 0, n, C_FAINT);
     right -= 3;
   }
-  if (by == SAID_YOU) {  // the words below are your prompt (cyan); Claude's words (warm white) carry no label, so
-                        // the header keeps room for the spinner word
-    right -= text_width("YOU");
-    text_draw(fb, right, 0, "YOU", rgb(60, 140, 160));
-    right -= 3;
+  // the word: spinner word / NEEDS YOU / DONE / READY; short of room, "SCHLEPPING..." loses its dots, not letters
+  char tw[24], fit[24];
+  const char* title = claude_read_title(s, tw, sizeof(tw));
+  str_copy(fit, sizeof(fit), title);
+  for (size_t n = strlen(fit); n > 0 && fit[n - 1] == '.';) fit[--n] = 0;
+  // YOU: the rows on top are your prompt (cyan); Claude's words (warm white) carry no label. The word comes first:
+  // YOU only shows if the word still fits whole beside it (never a clipped "NEEDS" next to a cyan YOU)
+  const int you_w = text_width("YOU") + 3;
+  if (you_on_top && text_width(fit) <= right - 7 - you_w) {
+    right -= you_w;
+    text_draw(fb, right + 3, 0, "YOU", READ_YOU_DIM);
   }
-  char tw[24];
-  text_ticker(fb, 7, 0, right - 7, claude_read_title(s, tw, sizeof(tw)), sc, now);
+  if (text_width(title) > right - 7) title = fit;
+  text_ticker(fb, 7, 0, right - 7, title, sc, now);
 
-  // the words: Claude warm white, you soft cyan, a status line grey
-  rgb_t tc = by == SAID_YOU ? rgb(120, 215, 235) : by == SAID_CLAUDE ? rgb(255, 238, 220) : rgb(140, 140, 155);
-  if (!text[0]) {
-    text = "NOTHING SAID YET";
-    tc = C_FAINT;
-  }
-  CORE_PSRAM_BSS static uint16_t start[READ_MAX_LINES];
-  CORE_PSRAM_BSS static uint8_t len[READ_MAX_LINES];
-  int lines = text_wrap_big(text, READ_WRAP, READ_BOLD, start, len, READ_MAX_LINES);
-  int content_h = lines * READ_PITCH - 1;
-
-  uint32_t anchor = s->said_ms;
-  if (!anchor || (int32_t)(app->read_since - anchor) > 0) anchor = app->read_since;  // opened / switched later
-  uint32_t since = (int32_t)(now - anchor) > 0 ? now - anchor : 0;
-  int fade = 100;
-  int off = claude_read_scroll(content_h, since, app->set.text_speed, &fade);
-  int slide = 0;  // new words: a fresh page slides down into place and fades in
-  if (s->said_ms && (int32_t)(now - s->said_ms) >= 0 && now - s->said_ms < APP_READ_SLIDE_MS) {
-    uint32_t dt = now - s->said_ms;
-    slide = -(int)(((uint32_t)APP_READ_SLIDE_MS - dt) * 6 / APP_READ_SLIDE_MS);
-    int f = (int)(dt * 100 / APP_READ_SLIDE_MS);
-    if (f < fade) fade = f;
-  }
-  for (int i = 0; i < lines; i++) {
+  // the rows: you soft cyan, Claude warm white, a status line grey, the rule faint
+  for (int i = 0; i < nrows; i++) {
     int y = READ_TOP + 1 + i * READ_PITCH - off + slide;
     if (y + TEXT_BIG_H <= READ_TOP || y >= 32) continue;
     int pct = row_pct(y) * fade / 100;
-    text_draw_big(fb, 0, y, text + start[i], len[i], rgb_dim(tc, pct), READ_BOLD, READ_TOP, 32);
+    const read_row_t* r = &rows[i];
+    if (r->part == PART_RULE) {  // between your prompt and Claude's words: a dotted rule at mid-row
+      rgb_t rc = rgb_dim(rgb(70, 70, 85), pct);
+      for (int x = 0; x < READ_WRAP; x += 2)
+        if (y + 3 >= READ_TOP && y + 3 < 32) fb_px(fb, x, y + 3, rc);
+      continue;
+    }
+    rgb_t c = r->part == PART_YOU ? READ_YOU_C : r->part == PART_CLAUDE ? rgb(255, 238, 220)
+              : r->part == PART_STATUS ? rgb(140, 140, 155) : C_FAINT;
+    text_draw_big(fb, 0, y, r->text, r->len, rgb_dim(c, pct), READ_BOLD, READ_TOP, 32);
   }
 
   // progress: a thin track on the right edge with a tick for where the visible rows are
-  int view_h = 3 * READ_PITCH - 1;
-  if (content_h > view_h) {
-    int track = 32 - READ_TOP, tick = track * view_h / content_h;
+  if (content_h > READ_VIEW_H) {
+    int track = 32 - READ_TOP, tick = track * READ_VIEW_H / content_h;
     if (tick < 3) tick = 3;
-    int ty = READ_TOP + (track - tick) * off / (content_h - view_h);
+    int ty = READ_TOP + (track - tick) * off / (content_h - READ_VIEW_H);
     fb_rect(fb, 63, READ_TOP, 1, track, rgb(30, 30, 38));
-    fb_rect(fb, 63, ty, 1, tick, by == SAID_YOU ? rgb(60, 140, 160) : rgb(170, 110, 60));
+    fb_rect(fb, 63, ty, 1, tick, you_on_top ? READ_YOU_DIM : rgb(170, 110, 60));
   }
 }
 

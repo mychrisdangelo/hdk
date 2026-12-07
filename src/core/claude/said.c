@@ -105,10 +105,14 @@ uint32_t said_key(const char* clean) {
 }
 
 static void set_said(session_t* s, const char* clean, said_by_t by, uint32_t now, const char* why) {
-  if (s->said_by == by && !strcmp(s->said, clean)) return;
-  str_copy(s->said, sizeof(s->said), clean);
-  s->said_by = (uint8_t)by;
-  s->said_ms = now;
+  char* dst = by == SAID_YOU ? s->you : s->said;
+  uint32_t* ms = by == SAID_YOU ? &s->you_ms : &s->said_ms;
+  if (!strcmp(dst, clean)) {
+    LOG_D(TAG, "session %.8s: %s unchanged (%s)", s->id, by == SAID_YOU ? "prompt" : "Claude's words", why);
+    return;
+  }
+  str_copy(dst, APP_SAID_MAX, clean);
+  *ms = now;
   LOG_I(TAG, "session %.8s: %s (%s, %u chars): '%.48s'", s->id, by == SAID_YOU ? "you said" : "Claude said", why,
         (unsigned)strlen(clean), clean);
 }
