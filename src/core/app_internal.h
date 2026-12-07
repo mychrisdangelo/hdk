@@ -39,6 +39,14 @@ void prompts_park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kin
 void prompts_resolve(app_t* app, int pi, char* body, const char* why, fx_list_t* fx);
 void prompts_press(app_t* app, button_t b, uint32_t held, fx_list_t* fx);
 void prompts_tick(app_t* app, uint32_t now, fx_list_t* fx);  // deadlines → {} (the terminal asks)
+// DONE · NEXT? polls (POST /hooks/next). Park replaces the session's older poll; over APP_MAX_POLLS the oldest goes.
+void prompts_poll_park(app_t* app, int si, uint32_t req_id, uint32_t now, fx_list_t* fx);
+int prompts_poll_for_session(const app_t* app, int si);  // index, or -1
+void prompts_poll_open(app_t* app, int i);                // VIEW_NEXT
+void prompts_poll_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx);
+// Answer it with nothing (Claude stays done); session -1 = every poll. host: polls of that machine's sessions.
+void prompts_poll_release_session(app_t* app, int si, const char* why, fx_list_t* fx);
+void prompts_poll_release_host(app_t* app, const char* host, const char* why, fx_list_t* fx);
 
 // ---- menu.c
 void menu_open(app_t* app);
@@ -58,4 +66,5 @@ void boot_render(const app_t* app, fb_t* fb, uint32_t now);
 void view_claude_home(const app_t* app, fb_t* fb, uint32_t now);
 void view_claude_prompt(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now);
 void view_claude_stop(const app_t* app, fb_t* fb, uint32_t now);
+void view_claude_next(const app_t* app, const poll_t* p, fb_t* fb, uint32_t now);
 bool view_session_needs_you(const app_t* app, int si);

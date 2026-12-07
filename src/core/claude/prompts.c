@@ -1,6 +1,8 @@
-// The Claude app's parked requests: a PermissionRequest, an AskUserQuestion, or a held Stop ("wait for me")
-// waits here — its HTTP request open in the shell — until a button (or the web page) answers it, the client
-// goes away, or the deadline passes (then {} → the terminal asks as usual). Owns app->pending, focus_pending.
+// The Claude app's parked requests: a PermissionRequest or an AskUserQuestion waits here — its HTTP request open
+// in the shell — until a button (or the web page) answers it, the client goes away, or the deadline passes (then
+// {} → the terminal asks as usual). Also the DONE · NEXT? polls: a finished session's asyncRewake Stop hook
+// (POST /hooks/next) waits here for a quick reply, in its own small table. Owns app->pending, focus_pending,
+// app->polls, focus_poll.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,7 +80,7 @@ void prompts_park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kin
   p->req_id = req_id;
   p->session = si;
   p->kind = kind;
-  str_copy(p->tool, sizeof(p->tool), kind == PEND_STOP ? "Stop" : h->tool_name);
+  str_copy(p->tool, sizeof(p->tool), h->tool_name);
   str_copy(p->detail, sizeof(p->detail), h->detail);
   str_copy(p->summary, sizeof(p->summary), h->summary);
   if (h->tool_input_json) p->tool_input_json = strdup(h->tool_input_json);
@@ -93,7 +95,7 @@ void prompts_park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kin
   p->seq = ++app->seq;
   app->sessions[si].status = SESS_NEEDS_YOU;
   LOG_I(TAG, "parked #%u req=%u %s %s '%.40s' (timeout %us)", (unsigned)p->seq, (unsigned)req_id,
-        kind == PEND_PERMISSION ? "permission" : kind == PEND_QUESTION ? "question" : "what next", p->tool, p->detail,
+        kind == PEND_PERMISSION ? "permission" : "question", p->tool, p->detail,
         (unsigned)(app->decide_timeout_ms / 1000));
   const view_t was = app->view;
   if (app->view != VIEW_PROMPT) prompts_open(app, pi);
@@ -175,26 +177,90 @@ static void finish_question(app_t* app, int pi, fx_list_t* fx) {
   prompts_resolve(app, pi, body ? body : hook_reply_empty(), "answered from controller", fx);
 }
 
-// DONE · WHAT NEXT?  ↑/↓ choose, ✕ send; △ / ○ / THAT'S ALL = let Claude finish.
-static void press_quick_reply(app_t* app, int pi, button_t b, fx_list_t* fx) {
-  pending_t* p = &app->pending[pi];
+// ---------------------------------------------------------------- DONE · NEXT? polls
+
+int prompts_poll_for_session(const app_t* app, int si) {
+  for (int i = 0; i < APP_MAX_POLLS; i++)
+    if (app->polls[i].used && app->polls[i].session == si) return i;
+  return -1;
+}
+
+static void poll_answer(app_t* app, int i, const char* text, const char* why, fx_list_t* fx) {
+  poll_t* p = &app->polls[i];
+  LOG_I(TAG, "poll #%u req=%u released (%s): %s", (unsigned)p->seq, (unsigned)p->req_id, why,
+        text && *text ? "reply sent → Claude wakes" : "nothing");
+  if (text) {  // text/plain: the hook one-liner prints a non-empty answer to stderr and exits 2 (asyncRewake)
+    char* body = strdup(text);
+    if (body) fx_push_reply(fx, p->req_id, 200, "text/plain", body, strlen(body));
+    else LOG_E(TAG, "poll #%u: out of memory for the reply", (unsigned)p->seq);
+  }
+  memset(p, 0, sizeof(*p));
+  if (app->view == VIEW_NEXT && app->focus_poll == i) app->view = VIEW_HOME;
+}
+
+void prompts_poll_release_session(app_t* app, int si, const char* why, fx_list_t* fx) {
+  for (int i = 0; i < APP_MAX_POLLS; i++)
+    if (app->polls[i].used && (si < 0 || app->polls[i].session == si)) poll_answer(app, i, "", why, fx);
+}
+
+void prompts_poll_release_host(app_t* app, const char* host_in, const char* why, fx_list_t* fx) {
+  char host[sizeof(app->sessions[0].host)];  // stored (truncated) form, like sessions_get_or_create
+  str_copy(host, sizeof(host), host_in);
+  for (int i = 0; i < APP_MAX_POLLS; i++)
+    if (app->polls[i].used && !strcmp(app->sessions[app->polls[i].session].host, host)) poll_answer(app, i, "", why, fx);
+}
+
+void prompts_poll_park(app_t* app, int si, uint32_t req_id, uint32_t now, fx_list_t* fx) {
+  prompts_poll_release_session(app, si, "a newer Stop for this session", fx);
+  int slot = -1;
+  for (int i = 0; i < APP_MAX_POLLS && slot < 0; i++)
+    if (!app->polls[i].used) slot = i;
+  if (slot < 0) {  // full: the oldest finished session gives way (it keeps showing DONE, just no NEXT?)
+    slot = 0;
+    for (int i = 1; i < APP_MAX_POLLS; i++)
+      if (app->polls[i].seq < app->polls[slot].seq) slot = i;
+    LOG_W(TAG, "%d NEXT? polls held: releasing the oldest (session %.8s)", APP_MAX_POLLS,
+          app->sessions[app->polls[slot].session].id);
+    poll_answer(app, slot, "", "poll table full", fx);
+  }
+  poll_t* p = &app->polls[slot];
+  *p = (poll_t){.used = true, .req_id = req_id, .session = si, .created_ms = now,
+                .deadline_ms = now + APP_POLL_TIMEOUT_MS, .seq = ++app->seq};
+  LOG_I(TAG, "poll #%u req=%u: %s/%.8s done, NEXT? held (%us)", (unsigned)p->seq, (unsigned)req_id,
+        app->sessions[si].host, app->sessions[si].id, (unsigned)(APP_POLL_TIMEOUT_MS / 1000));
+}
+
+void prompts_poll_open(app_t* app, int i) {
+  app->view = VIEW_NEXT;
+  app->focus_poll = i;
+  app->focus_session = app->polls[i].session;
+  LOG_I(TAG, "showing NEXT? #%u", (unsigned)app->polls[i].seq);
+}
+
+// DONE · NEXT?  ↑/↓ choose, ✕ send; △ / THAT'S ALL = nothing (Claude stays done); ○ back (the poll stays).
+void prompts_poll_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx) {
+  int i = app->focus_poll;
+  poll_t* p = &app->polls[i];
   session_t* s = &app->sessions[p->session];
   int n = N_QUICK_REPLIES;
   if (b == BTN_UP || b == BTN_LEFT) p->cursor = (uint8_t)((p->cursor + n - 1) % n);
   else if (b == BTN_DOWN || b == BTN_RIGHT) p->cursor = (uint8_t)((p->cursor + 1) % n);
-  else if (b == BTN_L1 || b == BTN_R1) cycle_pending(app, b == BTN_R1 ? 1 : -1);
-  else if (b == BTN_CROSS && QUICK_REPLIES[p->cursor].instruction) {
+  else if (b == BTN_CIRCLE) {
+    app->view = VIEW_HOME;
+    LOG_I(TAG, "back from NEXT? #%u; it stays open", (unsigned)p->seq);
+  } else if (b == BTN_CROSS && QUICK_REPLIES[p->cursor].instruction) {
     const quick_reply_t* q = &QUICK_REPLIES[p->cursor];
-    char reason[200];
-    snprintf(reason, sizeof(reason), "From the Tidbyt controller: %s", q->instruction);
+    // Claude gets this as a system reminder from a background hook: say plainly that it is the user's instruction.
+    CORE_PSRAM_BSS static char text[200];  // static: small task stack
+    snprintf(text, sizeof(text), "The user replied from the Tidbyt: %s", q->instruction);
     s->status = SESS_THINKING;
+    s->turn_ms = now;
     s->stop_outcome = STOP_NONE;
     str_copy(s->detail, sizeof(s->detail), q->label);
-    prompts_resolve(app, pi, hook_reply_continue(reason), q->label, fx);
+    poll_answer(app, i, text, q->label, fx);
     fx_pad(fx, app->lightbar, 60);
   } else if (b == BTN_CROSS || b == BTN_TRIANGLE) {
-    s->status = SESS_DONE;
-    prompts_resolve(app, pi, hook_reply_empty(), "that's all → Claude finishes", fx);
+    poll_answer(app, i, "", "that's all → Claude stays done", fx);
   }
 }
 
@@ -222,10 +288,6 @@ void prompts_press(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
   if (b == BTN_CIRCLE) {  // ○ = back: the prompt stays waiting (marked ! in Home), nothing is answered
     app->view = VIEW_HOME;
     LOG_I(TAG, "back from prompt #%u; it stays waiting", (unsigned)p->seq);
-    return;
-  }
-  if (p->kind == PEND_STOP) {
-    press_quick_reply(app, pi, b, fx);
     return;
   }
   if (b == BTN_L1 || b == BTN_R1) {
@@ -283,6 +345,8 @@ void prompts_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   for (int i = 0; i < APP_MAX_PENDING; i++)
     if (app->pending[i].used && app_time_reached(now, app->pending[i].deadline_ms))
       prompts_resolve(app, i, hook_reply_empty(), "device timeout → terminal will ask", fx);
+  for (int i = 0; i < APP_MAX_POLLS; i++)
+    if (app->polls[i].used && app_time_reached(now, app->polls[i].deadline_ms)) poll_answer(app, i, "", "deadline", fx);
 }
 
 void app_on_request_closed(app_t* app, uint32_t req_id, uint32_t now, fx_list_t* fx) {
@@ -292,5 +356,7 @@ void app_on_request_closed(app_t* app, uint32_t req_id, uint32_t now, fx_list_t*
       LOG_I(TAG, "client closed parked req=%u (answered elsewhere?)", (unsigned)req_id);
       prompts_resolve(app, i, NULL, "client went away", fx);
     }
+  for (int i = 0; i < APP_MAX_POLLS; i++)
+    if (app->polls[i].used && app->polls[i].req_id == req_id) poll_answer(app, i, NULL, "client went away", fx);
   app_update_lightbar(app, fx);
 }

@@ -114,6 +114,7 @@ int sessions_get_or_create(app_t* app, const char* host_in, const char* id_in, u
 }
 
 void sessions_remove(app_t* app, int si, fx_list_t* fx) {
+  prompts_poll_release_session(app, si, "session ended", fx);
   for (int i = 0; i < APP_MAX_PENDING; i++)
     if (app->pending[i].used && app->pending[i].session == si)
       prompts_resolve(app, i, hook_reply_empty(), "session ended", fx);
@@ -282,11 +283,14 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     }
   }
 
-  // Stop arrives on /hooks/decide; it is only held when you pressed □ ("wait for me") on that session.
-  bool hold_stop = h->kind == HOOK_STOP && s->wait_for_me && !prompts_for_session(app, si);
-  if (decide && h->kind == HOOK_STOP && !hold_stop) {
-    // falls through to the status update below, which replies {}
-    LOG_I(TAG, "Stop for %.8s: finish normally (%s)", h->session_id, s->wait_for_me ? "a prompt is already open" : "□ off");
+  // Typing in the terminal (or any new turn of the main agent) ends the wait for a NEXT? reply: the poll answers
+  // "nothing". Tool calls from a background subagent (agent_id set) are not the main turn.
+  if (h->kind == HOOK_USER_PROMPT_SUBMIT || (h->kind == HOOK_PRE_TOOL_USE && !h->agent_id[0]))
+    prompts_poll_release_session(app, si, "a new turn started", fx);
+
+  // Stop on /hooks/decide (hooks written before DONE · NEXT? moved to /hooks/next): a plain status hook now.
+  if (decide && h->kind == HOOK_STOP) {
+    LOG_I(TAG, "Stop for %.8s on /hooks/decide: status only (reconnect to get NEXT? replies)", h->session_id);
   } else if (decide) {
     if (h->kind == HOOK_PERMISSION_REQUEST && hook_tool_needs_input_echo(h->tool_name) &&
         (h->input_trimmed || !h->tool_input_json)) {
@@ -302,13 +306,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     } else if (h->kind == HOOK_PERMISSION_REQUEST) prompts_park(app, h, si, req_id, PEND_PERMISSION, now, fx);
     else if (h->kind == HOOK_PRE_TOOL_USE && !strcmp(h->tool_name, "AskUserQuestion") && h->n_questions > 0)
       prompts_park(app, h, si, req_id, PEND_QUESTION, now, fx);
-    else if (hold_stop) {  // Claude finished: hold the turn open for a quick reply
-      s->tool[0] = 0;
-      if (h->detail[0]) str_copy(s->detail, sizeof(s->detail), h->detail);
-      take_background_tasks(s, h);
-      if (h->bg_agents == 0 && h->background_tasks >= 0) subagents_clear(s, "turn ended, none in the background");
-      prompts_park(app, h, si, req_id, PEND_STOP, now, fx);
-    } else {
+    else {
       LOG_I(TAG, "decide endpoint got %s/%s: nothing to decide", h->event_name, h->tool_name);
       fx_reply_json(fx, req_id, 200, hook_reply_empty());
     }
@@ -339,9 +337,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
       if (!strcmp(h->source, "clear") && app->handoff.used && !strcmp(app->handoff.host, s->host) &&
           !strcmp(app->handoff.project, s->project) && (uint32_t)(now - app->handoff.at) <= APP_HANDOFF_MS) {
         if (!s->focus[0]) str_copy(s->focus, sizeof(s->focus), app->handoff.focus);
-        s->wait_for_me = s->wait_for_me || app->handoff.wait_for_me;
-        LOG_I(TAG, "session %.8s takes over from the one /clear ended: focus '%s', wait for me %s", s->id, s->focus,
-              s->wait_for_me ? "on" : "off");
+        LOG_I(TAG, "session %.8s takes over from the one /clear ended: focus '%s'", s->id, s->focus);
       }
       app->handoff.used = false;
       break;
@@ -425,12 +421,11 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     case HOOK_SESSION_END:
       LOG_I(TAG, "session %s/%.8s ending: %s", host, s->id, h->reason[0] ? h->reason : "?");
       app->handoff.used = false;
-      if (!strcmp(h->reason, "clear") && (s->focus[0] || s->wait_for_me)) {  // the next session inherits these
+      if (!strcmp(h->reason, "clear") && s->focus[0]) {  // the next session inherits the focus word
         app->handoff.used = true;
         str_copy(app->handoff.host, sizeof(app->handoff.host), s->host);
         str_copy(app->handoff.project, sizeof(app->handoff.project), s->project);
         str_copy(app->handoff.focus, sizeof(app->handoff.focus), s->focus);
-        app->handoff.wait_for_me = s->wait_for_me;
         app->handoff.at = now;
       }
       fx_reply_json(fx, req_id, 200, hook_reply_empty());
@@ -444,33 +439,45 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
   app_update_lightbar(app, fx);
 }
 
+void app_on_next_poll(app_t* app, const hook_t* h, const char* host, uint32_t req_id, uint32_t now, fx_list_t* fx) {
+  if (!host || !host[0]) host = "local";
+  int si = h->kind == HOOK_STOP ? sessions_get_or_create(app, host, h->session_id, now) : -1;
+  if (si < 0) {
+    LOG_W(TAG, "/hooks/next with %s (%s): nothing to wait for", h->event_name, h->kind == HOOK_STOP ? "table full" : "not Stop");
+    fx_push_reply(fx, req_id, 200, "text/plain", strdup(""), 0);
+    return;
+  }
+  app->sessions[si].updated_ms = now;
+  prompts_poll_park(app, si, req_id, now, fx);
+}
+
 // ---------------------------------------------------------------- buttons: home + STOP CLAUDE?
 
-// Home (the focused session): □ wait-for-me, ←/→ (L1/R1) other sessions, ✕ answer the oldest prompt, ○ menu.
+// Home (the focused session): ←/→ (L1/R1) other sessions, ✕ answer the oldest prompt (else this session's
+// DONE · NEXT?), ○ menu.
 void claude_press_home(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
   (void)held;
   app->view = VIEW_HOME;
   session_t* fs = sessions_focused(app);
   bool working = sessions_working(fs);
-  if (b == BTN_SQUARE && fs) {
-    fs->wait_for_me = !fs->wait_for_me;
-    LOG_I(TAG, "session %s/%.8s: wait for me when done %s", fs->host, fs->id, fs->wait_for_me ? "ON" : "off");
-    fx_pad(fx, app->lightbar, fs->wait_for_me ? 120 : 40);
-  } else if (b == BTN_CIRCLE) menu_open(app);  // ○ = back, always (never stops Claude)
+  (void)fx;
+  if (b == BTN_CIRCLE) menu_open(app);  // ○ = back, always (never stops Claude)
   else if (b == BTN_LEFT || b == BTN_L1) sessions_cycle(app, -1);
   else if (b == BTN_RIGHT || b == BTN_R1) sessions_cycle(app, 1);
   else if (b == BTN_CROSS) {
     int pi = prompts_oldest(app, app->focus_session);
     if (pi < 0) pi = prompts_oldest(app, -1);
+    int poll = prompts_poll_for_session(app, app->focus_session);
     if (pi >= 0) prompts_open(app, pi);
+    else if (poll >= 0) prompts_poll_open(app, poll);  // DONE · NEXT?
     else if (fs) {  // nothing to answer. Stopping Claude is never one button away: PS menu → the session → STOP
       char tip[32];
       pad_kind_t k = app_pad_kind(app);
       face_layout_t lay = app_face_layout(app, k);
       if (fs->status == SESS_NEEDS_YOU && fs->needs_terminal) snprintf(tip, sizeof(tip), "ANSWER IN TERMINAL");
       else if (working) snprintf(tip, sizeof(tip), "%s = MENU", padmap_button_name(k, lay, BTN_PS));
-      else snprintf(tip, sizeof(tip), "%s = WAIT FOR ME", padmap_button_name(k, lay, BTN_SQUARE));
-      app_set_hint(app, !working && !fs->needs_terminal && fs->wait_for_me ? "WAITING FOR CLAUDE" : tip, now);
+      else snprintf(tip, sizeof(tip), "NOTHING TO ANSWER");
+      app_set_hint(app, tip, now);
     }
   }
 }
@@ -501,6 +508,7 @@ void app_clear(app_t* app, fx_list_t* fx) {
     }
   for (int i = 0; i < APP_MAX_PENDING; i++)  // orphans (shouldn't exist, but never leave a hook hanging)
     if (app->pending[i].used) prompts_resolve(app, i, hook_reply_empty(), "cleared", fx);
+  prompts_poll_release_session(app, -1, "cleared", fx);
   app->view = VIEW_HOME;
   app->focus_session = app->focus_pending = -1;
   app_view_left(app, was, fx);

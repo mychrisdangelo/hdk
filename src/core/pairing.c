@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/app_internal.h"
 #include "core/log.h"
 
 static const char* TAG = "pair";
@@ -159,6 +160,7 @@ int pair_client_for_token(const app_t* app, const char* token) {
 void pair_forget(app_t* app, int idx, fx_list_t* fx) {
   if (idx < 0 || idx >= APP_MAX_CLIENTS || !app->clients[idx].used) return;
   LOG_I(TAG, "removed computer '%s' (its token stops working now)", app->clients[idx].name);
+  prompts_poll_release_host(app, app->clients[idx].name, "computer removed", fx);
   memset(&app->clients[idx], 0, sizeof(app->clients[idx]));
   fx_clients_save(fx);
 }

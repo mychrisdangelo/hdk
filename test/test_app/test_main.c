@@ -3,6 +3,7 @@
 #include "../harness.h"
 #include "core/api_json.h"
 #include "core/jsontrim.h"
+#include "core/pairing.h"
 
 #define PERM_EXTRA "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}"
 
@@ -858,10 +859,9 @@ static void test_cross_with_nothing_to_do_shows_a_hint(void) {
   post("/hooks", "stop", "mac-a");  // done
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
-  TEST_ASSERT_EQUAL_STRING("SQUARE = WAIT FOR ME", app.hint);
-  press(BTN_SQUARE, 0);
-  press(BTN_CROSS, 0);
-  TEST_ASSERT_EQUAL_STRING("WAITING FOR CLAUDE", app.hint);
+  TEST_ASSERT_EQUAL_STRING("NOTHING TO ANSWER", app.hint);  // done, and no NEXT? poll (hooks without one)
+  press(BTN_SQUARE, 0);  // □ arms nothing any more
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
 }
 
 // The hint sits over the footer for 2.5 s, then the tick clears it.
@@ -891,32 +891,51 @@ static void test_hint_shows_across_uptime_wraparound(void) {
   TEST_ASSERT_FALSE(hint_drawn(now + 2600));
 }
 
-// ================================================================ wait for me (□) + quick replies
+// ================================================================ DONE · NEXT? (Stop poll, asyncRewake)
 
-static void test_stop_finishes_normally_unless_waiting(void) {
+static bool poll_held(int si) {
+  for (int i = 0; i < APP_MAX_POLLS; i++)
+    if (app.polls[i].used && app.polls[i].session == si) return true;
+  return false;
+}
+
+static const char* text_of(uint32_t id) {  // a poll's text/plain answer ("" = nothing)
+  fx_t* r = reply_for(id);
+  TEST_ASSERT_NOT_NULL_MESSAGE(r, "no reply");
+  TEST_ASSERT_EQUAL_STRING("text/plain", r->content_type);
+  return r->body ? r->body : "";
+}
+
+// A finished turn, the way the hooks arrive: the Stop status hook + the asyncRewake poll.
+static uint32_t finish_turn(const char* host) {
+  post("/hooks", "stop", host);
+  return post("/hooks/next", "stop", host);
+}
+
+static void test_stop_finishes_at_once_and_old_decide_stop_is_status_only(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  uint32_t id = post("/hooks/decide", "stop", "mac-a");
+  uint32_t id = post("/hooks/decide", "stop", "mac-a");  // hooks written before /hooks/next
   TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
   TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
   TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+  id = post("/hooks", "stop", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
 }
 
-static void test_square_waits_and_a_quick_reply_continues(void) {
+static void test_every_finished_session_offers_next_and_a_reply_wakes_claude(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_SQUARE, 0);  // wait for me when done
-  TEST_ASSERT_TRUE(app.sessions[0].wait_for_me);
-  uint32_t id = post("/hooks/decide", "stop", "mac-a");
-  TEST_ASSERT_NULL(reply_for(id));  // held
-  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
-  TEST_ASSERT_EQUAL(PEND_STOP, app.pending[app.focus_pending].kind);
+  uint32_t id = finish_turn("mac-a");
+  TEST_ASSERT_NULL(reply_for(id));  // held, without arming anything
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // never jumps onto the screen by itself
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));  // not a "needs you" prompt
+  press(BTN_CROSS, 0);  // ✕ on the session: DONE · NEXT?
+  TEST_ASSERT_EQUAL(VIEW_NEXT, app.view);
   press(BTN_DOWN, 0);  // RUN THE TESTS
   press(BTN_CROSS, 0);
-  cJSON* r = parse(reply_for(id));
-  TEST_ASSERT_EQUAL_STRING("block", cJSON_GetObjectItem(r, "decision")->valuestring);
-  TEST_ASSERT_NOT_NULL(strstr(cJSON_GetObjectItem(r, "reason")->valuestring, "Run the tests"));
-  cJSON_Delete(r);
+  TEST_ASSERT_EQUAL_STRING("The user replied from the Tidbyt: Run the tests and fix anything that fails.", text_of(id));
   TEST_ASSERT_EQUAL(SESS_THINKING, app.sessions[0].status);
-  TEST_ASSERT_TRUE(app.sessions[0].wait_for_me);  // stays on for the next turn
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_FALSE(poll_held(0));
 }
 
 static void test_quick_replies_list_and_their_instructions(void) {
@@ -930,48 +949,118 @@ static void test_quick_replies_list_and_their_instructions(void) {
   }
 }
 
-static void test_thats_all_and_triangle_let_claude_finish(void) {
-  post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_SQUARE, 0);
-  uint32_t id = post("/hooks/decide", "stop", "mac-a");
+static void test_thats_all_and_triangle_answer_nothing(void) {
+  uint32_t id = finish_turn("mac-a");
+  press(BTN_CROSS, 0);
   press(BTN_UP, 0);  // wraps to THAT'S ALL
   press(BTN_CROSS, 0);
-  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  TEST_ASSERT_EQUAL_STRING("", text_of(id));
   TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
-  id = post("/hooks/decide", "stop", "mac-a");
+  id = finish_turn("mac-a");
+  press(BTN_CROSS, 0);
   press(BTN_TRIANGLE, 0);
-  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
-  press(BTN_SQUARE, 0);  // off again
-  id = post("/hooks/decide", "stop", "mac-a");
-  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  TEST_ASSERT_EQUAL_STRING("", text_of(id));
+  press(BTN_CROSS, 0);  // nothing left to answer
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_EQUAL_STRING("NOTHING TO ANSWER", app.hint);
 }
 
-static void test_circle_on_quick_replies_is_back_and_the_turn_stays_held(void) {
-  post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_SQUARE, 0);
-  uint32_t id = post("/hooks/decide", "stop", "mac-a");
-  press(BTN_DOWN, 0);
-  press(BTN_DOWN, 0);
-  press(BTN_DOWN, 0);
-  press(BTN_DOWN, 0);
-  press(BTN_DOWN, 0);  // 5 rows: back on KEEP GOING
-  TEST_ASSERT_EQUAL_INT(0, app.pending[app.focus_pending].cursor);
+static void test_circle_on_next_is_back_and_the_poll_stays(void) {
+  uint32_t id = finish_turn("mac-a");
+  press(BTN_CROSS, 0);
+  for (int i = 0; i < 5; i++) press(BTN_DOWN, 0);  // 5 rows: back on KEEP GOING
+  TEST_ASSERT_EQUAL_INT(0, app.polls[app.focus_poll].cursor);
   press(BTN_CIRCLE, 0);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
   TEST_ASSERT_NULL(reply_for(id));
   press(BTN_CROSS, 0);  // ✕ on Home reopens it
-  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  TEST_ASSERT_EQUAL(VIEW_NEXT, app.view);
   press(BTN_CROSS, 0);  // KEEP GOING
-  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "Keep going."));
+  TEST_ASSERT_NOT_NULL(strstr(text_of(id), "Keep going."));
 }
 
-static void test_stop_is_not_held_while_a_prompt_is_open(void) {
-  press(BTN_SQUARE, 0);  // no session yet: nothing to toggle, must not crash
-  post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_SQUARE, 0);
-  post("/hooks/decide", "permission_request_bash", "mac-a");
-  uint32_t id = post("/hooks/decide", "stop", "mac-a");
-  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));  // every path replies
+static void test_typing_in_the_terminal_or_a_newer_stop_releases_the_poll(void) {
+  uint32_t id = finish_turn("mac-a");
+  post("/hooks", "user_prompt_submit", "mac-a");  // you typed in the terminal
+  TEST_ASSERT_EQUAL_STRING("", text_of(id));
+  uint32_t a = finish_turn("mac-a");
+  uint32_t b = post("/hooks/next", "stop", "mac-a");  // a newer Stop for the same session
+  TEST_ASSERT_EQUAL_STRING("", text_of(a));
+  TEST_ASSERT_NULL(reply_for(b));
+  hook("/hooks", "PreToolUse", "abc12345-0000-4000-8000-000000000001", "mac-a",
+       "\"tool_name\":\"Bash\",\"agent_id\":\"bg1\",\"agent_type\":\"Explore\"");  // a background subagent works
+  TEST_ASSERT_NULL(reply_for(b));
+  post("/hooks", "pre_tool_use_bash", "mac-a");  // the main agent works again (woken some other way)
+  TEST_ASSERT_EQUAL_STRING("", text_of(b));
+}
+
+static void test_session_end_clear_and_hangup_release_polls(void) {
+  uint32_t id = finish_turn("mac-a");
+  post("/hooks", "session_end", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("", text_of(id));
+  id = finish_turn("mac-a");
+  request_trusted("POST", "/api/v1/reset", NULL);
+  TEST_ASSERT_EQUAL_STRING("", text_of(id));
+  id = finish_turn("mac-a");
+  fx_free(&fx);
+  app_on_request_closed(&app, id, now, &fx);  // the hook was killed (session closed): forget it, no reply
+  TEST_ASSERT_NULL(reply_for(id));
+  TEST_ASSERT_FALSE(poll_held(0));
+}
+
+static void test_poll_deadline_and_clock_wrap(void) {
+  now = 0xFFFFF000u;
+  uint32_t id = finish_turn("mac-a");
+  now += APP_POLL_TIMEOUT_MS - 1;  // wrapped past 0
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_NULL(reply_for(id));
+  now += 1;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL_STRING("", text_of(id));
+}
+
+static void test_polls_have_their_own_table_and_never_crowd_out_prompts(void) {
+  char sid[16];
+  uint32_t ids[APP_MAX_POLLS + 1];
+  for (int i = 0; i <= APP_MAX_POLLS; i++) {
+    snprintf(sid, sizeof(sid), "done%d", i);
+    now++;
+    hook("/hooks", "Stop", sid, "mac-a", NULL);
+    ids[i] = hook("/hooks/next", "Stop", sid, "mac-a", NULL);
+  }
+  TEST_ASSERT_EQUAL_STRING("", text_of(ids[0]));  // over the cap: the oldest finished session gives way
+  for (int i = 1; i <= APP_MAX_POLLS; i++) TEST_ASSERT_NULL(reply_for(ids[i]));
+  for (int i = 0; i < APP_MAX_PENDING; i++) {  // every permission slot is still free
+    snprintf(sid, sizeof(sid), "perm%d", i);
+    uint32_t id = hook("/hooks/decide", "PermissionRequest", sid, "mac-b", PERM_EXTRA);
+    TEST_ASSERT_NULL(reply_for(id));
+    fx_free(&fx);
+  }
+  TEST_ASSERT_EQUAL_INT(APP_MAX_PENDING, app_pending_count(&app));
+  uint32_t id = hook("/hooks/next", "PreToolUse", "x", "mac-a", "\"tool_name\":\"Bash\"");  // only Stop polls
+  TEST_ASSERT_EQUAL_STRING("", text_of(id));
+}
+
+static void test_removing_a_computer_releases_its_polls(void) {
+  client_t c = {.used = true, .name = "mac-a", .token = "0123456789abcdef0123456789abcdef", .seq = 1};
+  pair_load(&app, &c, 1);
+  uint32_t id = finish_turn("mac-a");
+  uint32_t other = finish_turn("mac-b");
+  for (int i = 0; i < APP_MAX_CLIENTS; i++)
+    if (app.clients[i].used && !strcmp(app.clients[i].name, "mac-a")) pair_forget(&app, i, &fx);
+  TEST_ASSERT_EQUAL_STRING("", text_of(id));
+  TEST_ASSERT_NULL(reply_for(other));
+}
+
+static void test_a_prompt_still_comes_first_on_cross(void) {
+  finish_turn("mac-a");
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-b");
+  app.view = VIEW_HOME;
+  app.focus_session = 0;
+  press(BTN_CROSS, 0);  // a waiting permission always wins ✕
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
 }
 
 // ================================================================ focus word
@@ -1456,11 +1545,11 @@ static void test_golden_home_permission_question_menu(void) {
   render_golden("claude_menu");
 }
 
-static void test_golden_wait_for_me_quick_replies_edits_focus(void) {
+static void test_golden_next_quick_replies_edits_focus(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_SQUARE, 0);
-  render_golden("claude_home_waiting");  // □ lit in the footer
-  post("/hooks/decide", "stop", "mac-a");
+  finish_turn("mac-a");
+  render_golden("claude_home_next");  // ✕ lit in the footer: a reply can be sent
+  press(BTN_CROSS, 0);
   render_golden("claude_quick_replies");
   press(BTN_TRIANGLE, 0);
   post("/hooks/decide", "permission_request_write", "mac-a");
@@ -1688,16 +1777,14 @@ static void test_notification_never_overrides_a_parked_prompt(void) {
   TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
 }
 
-static void test_clear_hands_focus_and_wait_for_me_to_the_next_session(void) {
+static void test_clear_hands_the_focus_word_to_the_next_session(void) {
   hook("/hooks", "SessionStart", "old", "mac-a", "\"source\":\"startup\"");
   app_set_focus(&app, "mac-a", "old", "tests", now);
-  app.sessions[0].wait_for_me = true;
   hook("/hooks", "SessionEnd", "old", "mac-a", "\"reason\":\"clear\"");
   now += 500;
   hook("/hooks", "SessionStart", "new", "mac-a", "\"source\":\"clear\"");
   int si = session_by_id("new");
   TEST_ASSERT_EQUAL_STRING("TESTS", app.sessions[si].focus);
-  TEST_ASSERT_TRUE(app.sessions[si].wait_for_me);
   // only once, only /clear, only the same machine + project, only soon after
   hook("/hooks", "SessionStart", "other", "mac-a", "\"source\":\"clear\"");
   TEST_ASSERT_EQUAL_STRING("", app.sessions[session_by_id("other")].focus);
@@ -1803,13 +1890,18 @@ int main(void) {
   RUN_TEST(test_cross_with_nothing_to_do_shows_a_hint);
   RUN_TEST(test_hint_shows_for_a_moment_then_clears);
   RUN_TEST(test_hint_shows_across_uptime_wraparound);
-  // wait for me + quick replies
-  RUN_TEST(test_stop_finishes_normally_unless_waiting);
-  RUN_TEST(test_square_waits_and_a_quick_reply_continues);
+  // DONE · NEXT?
+  RUN_TEST(test_stop_finishes_at_once_and_old_decide_stop_is_status_only);
+  RUN_TEST(test_every_finished_session_offers_next_and_a_reply_wakes_claude);
   RUN_TEST(test_quick_replies_list_and_their_instructions);
-  RUN_TEST(test_thats_all_and_triangle_let_claude_finish);
-  RUN_TEST(test_circle_on_quick_replies_is_back_and_the_turn_stays_held);
-  RUN_TEST(test_stop_is_not_held_while_a_prompt_is_open);
+  RUN_TEST(test_thats_all_and_triangle_answer_nothing);
+  RUN_TEST(test_circle_on_next_is_back_and_the_poll_stays);
+  RUN_TEST(test_typing_in_the_terminal_or_a_newer_stop_releases_the_poll);
+  RUN_TEST(test_session_end_clear_and_hangup_release_polls);
+  RUN_TEST(test_poll_deadline_and_clock_wrap);
+  RUN_TEST(test_polls_have_their_own_table_and_never_crowd_out_prompts);
+  RUN_TEST(test_removing_a_computer_releases_its_polls);
+  RUN_TEST(test_a_prompt_still_comes_first_on_cross);
   // focus word
   RUN_TEST(test_focus_word_replaces_the_spinner_word);
   RUN_TEST(test_focus_word_keeps_only_printable_ascii);
@@ -1840,7 +1932,7 @@ int main(void) {
   RUN_TEST(test_network_row_is_info_only);
   // goldens
   RUN_TEST(test_golden_home_permission_question_menu);
-  RUN_TEST(test_golden_wait_for_me_quick_replies_edits_focus);
+  RUN_TEST(test_golden_next_quick_replies_edits_focus);
   RUN_TEST(test_exit_plan_mode_allow_echoes_the_whole_plan);
   RUN_TEST(test_exit_plan_mode_always_and_menu_mode_ride_along);
   RUN_TEST(test_other_tools_never_get_an_updated_input);
@@ -1853,7 +1945,7 @@ int main(void) {
   RUN_TEST(test_tool_failure_and_auto_denial_say_what_happened);
   RUN_TEST(test_terminal_notifications_mark_the_session_needs_you);
   RUN_TEST(test_notification_never_overrides_a_parked_prompt);
-  RUN_TEST(test_clear_hands_focus_and_wait_for_me_to_the_next_session);
+  RUN_TEST(test_clear_hands_the_focus_word_to_the_next_session);
   RUN_TEST(test_compaction_session_start_keeps_the_turn_going);
   RUN_TEST(test_background_tasks_are_kept_by_name);
   return UNITY_END();

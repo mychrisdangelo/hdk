@@ -86,6 +86,7 @@ char* api_state_json(const app_t* app) {
     }
     cJSON_AddStringToObject(o, "error", s->error);  // last StopFailure label ("RATE LIMIT"), "" after a new turn
     cJSON_AddBoolToObject(o, "needs_terminal", s->needs_terminal);
+    cJSON_AddBoolToObject(o, "next", prompts_poll_for_session(app, i) >= 0);  // DONE · NEXT? reply possible
     cJSON_AddBoolToObject(o, "focused", i == app->focus_session);
     cJSON_AddItemToArray(ss, o);
   }
@@ -96,7 +97,7 @@ char* api_state_json(const app_t* app) {
     cJSON* o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "seq", p->seq);
     cJSON_AddNumberToObject(o, "req_id", p->req_id);
-    cJSON_AddStringToObject(o, "kind", p->kind == PEND_PERMISSION ? "permission" : p->kind == PEND_STOP ? "stop" : "question");
+    cJSON_AddStringToObject(o, "kind", p->kind == PEND_PERMISSION ? "permission" : "question");
     cJSON_AddStringToObject(o, "host", app->sessions[p->session].host);
     cJSON_AddStringToObject(o, "session_id", app->sessions[p->session].id);
     cJSON_AddStringToObject(o, "tool", p->tool);

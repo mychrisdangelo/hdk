@@ -2,7 +2,7 @@
 //
 // Bluepad32 hands us face buttons BY POSITION for every brand (bottom = BTN_CROSS, right = BTN_CIRCLE,
 // left = BTN_SQUARE, top = BTN_TRIANGLE; Nintendo's B/A/Y/X arrive in those same spots). The app speaks in
-// ROLES with DualSense names: BTN_CROSS = confirm/yes, BTN_CIRCLE = back, BTN_SQUARE = wait for me,
+// ROLES with DualSense names: BTN_CROSS = confirm/yes, BTN_CIRCLE = back, BTN_SQUARE = multi-select send,
 // BTN_TRIANGLE = secondary, BTN_PS = menu, BTN_CREATE = controller test. This module is the one place that
 //   1. turns physical buttons into roles (padmap_to_roles), per kind + the face layout setting, and
 //   2. names a role as it is printed on the connected controller (padmap_button_name / padmap_face_letter),

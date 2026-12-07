@@ -14,6 +14,12 @@
 
 #define APP_MAX_SESSIONS 12
 #define APP_MAX_PENDING 8
+// DONE · NEXT? polls (POST /hooks/next, an asyncRewake Stop hook long-polling for a reply). Their own table, so
+// idle sessions can never take a permission prompt's slot. Each holds a socket for up to APP_POLL_TIMEOUT_MS; on
+// device WiFi 8 prompts + 3 polls = 11 of the 13 sockets, leaving 2 for status hooks and the API. A 4th finished
+// session releases the oldest poll ("nothing": that session just shows DONE, no NEXT?).
+#define APP_MAX_POLLS 3
+#define APP_POLL_TIMEOUT_MS 3500000u  // < the hook's curl -m 3600: the device always answers first
 #define APP_VERSION "0.4.0-wifi"
 #define APP_DEFAULT_DECIDE_TIMEOUT_MS 240000u  // < hook timeout (300s) so we always answer first
 // A working session with no hook for this long may be gone (bridge stopped, WiFi dropped, laptop asleep) or
@@ -23,7 +29,7 @@
 #define APP_ERROR_SHOW_MS 60000u
 #define APP_MAX_AGENTS 8          // running subagents tracked by agent_id per session (more still count)
 // /clear ends a session and starts a new one in the same terminal: a SessionStart(source=clear) from the same
-// machine + project this soon after SessionEnd(reason=clear) inherits the focus word and □ wait-for-me.
+// machine + project this soon after SessionEnd(reason=clear) inherits the focus word.
 #define APP_HANDOFF_MS 10000u
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
@@ -75,16 +81,14 @@ typedef struct {
   uint32_t turn_ms;     // when the current turn started (UserPromptSubmit), for the elapsed timer
   bool stop_requested;  // ○ pressed while working: the session's next hook answers "stop"
   uint8_t stop_outcome; // what happened to the last ○: STOP_NONE / STOP_DONE (Claude stopped) / STOP_TOO_LATE
-  bool wait_for_me;     // □ on the session screen: when Claude finishes, hold the turn for a quick reply
   char focus[APP_FOCUS_MAX + 1];  // the word you chose for this session ("TESTS"); replaces the spinner word
   char mode_next[20];   // MODE picked in the PS menu, not yet applied: rides on the next YES to a permission prompt
   uint32_t created_ms, updated_ms;
 } session_t;
 
-// PEND_STOP: Claude finished a turn in a session with "wait for me" on; held until you pick a quick reply.
-typedef enum { PEND_PERMISSION, PEND_QUESTION, PEND_STOP } pend_kind_t;
+typedef enum { PEND_PERMISSION, PEND_QUESTION } pend_kind_t;
 
-// Quick replies offered when Claude finishes (PEND_STOP). instruction NULL = let Claude finish.
+// Quick replies offered when Claude finishes (DONE · NEXT?, a poll). instruction NULL = nothing, Claude stays done.
 typedef struct {
   const char* label;        // on screen (upper case, short)
   const char* instruction;  // sent to Claude as the Stop hook's reason
@@ -110,10 +114,22 @@ typedef struct {
   uint32_t seq;                         // arrival order
 } pending_t;
 
+// A finished session's Stop poll (POST /hooks/next): held open until you pick a quick reply (the answer is the
+// text that wakes Claude), or released with an empty answer (you typed in the terminal, a newer Stop, the session
+// or computer went away, the deadline). Never opens by itself: ✕ on the session's home screen does.
+typedef struct {
+  bool used;
+  uint32_t req_id;
+  int session;
+  uint8_t cursor;       // quick reply under the cursor
+  uint32_t created_ms, deadline_ms;
+  uint32_t seq;
+} poll_t;
+
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER: the LANDER game
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_NEXT } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER: the LANDER game
 
 // The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
 // ✕ on a session drills into its submenu (OPEN · STOP · MODE · WORD); MODE and WORD drill once more.
@@ -148,10 +164,11 @@ typedef struct {
   struct {              // the session /clear just ended (claude/sessions.c): its successor inherits these
     bool used;
     char host[20], project[24], focus[APP_FOCUS_MAX + 1];
-    bool wait_for_me;
     uint32_t at;
   } handoff;
   pending_t pending[APP_MAX_PENDING];
+  poll_t polls[APP_MAX_POLLS];  // DONE · NEXT? (claude/prompts.c)
+  int focus_poll;               // valid when view == VIEW_NEXT
   view_t view;
   int focus_session;   // -1 none
   int focus_pending;   // valid when view == VIEW_PROMPT
@@ -221,6 +238,9 @@ void app_init(app_t* app, uint32_t now_ms);
 // POST /hooks/decide (decide=true: PermissionRequest / AskUserQuestion are parked).
 void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id, bool decide, uint32_t now_ms,
                  fx_list_t* fx);
+// POST /hooks/next: a Stop hook (asyncRewake) asking "anything next?". Held as the session's DONE · NEXT? poll;
+// answered text/plain: the picked reply (the hook prints it and exits 2 → Claude wakes with it), or "" (nothing).
+void app_on_next_poll(app_t* app, const hook_t* h, const char* host, uint32_t req_id, uint32_t now_ms, fx_list_t* fx);
 // One button went down; `held` = all buttons held at that moment (for chords). Buttons are ROLES
 // (BTN_CROSS = confirm, BTN_CIRCLE = back...): the API / simulator keyboard call this directly.
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now_ms, fx_list_t* fx);

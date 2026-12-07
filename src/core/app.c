@@ -49,6 +49,7 @@ const char* app_view_name(view_t v) {
     case VIEW_PROMPT: return "prompt";
     case VIEW_MENU: return "menu";
     case VIEW_STOP: return "stop";
+    case VIEW_NEXT: return "next";
     case VIEW_BOOT: return "boot";
     default: break;
   }
@@ -62,6 +63,7 @@ void app_init(app_t* app, uint32_t now_ms) {
   memset(app, 0, sizeof(*app));
   app->focus_session = -1;
   app->focus_pending = -1;
+  app->focus_poll = -1;
   app->decide_timeout_ms = APP_DEFAULT_DECIDE_TIMEOUT_MS;
   app->boot_ms = now_ms;
   str_copy(app->transport, sizeof(app->transport), "sim");
@@ -99,6 +101,8 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     LOG_I(TAG, "controller test %s", app->view == VIEW_DIAG ? "on" : "off");
   } else if (app->view == VIEW_PROMPT && app->focus_pending >= 0 && app->pending[app->focus_pending].used) {
     prompts_press(app, b, held, fx);
+  } else if (app->view == VIEW_NEXT && app->focus_poll >= 0 && app->polls[app->focus_poll].used) {
+    prompts_poll_press(app, b, now, fx);
   } else if (app->view == VIEW_MENU) {
     menu_press(app, b, now, fx);
   } else if (app->view == VIEW_STOP) {
@@ -142,6 +146,8 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
     view_claude_stop(app, fb, now_ms);
   } else if (app->view == VIEW_PROMPT && app->focus_pending >= 0 && app->pending[app->focus_pending].used) {
     view_claude_prompt(app, &app->pending[app->focus_pending], fb, now_ms);
+  } else if (app->view == VIEW_NEXT && app->focus_poll >= 0 && app->polls[app->focus_poll].used) {
+    view_claude_next(app, &app->polls[app->focus_poll], fb, now_ms);
   } else {
     view_claude_home(app, fb, now_ms);
     overlay_render_hint(app, fb, now_ms);

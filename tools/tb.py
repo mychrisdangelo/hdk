@@ -622,6 +622,10 @@ TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "Permis
 # after 3 s (then -m holds the answer up to 300 s). --connect-timeout includes the .local name lookup.
 STATUS_CONNECT_TIMEOUT, DECIDE_CONNECT_TIMEOUT = 1, 3
 DECIDE_STATUS_MESSAGE = "Waiting on the Tidbyt…"  # Claude Code's spinner text while a decide hook is held
+# DONE · NEXT?: a second Stop hook, asyncRewake (runs in the background, Claude finishes at once). curl long-polls
+# /hooks/next; a reply picked on the Tidbyt comes back as text → printed to stderr + exit 2 → Claude wakes with it.
+# Empty answer / Tidbyt unreachable → exit 0, silent. The device answers first (APP_POLL_TIMEOUT_MS 3500 s).
+NEXT_TIMEOUT = 3600
 
 
 def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int = 300) -> dict:
@@ -629,8 +633,9 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
 
     /hooks          status events, always answered immediately with {}
     /hooks/decide   PermissionRequest + PreToolUse(AskUserQuestion): held until a button press.
-                    Stop too: answered at once unless you pressed □ ("wait for me") on that session,
-                    then held for a quick reply (keep going / run the tests / commit it / …)
+    /hooks/next     Stop, from an asyncRewake hook: Claude finishes at once; the poll waits (up to an hour) for a
+                    DONE · NEXT? reply on the Tidbyt (keep going / run the tests / commit it / …), which wakes
+                    Claude through exit 2. Typing in the terminal releases it.
     """
     base = base.rstrip("/")
     import shlex
@@ -655,12 +660,17 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
             hook["statusMessage"] = DECIDE_STATUS_MESSAGE
         return hook
 
+    def next_hook() -> dict:
+        curl = h("/hooks/next", NEXT_TIMEOUT)["command"][: -len(" || true")]
+        cmd = f'r=$({curl}) && [ -n "$r" ] && [ "$r" != "{{}}" ] && {{ printf \'%s\\n\' "$r" >&2; exit 2; }}; exit 0'
+        return {"type": "command", "command": cmd, "timeout": NEXT_TIMEOUT + 10, "asyncRewake": True}
+
     hooks: dict = {ev: [{"hooks": [h("/hooks", 5)]}] for ev in STATUS_EVENTS}
     for ev in TOOL_STATUS_EVENTS:
         hooks[ev] = [{"matcher": "*", "hooks": [h("/hooks", 5)]}]
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [h("/hooks/decide", decide_timeout)]})
     hooks["PermissionRequest"] = [{"matcher": "*", "hooks": [h("/hooks/decide", decide_timeout)]}]
-    hooks["Stop"] = [{"hooks": [h("/hooks/decide", decide_timeout)]}]
+    hooks["Stop"] = [{"hooks": [h("/hooks", 5), next_hook()]}]
     hooks["SessionEnd"] = [{"hooks": [h("/hooks", 2)]}]
     return {"hooks": hooks}
 
