@@ -114,8 +114,17 @@ static void sync_net(void) {
   app_set_network(&s_app, ni.setup ? "setup" : s_wifi_configured ? net_state_name(ni.state) : "", ni.ip, host);
   // The radio rule (planning §4a), in one place. Controller search is on when: the power-on pairing window is
   // showing, PAIR CONTROLLER is open, or no controller has ever paired (so you can't get locked out) — and never
-  // while the setup network is up (BT starves it; BT is paused entirely then). pad.c searches at power-on: was = 1.
-  pad_pause(ni.setup);
+  // while the setup network is up (inquiry starves it). pad.c searches at power-on: was = 1.
+  // WiFi setup keeps the controller: its link is quieted (sniff mode, no searching, coex prefers WiFi). Only if
+  // the user chose CONTROLLER OFF on the setup screen (a phone still can't find the network) is BT paused.
+  pad_quiet(ni.setup);
+  bool pad_off = ni.setup && app_setup_pad_off(&s_app);
+  static bool pad_off_was;
+  if (pad_off != pad_off_was) {
+    ESP_LOGI(TAG, "radio rule: controller %s", pad_off ? "OFF for WiFi setup (user's choice)" : "allowed again");
+    pad_off_was = pad_off;
+  }
+  pad_pause(pad_off);
   static int was = 1;
   int want = (s_pair_open || app_boot_searching(&s_app, now_ms()) || !pad_paired_once()) && !ni.setup;
   if (want != was) {

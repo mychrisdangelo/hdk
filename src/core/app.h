@@ -272,6 +272,7 @@ typedef struct {
   char setup_ip[16];   // "192.168.4.1"
   char join_state[12]; // "" | "joining" | "ok" | "failed"
   uint32_t setup_since;  // when the setup network came up, or the last join attempt (setup auto-cancel clock)
+  bool setup_pad_off;    // WiFi setup: the user turned the controller off (phone couldn't see the network)
   char join_ssid[33];  // network being tried / last tried
   int n_scan;
   struct {
@@ -399,7 +400,10 @@ void app_wifi_setup(app_t* app, bool on, fx_list_t* fx);
 // closes by itself after APP_SETUP_IDLE_MS without a join attempt, and Bluetooth comes back.
 #define APP_SETUP_IDLE_MS (5u * 60u * 1000u)
 void app_wifi_setup_tick(app_t* app, uint32_t now, fx_list_t* fx);
-uint32_t app_setup_left_ms(const app_t* app, uint32_t now);  // until setup closes by itself (0 = not counting)
+uint32_t app_setup_left_ms(const app_t* app, uint32_t now);
+// WiFi setup keeps the controller (the device quiets its Bluetooth link instead). If a phone still can't find the
+// setup network, the setup screen's □ turns the controller off for the rest of setup; this reads that choice.
+bool app_setup_pad_off(const app_t* app);  // until setup closes by itself (0 = not counting)
 // Setup page: join this network. Emits FX_WIFI(WIFI_JOIN) with the password (not kept in app_t).
 void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t* fx);
 const char* app_view_name(view_t v);

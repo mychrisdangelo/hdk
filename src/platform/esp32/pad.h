@@ -21,8 +21,12 @@ void pad_info(pad_info_t* out);  // any task
 // Search for new controllers on/off (any task). Off by default once any controller has paired: a paired one
 // reconnects with PS without searching, and the radio (shared with WiFi) stays free. PAIR CONTROLLER turns it on.
 void pad_set_search(bool on);
+// Quiet mode (any task), on while the WiFi setup network is up: the controller STAYS connected, its link goes to
+// sniff mode (about 50 reports/s instead of 200-450), searching stops and the coexistence scheduler prefers WiFi,
+// so phones can find the setup network. A controller that connects while quiet goes straight to sniff.
+void pad_quiet(bool on);
 // Bluetooth fully paused (any task): drops the controller and refuses connections. For WiFi setup — the ESP32
-// has one radio, and a DualSense streaming ~700 reports/s starves the setup network (phones can't find it).
+// has one radio. Only the user's fallback now (setup screen: phone can't see the network); pad_quiet is the default.
 // Off again: paired controllers reconnect with PS.
 void pad_pause(bool paused);
 // Forget every paired controller (any task): deletes the stored keys, drops the connected one, clears the

@@ -4,6 +4,7 @@
 #include "pad.h"
 
 #include <btstack_run_loop.h>
+#include <esp_coexist.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -210,13 +211,13 @@ static void apply_pause(void* arg) {  // BT thread
   if (s_paused) {
     uni_bt_allow_incoming_connections(false);  // also stops searching
     if (s_dev) {
-      ESP_LOGI(TAG, "pause: disconnecting '%s' (WiFi setup needs the radio)", s_dev->name);
+      ESP_LOGI(TAG, "pause: disconnecting '%s' (CONTROLLER OFF chosen for WiFi setup)", s_dev->name);
       uni_hid_device_disconnect(s_dev);
     }
   } else {
     uni_bt_allow_incoming_connections(true);
   }
-  ESP_LOGI(TAG, "bluetooth %s", s_paused ? "PAUSED for WiFi setup" : "back: press PS to reconnect the controller");
+  ESP_LOGI(TAG, "bluetooth %s", s_paused ? "PAUSED for WiFi setup (controller off, chosen on the setup screen)" : "back: press PS to reconnect the controller");
 }
 
 void pad_pause(bool paused) {
@@ -230,6 +231,84 @@ void pad_pause(bool paused) {
   s_pause_queued = true;
   s_pause_reg.callback = apply_pause;
   btstack_run_loop_execute_on_main_thread(&s_pause_reg);
+}
+
+// ---- quiet mode (WiFi setup): keep the controller, shrink its airtime -------------------------------------------
+// The setup network (SoftAP) has to beacon every ~100 ms and answer phones; a DualSense streams 200-450 reports/s
+// in active mode, which is what starved it (2026-12-06: phones couldn't find the network). Instead of dropping the
+// controller we (1) stop searching, (2) put its link in Bluetooth sniff mode: it may only talk at one anchor every
+// 15-20 ms (about 50 reports/s, plenty for menus), and (3) ask the coexistence scheduler to prefer WiFi. Paired
+// controllers may still reconnect (page scan costs <1% airtime); a controller that connects while quiet goes
+// straight into sniff. pad_pause() (controller off) stays as the user's fallback.
+#define SNIFF_MIN_SLOTS 24  // 15 ms (units of 0.625 ms)
+#define SNIFF_MAX_SLOTS 32  // 20 ms
+#define SNIFF_ATTEMPT 4     // 2.5 ms listen window per anchor
+#define SNIFF_TIMEOUT 2
+static volatile bool s_quiet, s_quiet_queued;
+static btstack_context_callback_registration_t s_quiet_reg;
+static btstack_packet_callback_registration_t s_hci_reg;
+
+static void sniff_apply(uni_hid_device_t* d, bool on) {  // BT thread
+  hci_con_handle_t h = d->conn.handle;
+  uint8_t st = on ? gap_sniff_mode_enter(h, SNIFF_MIN_SLOTS, SNIFF_MAX_SLOTS, SNIFF_ATTEMPT, SNIFF_TIMEOUT)
+                  : gap_sniff_mode_exit(h);
+  if (st)
+    ESP_LOGW(TAG, "sniff %s request for '%s' (link 0x%04x) refused locally: status 0x%02x", on ? "enter" : "exit",
+             d->name, (unsigned)h, (unsigned)st);
+  else
+    ESP_LOGI(TAG, "sniff %s requested for '%s' (%s)", on ? "enter" : "exit", d->name,
+             on ? "15-20 ms anchors: WiFi setup gets the airtime" : "back to full rate");
+}
+
+static void coex_prefer(bool wifi) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+  esp_err_t e = esp_coex_preference_set(wifi ? ESP_COEX_PREFER_WIFI : ESP_COEX_PREFER_BALANCE);
+#pragma GCC diagnostic pop
+  if (e != ESP_OK) ESP_LOGW(TAG, "coex preference %s: %s", wifi ? "WIFI" : "BALANCE", esp_err_to_name(e));
+  else ESP_LOGI(TAG, "coex preference %s", wifi ? "WIFI (setup network)" : "BALANCE");
+}
+
+static void apply_quiet(void* arg) {  // BT thread
+  (void)arg;
+  s_quiet_queued = false;
+  bool q = s_quiet;
+  coex_prefer(q);
+  if (q) uni_bt_stop_scanning_unsafe();  // the search (inquiry) is the heaviest thing BT does
+  if (s_dev) sniff_apply(s_dev, q);
+  ESP_LOGI(TAG, "bluetooth %s", q ? "QUIET for WiFi setup: controller stays connected (sniff), no searching"
+                                 : "back to normal (controller at full rate)");
+}
+
+void pad_quiet(bool on) {
+  if (on == s_quiet) return;
+  s_quiet = on;  // apply_quiet reads the latest value when it runs
+  if (!s_bt_ready) {
+    ESP_LOGI(TAG, "quiet=%d requested before bluetooth is up: applied when it is", (int)on);
+    return;
+  }
+  if (s_quiet_queued) return;
+  s_quiet_queued = true;
+  s_quiet_reg.callback = apply_quiet;
+  btstack_run_loop_execute_on_main_thread(&s_quiet_reg);
+}
+
+// Every link mode change, so a hand test can see whether the controller accepted sniff (mode 2) and at what interval.
+static void on_hci(uint8_t type, uint16_t ch, uint8_t* packet, uint16_t size) {
+  (void)ch;
+  (void)size;
+  if (type != HCI_EVENT_PACKET || hci_event_packet_get_type(packet) != HCI_EVENT_MODE_CHANGE) return;
+  uint8_t st = hci_event_mode_change_get_status(packet), mode = hci_event_mode_change_get_mode(packet);
+  uint16_t iv = hci_event_mode_change_get_interval(packet);
+  hci_con_handle_t h = hci_event_mode_change_get_handle(packet);
+  const char* m = mode == 0 ? "ACTIVE" : mode == 1 ? "HOLD" : mode == 2 ? "SNIFF" : "?";
+  if (st)
+    ESP_LOGW(TAG, "link 0x%04x mode change FAILED (status 0x%02x): the controller refused; stays %s", (unsigned)h,
+             (unsigned)st, m);
+  else
+    ESP_LOGI(TAG, "link 0x%04x now %s%s (interval %u slots = %u.%u ms)", (unsigned)h, m,
+             mode == 2 && !s_quiet ? ", the controller's own choice" : "", (unsigned)iv, (unsigned)(iv * 625 / 1000),
+             (unsigned)(iv * 625 % 1000 / 100));
 }
 
 static btstack_context_callback_registration_t s_forget_reg;
@@ -325,6 +404,9 @@ static void on_init_complete(void) {
     ESP_LOGI(TAG, "controller search off (asked for before bluetooth was up)");
   }
   if (s_forget_wanted) apply_forget(NULL);  // asked for before Bluetooth was up
+  s_hci_reg.callback = on_hci;
+  hci_add_event_handler(&s_hci_reg);
+  if (s_quiet) apply_quiet(NULL);
   if (s_paused) apply_pause(NULL);
 }
 
@@ -378,6 +460,7 @@ static uni_error_t on_ready(uni_hid_device_t* d) {
   taskEXIT_CRITICAL(&s_mux);
   if (d->report_parser.set_player_leds) d->report_parser.set_player_leds(d, 0x01);
   apply_feedback(NULL);  // restore the app's current lightbar colour
+  if (s_quiet) sniff_apply(d, true);  // connected during WiFi setup: straight to low airtime
   return UNI_ERROR_SUCCESS;
 }
 
