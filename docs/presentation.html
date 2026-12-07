@@ -57,7 +57,7 @@
       <div class="kicker">product overview · tech deep dive · quiz</div>
       <h1>Claude <b>Tidbyt</b></h1>
       <p class="big">A 10-foot, big-pixel console for Claude Code.<br>See every session. Approve from the couch.</p>
-      <p class="dim mono">← → or space to navigate · updated 2026-12-06</p>
+      <p class="dim mono">← → or space to navigate · updated 2026-12-07</p>
     </div>
     <div class="card"><img class="led" src="assets/screens/claude_home_tool.png" alt="a Claude session on the Tidbyt" width="64" height="32"><div class="cap">a real frame: one Claude session, working</div></div>
   </div>
@@ -82,7 +82,7 @@
     <div class="card"><img class="led" src="assets/screens/claude_permission.png" alt="" width="64" height="32"><div class="cap">yes <span class="x">✕</span> on the underline · no <span class="t">△</span></div></div>
     <div class="card"><img class="led" src="assets/screens/claude_question.png" alt="" width="64" height="32"><div class="cap">answer Claude's questions</div></div>
     <div class="card"><img class="led" src="assets/screens/claude_quick_replies.png" alt="" width="64" height="32"><div class="cap">✕ on a finished session → DONE - NEXT?</div></div>
-    <div class="card"><img class="led" src="assets/screens/claude_menu.png" alt="" width="64" height="32"><div class="cap">PS: sessions + apps</div></div>
+    <div class="card"><img class="led" src="assets/screens/read_exchange_rule.png" alt="" width="64" height="32"><div class="cap"><span class="t">△</span> READ: your prompt · Claude's reply, big</div></div>
     <div class="card"><img class="led" src="assets/screens/connect_request.png" alt="" width="64" height="32"><div class="cap">a computer asks to connect → <span class="x">✕</span></div></div>
   </div>
   <p class="dim">These are the unit tests' golden frames, pixel for pixel.</p>
@@ -95,19 +95,19 @@
     <table>
       <tr><td><span class="btn x">✕</span></td><td>press the underlined button · open · choose</td></tr>
       <tr><td><span class="btn o">○</span></td><td><b>back</b>, everywhere (never stops Claude)</td></tr>
-      <tr><td><span class="btn t">△</span></td><td><b>no</b> (Claude keeps going and adapts)</td></tr>
+      <tr><td><span class="btn t">△</span></td><td>on a prompt: <b>no</b> (Claude keeps going and adapts) · on a session: <b>READ</b>, its exchange in big letters</td></tr>
       <tr><td><span class="btn x">✕</span></td><td>on a finished session (green ✕ by DONE): <b>DONE - NEXT?</b>, pick what's next</td></tr>
       <tr><td class="mono">← → stick</td><td>move the underline · switch sessions</td></tr>
       <tr><td class="mono">L1 R1</td><td>previous / next session</td></tr>
-      <tr><td class="mono">PS</td><td>the menu: sessions + apps; a session → OPEN · STOP CLAUDE · MODE · NICKNAME</td></tr>
-      <tr><td class="mono">OPTIONS</td><td>pause SNAKE / LANDER</td></tr>
+      <tr><td class="mono">PS</td><td>the menu: sessions + apps; a session → OPEN · OPEN BIG · STOP CLAUDE · MODE · NAME</td></tr>
+      <tr><td class="mono">OPTIONS</td><td>pause SNAKE / LANDER / DUSTRUN / PRISM</td></tr>
       <tr><td class="mono">A B X Y</td><td>Switch pads: <b>A = yes, B = back</b>, Home = menu (flip it in CONTROLLER SETTINGS); the screen shows the letters</td></tr>
     </table>
     <div>
       <p class="big">The controller talks back:</p>
       <ul>
         <li><b style="color:#5aa9ff">blue</b> idle · <b style="color:#ffb03d">amber</b> working · <b style="color:#ff3dc8">magenta</b> needs you · <b style="color:#3ddc84">green</b> done</li>
-        <li>a short rumble the moment any session needs you</li>
+        <li>a short rumble the moment any session needs you (SETTINGS → RUMBLE)</li>
         <li>Switch pads: the player LEDs instead of a lightbar</li>
       </ul>
       <p>To <b>stop</b> Claude: <span class="x">✕</span> on a working session → STOP CLAUDE? → <span class="x">✕</span>.</p>
@@ -121,10 +121,10 @@
   <div class="cols">
     <ol class="big">
       <li>Paste the home page's line into Terminal<br><span class="dim" style="font-size:18px">(or tell any Claude Code <i>"connect to my Tidbyt"</i>)</span></li>
-      <li>The Tidbyt shows <code>CONNECT MACBOOK? CODE 4821</code>; same code in Terminal → <span class="x">✕</span></li>
+      <li>The Tidbyt shows <code>CONNECT MACBOOK? CODE 4821</code>. Over HTTPS you <b>type that code into the computer</b>; it must match → <span class="x">✕</span></li>
       <li>Hooks written. New sessions just show up.</li>
     </ol>
-    <div class="card"><p class="mono" style="font-size:15px;margin:0">curl -s http://claude-tidbyt.local/connect.py \<br>&nbsp;&nbsp;| python3 - --url http://claude-tidbyt.local --yes<br><br><span class="dim">disconnect: … | python3 - --remove --yes</span><br><span class="dim">(also removes the computer from the Tidbyt)</span><br><br><span style="color:var(--orange)">Nothing installed, nothing running.</span><br><span class="dim">Each computer gets its own token, never printed.</span></p></div>
+    <div class="card"><p class="mono" style="font-size:15px;margin:0">curl -s http://claude-tidbyt.local/connect.py \<br>&nbsp;&nbsp;| python3 - --url http://claude-tidbyt.local --yes<br><br><span class="dim">disconnect: … | python3 - --remove --yes</span><br><span class="dim">(also removes the computer from the Tidbyt)</span><br><br><span style="color:var(--orange)">Nothing installed, nothing running.</span><br><span class="dim">Each computer gets its own token, never printed,</span><br><span class="dim">and pins the Tidbyt's own HTTPS key.</span></p></div>
   </div>
 </section>
 
@@ -134,12 +134,14 @@
   <div class="cols">
     <table>
       <tr><td class="mono">Top</td><td>which Tidbyt (TIDBYT XXXX), its mode (WiFi / USB only), a live LED mirror</td></tr>
-      <tr><td class="mono">1–4</td><td>computers + their sessions · add (with a dry run) · remove · check</td></tr>
-      <tr><td class="mono">Below</td><td>"Connect this browser" → <span class="x">✕</span> → <b>YES / NO</b> for waiting prompts</td></tr>
+      <tr><td class="mono">Remote</td><td>every button of the controller, keyboard, press-and-hold: <b>drive the Tidbyt with no controller</b></td></tr>
+      <tr><td class="mono">1–4</td><td>computers (rename, tidy) + their sessions · add (with a dry run) · remove · check</td></tr>
+      <tr><td class="mono">More</td><td>pair a controller · Settings (+ Restore defaults) · Security (HTTPS ONLY, new key)</td></tr>
+      <tr><td class="mono">Below</td><td>"Connect this browser" → <span class="x">✕</span> → <b>YES / NO</b> · Sessions with You / Claude lines + Name</td></tr>
     </table>
     <div>
       <p class="big"><code>http://claude-tidbyt.local/</code></p>
-      <p>A browser pairs exactly like a computer. Whoever answers first wins: controller, page or terminal.</p>
+      <p>A browser pairs exactly like a computer. Its buttons work with a token <b>or</b> over the USB bridge (<code>canAct</code>). Whoever answers first wins: controller, page or terminal.</p>
       <p class="dim">The page lives in <code>web/</code> and is compiled into the firmware.</p>
     </div>
   </div>
@@ -149,14 +151,34 @@
   <div class="kicker">the product</div>
   <h2>A small console with apps</h2>
   <div class="grid3">
-    <div class="card"><img class="led" src="assets/screens/claude_session_menu_working.png" alt="" width="64" height="32"><div class="cap">a session's submenu: OPEN · STOP · MODE · WORD</div></div>
-    <div class="card"><img class="led" src="assets/screens/snake_playing.png" alt="" width="64" height="32"><div class="cap">SNAKE</div></div>
-    <div class="card"><img class="led" src="assets/screens/lander_flight.png" alt="" width="64" height="32"><div class="cap">LANDER: land soft, both feet on a pad</div></div>
-    <div class="card"><img class="led" src="assets/screens/pair_searching.png" alt="" width="64" height="32"><div class="cap">PAIR CONTROLLER (searches only while open)</div></div>
-    <div class="card"><img class="led" src="assets/screens/padset_switch_nintendo.png" alt="" width="64" height="32"><div class="cap">CONTROLLER SETTINGS: Switch Pro / Joy-Con</div></div>
-    <div class="card"><img class="led" src="assets/screens/computers_list.png" alt="" width="64" height="32"><div class="cap">COMPUTERS: who is connected</div></div>
+    <div class="card"><img class="led" src="assets/screens/read_menu_open_big.png" alt="" width="64" height="32"><div class="cap">a session: OPEN · OPEN BIG · STOP · MODE · NAME</div></div>
+    <div class="card"><img class="led" src="assets/screens/name_list_h.png" alt="" width="64" height="32"><div class="cap">PICK A NAME: 315 ideas (or type one)</div></div>
+    <div class="card"><img class="led" src="assets/screens/prism_play.png" alt="" width="64" height="32"><div class="cap">PRISM: an original shooter (+ SNAKE, LANDER, DUSTRUN)</div></div>
+    <div class="card"><img class="led" src="assets/screens/settings_list.png" alt="" width="64" height="32"><div class="cap">SETTINGS: brightness, colours, saver, sleep, speed, rumble, DEFAULTS</div></div>
+    <div class="card"><img class="led" src="assets/screens/about_unit.png" alt="" width="64" height="32"><div class="cap">ABOUT: 8 pages on this Tidbyt</div></div>
+    <div class="card"><img class="led" src="assets/screens/computers_rename_typed.png" alt="" width="64" height="32"><div class="cap">COMPUTERS: who is connected · □ rename</div></div>
   </div>
   <p class="dim">The menu is a stack: <span class="x">✕</span> goes in, <span class="o">○</span> comes out. Prompts interrupt games, and games pause.</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">the product</div>
+  <h2>READ: the conversation, from across the room</h2>
+  <div class="cols">
+    <div>
+      <ul>
+        <li><span class="t">△</span> on a session (or PS → session → OPEN BIG)</li>
+        <li>Your latest prompt in <b style="color:#7fe0f0">cyan</b> (YOU) · a faint rule · Claude's latest words in <b style="color:#fff1dc">warm white</b>, looping</li>
+        <li>Crisp 5x7 rows creeping up like a teleprompter · ↑/↓ speed</li>
+        <li>Saying "yes" no longer wipes Claude's reply: each session keeps <b>both</b></li>
+        <li>Headers say what's happening: CHURNING… (40 spinner words), NEEDS YOU, DONE, READY. Never the NAME</li>
+      </ul>
+    </div>
+    <div class="grid3" style="grid-template-columns:1fr 1fr">
+      <div class="card"><img class="led" src="assets/screens/read_exchange_you_then_claude.png" alt="" width="64" height="32"><div class="cap">you</div></div>
+      <div class="card"><img class="led" src="assets/screens/read_exchange_rule.png" alt="" width="64" height="32"><div class="cap">→ Claude</div></div>
+    </div>
+  </div>
 </section>
 
 <section class="slide">
@@ -170,7 +192,7 @@
 <section class="slide">
   <div class="kicker">technical deep dive</div>
   <div class="huge">↓ how it works</div>
-  <p class="big">hooks · the hold · one task · pure core · pairing · bluetooth · testing</p>
+  <p class="big">hooks · the hold · one task · pure core · pairing · pinned HTTPS · bridge guard · testing</p>
 </section>
 
 <section class="slide">
@@ -181,7 +203,8 @@
       <p>Each hook is one silent <code>curl</code> command that POSTs the event JSON to the device. No scripts, no daemon, no MCP server: hooks do it all.</p>
       <ul>
         <li><b>Status</b> → <code>/hooks</code>: SessionStart, UserPromptSubmit, Pre/PostToolUse, Notification, Subagents, SessionEnd → <code>{}</code> right away</li>
-        <li><b>Decisions</b> → <code>/hooks/decide</code>: PermissionRequest, PreToolUse(AskUserQuestion), Stop → the reply JSON <i>is</i> the answer</li>
+        <li><b>Decisions</b> → <code>/hooks/decide</code>: PermissionRequest, PreToolUse(AskUserQuestion) → the reply JSON <i>is</i> the answer</li>
+        <li><b>What's next</b> → <code>/hooks/next</code>: a background Stop hook long-polls for DONE · NEXT? (exit 2 wakes Claude)</li>
       </ul>
     </div>
 <pre>{"hookSpecificOutput":{
@@ -207,13 +230,14 @@
   <div class="kicker">deep dive · 3</div>
   <h2>One task owns the state</h2>
 <pre>
- httpd task   ──┐  EV_REQUEST · EV_CLOSED · EV_PRESS
- tether rx    ──┼─▶ [ FreeRTOS queue ] ─▶ shell task (owns app_t)
+ httpd :80/:443 ┐  EV_REQUEST{secure} · EV_CLOSED · EV_PRESS
+ tether rx    ──┼─▶ [ FreeRTOS queue ] ─▶ shell task (owns app_t, 12 KB stack)
  BTstack      ──┘                           router_handle / app_on_pad_press / app_on_tick   ← pure C
                                             ├ FX_REPLY        → answer the parked request
                                             ├ FX_PAD          → lightbar / rumble
                                             ├ FX_WIFI · FX_BT_PAIR · FX_BT_FORGET
-                                            └ FX_CLIENTS_SAVE · FX_PAD_LAYOUT · FX_DISPLAY → NVS
+                                            ├ FX_CLIENTS_SAVE · FX_PAD_LAYOUT · FX_DISPLAY · FX_SETTINGS → NVS
+                                            └ FX_TLS (HTTPS ONLY / new key) · FX_RESET_ALL
                                            then app_render → framebuffer → HUB75 (25 ms grid)
 </pre>
   <p class="big">No locks in the core. Events in: <code>core/core.h</code>. Effects out: <code>core/fx.h</code>.</p>
@@ -225,9 +249,9 @@
   <div class="cols">
     <table>
       <tr><th>src/core/ · pure C</th></tr>
-      <tr><td>router · auth · web · hooks · <code>claude/</code> sessions + prompts · menu stack · overlays · pairing · <code>apps/</code> registry · padmap · ui</td></tr>
+      <tr><td>router · auth · web · hooks · <code>claude/</code> sessions + prompts + said (READ) · menu stack · overlays · pairing (+ pinned, sha256) · settings · back button · <code>apps/</code> registry · padmap · ui</td></tr>
       <tr><th>src/platform/esp32/</th></tr>
-      <tr><td>shell · HUB75 · WiFi + mDNS · esp_http_server · USB tether · Bluepad32 · NVS</td></tr>
+      <tr><td>shell · HUB75 · WiFi + mDNS · esp_http(s)_server · TLS key · USB tether · Bluepad32 · back button · NVS</td></tr>
       <tr><th>src/host/ · simulator</th></tr>
       <tr><td>POSIX HTTP · terminal/PNG screen · keyboard pad</td></tr>
     </table>
@@ -242,7 +266,14 @@
   <div class="kicker">deep dive · 5</div>
   <h2>Pairing: see the screen, hold the controller</h2>
   <div id="pair-seq"></div>
-  <p class="dim">Computers and browsers pair the same way. Each gets its own token (max 8, in NVS). Remove one from PS → COMPUTERS, the home page, or <code>connect.py --remove</code>.</p>
+  <p class="dim">Computers and browsers pair the same way. Each gets its own token (max 8, in NVS). Remove one from PS → COMPUTERS, the home page, or <code>connect.py --remove</code>. With an HTTPS key, computers pair the pinned way (next slide).</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 5b</div>
+  <h2>Pinned HTTPS: the code goes Tidbyt → computer</h2>
+  <div id="pin-seq"></div>
+  <p class="dim">Each Tidbyt makes its own P-256 key; hooks pin it (<code>curl -k --pinnedpubkey sha256//…</code>). The code is derived from the key the computer saw + both nonces (commit first, so nobody can pick them). The computer <b>never shows its code</b>: an impostor controls everything the computer is told, but not the Tidbyt's screen. No fallback to HTTP once pinned · HTTPS ONLY revokes keys sent in clear · a new key revokes every computer.</p>
 </section>
 
 <section class="slide">
@@ -266,6 +297,7 @@
     <tr><td>Mac</td><td><code>tb.py bridge</code> serves <code>127.0.0.1:8064</code>. Hooks point at it exactly as they would at the device</td></tr>
     <tr><td>Wire</td><td><code>@TB1 Q/A tag i n crc b64</code> lines share UART0 with the logs. CRC32 means garbled frames are never acted on</td></tr>
     <tr><td>Never block</td><td>Unplugged or rebooting → <code>{}</code> at once. Claude hangs up → <code>C tag</code> cancels the prompt</td></tr>
+    <tr><td>Guard</td><td>The device trusts the cable, so the bridge refuses web pages: <code>Host</code> must be 127.0.0.1/localhost (DNS rebinding), foreign <code>Origin</code> → 403, POST must be <code>application/json</code> (no preflight-free CSRF), other machines only with <code>--relay</code>, and then marked <code>!POST</code>: untrusted, token needed</td></tr>
     <tr><td>Proven</td><td>The same contract suite runs against the sim, bridge→pty→sim with log noise, and the real Tidbyt</td></tr>
   </table>
 </section>
@@ -278,7 +310,8 @@
     <tr><td>Same shell</td><td><code>http_wifi.c</code> registers as <code>TRANSPORT_WIFI</code> next to the USB tether. Same router, reducer and tests</td></tr>
     <tr><td>Parking</td><td>Every request is an async httpd request: the handler returns, other sockets keep flowing. Replies and hang-ups are both handled on the httpd task, so they can't race</td></tr>
     <tr><td>Big hooks</td><td>Body → PSRAM in 4KB chunks; long strings trimmed (<code>AskUserQuestion</code> verbatim); &gt;1MB → 413</td></tr>
-    <tr><td>Trust</td><td>USB = trusted. WiFi needs a computer's own <code>X-Tidbyt-Token</code> for anything that shows commands or acts; no token → 401 at once, never parked or shown</td></tr>
+    <tr><td>Trust</td><td>USB from this Mac = trusted. WiFi (and relayed USB) needs a computer's own <code>X-Tidbyt-Token</code> for anything that shows commands or acts; no token → 401 at once, never parked or shown</td></tr>
+    <tr><td>HTTPS</td><td><code>esp_https_server</code> on :443 beside :80 (5 + 5 sockets), the Tidbyt's own key; HTTPS ONLY turns plain HTTP away; health <code>tls</code> measures handshakes</td></tr>
     <tr><td>Find it</td><td>mDNS <code>claude-tidbyt.local</code> + <code>_claude-tidbyt._tcp</code> (answers in 0.2 s); IP on the idle screen and in PS → NETWORK</td></tr>
   </table>
 </section>
@@ -290,9 +323,9 @@
     <tr><th>layer</th><th>tool</th><th>proves</th></tr>
     <tr><td>Unit</td><td>Unity · <code>pio test -e native</code></td><td>reducer, every button on every screen, menus, pairing, games, parsing, reply JSON, router auth, timers across wraparound</td></tr>
     <tr><td>Golden frames</td><td>PPM snapshots</td><td>every screen, pixel-exact (on hardware too, via <code>/screen.ppm</code>)</td></tr>
-    <tr><td>Integration</td><td>pytest → simulator (direct · tether · wifi) and the device</td><td>real recorded hook payloads, parking, timeouts, token gating, 413, browser pairing + answer, <code>connect.py</code> install/uninstall, the hook commands themselves</td></tr>
-    <tr><td>End-to-end</td><td><code>claude -p</code> → sim</td><td>Claude Code obeys our answers</td></tr>
-    <tr><td>Device-sized stack</td><td>sim core on a 10 KB stack + guard page · <code>tb.py stack</code> (ELF + GCC call graph)</td><td>no path overflows the shell task: crashes in tests, worst static path on every build</td></tr>
+    <tr><td>Integration</td><td>pytest → simulator (direct · tether · wifi) and the device</td><td>real recorded hook payloads, parking, timeouts, token gating, 413, browser pairing + answer, <code>connect.py</code> install/uninstall, the hook commands, the remote, settings, the bridge guard, HTTPS (a machine in the middle, an echoing impostor, pin mismatch)</td></tr>
+    <tr><td>End-to-end</td><td><code>claude -p</code> → sim · interactive Claude through a pty</td><td>Claude Code obeys our answers: NEXT?, questions, plans, MODE, SAY</td></tr>
+    <tr><td>Device-sized stack</td><td>sim core on a 12 KB stack + guard page · <code>tb.py stack</code> (ELF + GCC call graph)</td><td>no path overflows the shell task: crashes in tests, worst static path on every build</td></tr>
     <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + pytest · <code>tb.py smoke</code> after a flash</td><td>boot, heap, radio coexistence; no reboot under load, stack/heap floors, frames still pushing</td></tr>
   </table>
 </section>
@@ -311,7 +344,7 @@ tidbyt-sim      tb.py sim
 tidbyt-bridge   tb.py bridge (USB)
 tidbyt-connect  pair → hooks
 tidbyt-repoint  new address → hooks
-tidbyt-nickname this session's nickname (its big word)
+tidbyt-nickname this session's NAME
 tidbyt-restore  tb.py restore
 tidbyt-docs     plan + these docs</pre>
     <div><p class="big">The dev skills call <b>one CLI</b>, <code>tools/tb.py</code>, so there's a single code path. Everything is logged to <code>logs/</code>.</p><p class="dim">connect · repoint · focus only edit or read Claude Code settings: nothing is installed.</p></div>
@@ -323,9 +356,10 @@ tidbyt-docs     plan + these docs</pre>
   <h2>Where we are</h2>
   <table>
     <tr><td class="mono">0–4 ✓</td><td>Foundation · pixel core + simulator · USB tether + WiFi · controller in the app · decisions from the couch</td></tr>
-    <tr><td class="mono">✓</td><td>Pairing by <span class="x">✕</span>, one-line connect / disconnect, browser home with YES/NO, menu stack, SNAKE + LANDER, Switch pads, second unit</td></tr>
-    <tr><td class="mono">open</td><td>Hardware checks (Switch pads, WiFi + BT under load) · WiFi day-2 · a name per unit · interactive session screen</td></tr>
-    <tr><td class="mono">later</td><td>One controller per session · flash over WiFi (OTA + supervisor) · token counts · production hardening</td></tr>
+    <tr><td class="mono">✓</td><td>Pairing by <span class="x">✕</span>, one-line connect / disconnect, browser home + remote, menu stack, games (SNAKE · LANDER · DUSTRUN · PRISM), Switch pads, second unit, ABOUT, SETTINGS, NAME, READ, back button, bridge guard</td></tr>
+    <tr><td class="mono">next</td><td>Flash + measure HTTPS (handshake cost per hook) · SAY deck UI · browser pairing bound to the key</td></tr>
+    <tr><td class="mono">open</td><td>Hardware checks (Switch pads, WiFi + BT under load, the back button wiring) · WiFi day-2 · interactive session screen</td></tr>
+    <tr><td class="mono">later</td><td>One controller per session · flash over WiFi (OTA + supervisor) · token counts · tokens hashed, <code>/input</code> off in production</td></tr>
   </table>
   <p class="dim">The full list: planning.md §0b "Open now".</p>
 </section>
@@ -374,14 +408,14 @@ tidbyt-docs     plan + these docs</pre>
       o: ["Anything in src/", "Only src/platform/esp32/; src/core/ stays pure C", "Only tests", "Only display.cpp"],
       a: 1, why: "core/ compiles on the Mac for unit tests and the simulator." },
     { q: "A new computer wants to join. What's the flow?",
-      o: ["Clone this repo and run tb.py flash", "Run the one line curl …/connect.py | python3 - --url … --yes → the Tidbyt shows CONNECT <NAME>? CODE nnnn → you check the code and press ✕ → the script gets its own token and writes the hooks", "Email the token", "Type the device's token into settings.json by hand"],
+      o: ["Clone this repo and run tb.py flash", "Run the one line curl …/connect.py | python3 - --url … --yes → the Tidbyt shows CONNECT <NAME>? CODE nnnn → you check the code (over HTTPS: type it into the computer) and press ✕ → the script gets its own token and writes the hooks", "Email the token", "Type the device's token into settings.json by hand"],
       a: 1, why: "The device serves its own connect script. Only someone who can see the screen and hold the controller can approve, and each computer gets its own revocable token, never printed." },
     { q: "You run connect.py --remove --yes on a computer. What happens?",
       o: ["Only this project's hooks are removed", "Every Tidbyt hook is stripped from every Claude Code settings file on that computer, and it calls /api/v1/computers/forget {self:true} so the Tidbyt drops it from COMPUTERS", "The Tidbyt is factory reset", "Nothing until you also press ✕"],
       a: 1, why: "Disconnect is one line too, and it cleans up both sides. The hooks are recognised by their X-Tidbyt-Host header; everything else in settings is kept (with a .bak-tidbyt backup)." },
     { q: "You're on the couch without the controller. How can you approve a waiting permission?",
-      o: ["You can't: only the controller can answer", "Open http://claude-tidbyt.local/, connect the browser once (✕ approves it), then press YES on the Claude tab: POST /api/v1/answer", "Text the Tidbyt", "Use the MCP server's approve tool"],
-      a: 1, why: "A browser pairs exactly like a computer. The page answers yes/no prompts on the same parked request; if the controller or terminal answered first, the page gets 409." },
+      o: ["You can't: only the controller can answer", "Open http://claude-tidbyt.local/, connect the browser once (✕ approves it), then press YES under Waiting for you: POST /api/v1/answer (or use the page's Remote)", "Text the Tidbyt", "Use the MCP server's approve tool"],
+      a: 1, why: "A browser pairs exactly like a computer. The page answers yes/no prompts on the same parked request (409 if the controller or terminal answered first), and its Remote presses any button through /api/v1/input, so questions and menus work too." },
     { q: "You press △ on a permission prompt. What does the device reply?",
       o: ["{\"continue\": false}", "hookSpecificOutput.decision.behavior = \"deny\" (with a message)", "HTTP 403", "Nothing; it closes the socket"],
       a: 1, why: "Deny with a message tells Claude why, and Claude keeps going. A non-2xx would just be a non-blocking error, and the terminal would ask instead." },
@@ -395,8 +429,8 @@ tidbyt-docs     plan + these docs</pre>
       o: ["The Tidbyt sends an Esc keypress to the terminal", "The session's next hook (PreToolUse/PostToolUse) is answered with continue:false, so Claude stops at its next step", "Nothing: hooks can't stop Claude", "The bridge kills the claude process"],
       a: 1, why: "Hooks can't type into the terminal, but continue:false makes Claude stop after that hook. The screen then says STOPPED, or FINISHED FIRST if the reply ended before any tool call." },
     { q: "In PS → a session → MODE you pick PLAN. When does Claude Code switch?",
-      o: ["Immediately", "With that session's next YES: a hook can only change the mode inside a PermissionRequest answer (updatedPermissions setMode)", "After the session restarts", "Never: the mode is display-only"],
-      a: 1, why: "There's no hook channel to push a mode at any time, so the pick waits on screen (\"… ON NEXT YES\") and rides on the next allow, from the controller or the web page." },
+      o: ["Immediately, even mid-sentence", "At Claude's next safe tool step: the Tidbyt answers that PreToolUse with \"ask\", and the PermissionRequest that follows gets allow + setMode (or it rides on your next YES)", "After the session restarts", "Never: the mode is display-only"],
+      a: 1, why: "A hook can only change the mode inside a PermissionRequest answer (updatedPermissions setMode). So the Tidbyt forces an ask only on a harmless step (Read, Grep, Glob… inside the project, main agent) and answers it at once; anything that changes things still waits for your YES. Verified against real interactive Claude Code." },
     { q: "You connect a Switch Pro Controller. Which button means yes?",
       o: ["B, because it sits where ✕ is on a DualSense", "A (the right button) by default: Bluepad32 reports buttons by position, and core/padmap maps positions to roles per controller kind and face layout", "Whichever you press first", "Switch pads can't answer prompts"],
       a: 1, why: "Nintendo layout: A = yes, B = back, Home = menu; the screen shows A B X Y. CONTROLLER SETTINGS flips it (saved per controller kind in NVS)." },
@@ -406,7 +440,7 @@ tidbyt-docs     plan + these docs</pre>
     { q: "How do you add a new game to the PS menu?",
       o: ["Edit app.c's big switch statement", "One file core/apps/<game>.c defining an app_def_t (open/press/tick/render), one line in apps/registry.c, plus tests and a golden", "Write it in the web page", "Flash a separate firmware"],
       a: 1, why: "The menu apps are a registry. SNAKE and LANDER are built this way; the menu, ○ = back and pausing come for free." },
-    { q: "The shell task's stack is 10 KB, but the Mac's main thread has 8 MB. How do the integration tests still catch a stack overflow?",
+    { q: "The shell task's stack is 12 KB, but the Mac's main thread has 8 MB. How do the integration tests still catch a stack overflow?",
       o: ["They can't: only the device can", "The simulator runs every core call on a thread with exactly SHELL_STACK_BYTES of stack and a guard page under it, so an overflow segfaults the sim; health reports the high-water mark", "Valgrind runs on every test", "The core checks its own stack pointer on every call"],
       a: 1, why: "It found a real crash: cJSON recursing on a ~45-deep hook body. Bodies nested deeper than JSON_MAX_DEPTH (24) are now refused before parsing. tb.py stack adds the static worst path from the device ELF." },
     { q: "How do golden-frame tests also run on real hardware?",
@@ -421,6 +455,27 @@ tidbyt-docs     plan + these docs</pre>
     { q: "Two Claude sessions each have a permission parked on the Tidbyt over WiFi. Why can a third session's status hooks still get through?",
       o: ["esp_http_server starts one task per request", "Each request becomes an async httpd request, so the handler returns at once and the server keeps serving other sockets; the answer is sent later on the httpd task", "Status hooks go over UDP", "The second prompt is rejected with 503"],
       a: 1, why: "httpd_req_async_handler_begin detaches the request. Replies are queued back onto the httpd task (httpd_queue_work), and a hang-up shows up there as close_fn." },
+    { q: "Pairing over HTTPS: the Tidbyt shows CODE 4821. Why does connect.py ask you to TYPE that code, instead of printing its own code for you to compare?",
+      o: ["Typing is faster than reading", "Because an impostor in the middle controls everything the computer is told (it could echo whatever code the computer shows and answer 'approved'), but not what the real Tidbyt's screen shows; only a code carried by you from the Tidbyt to the computer proves the key the computer sees is the Tidbyt's", "The computer can't compute the code", "So the token can be sent in the code"],
+      a: 1, why: "Both sides derive the code from the key pin the computer saw plus both nonces. The first version compared with the code the server sent back, and a test impostor that echoed it won. Now the computer never prints its code; a mismatch → STOP, DELETE /api/v1/pair/<id>, nothing written, no key sent." },
+    { q: "In pinned pairing, why does the computer first send only SHA-256(its nonce) (the commit) and reveal the nonce later?",
+      o: ["To save bandwidth", "So nobody can choose nonces after seeing the other side's: a man in the middle with its own key can't steer two different keys to the same 4-digit code, so it matches only by a 1-in-10000 guess", "Because the ESP32 can't do random numbers", "To encrypt the token"],
+      a: 1, why: "Commit → Tidbyt nonce → reveal (must hash to the commit, once). Then code = SHA-256(\"tidbyt-pair-v1|\" pin | nc | nd) mod 10000, computed by pair_code_pinned on the Tidbyt and the same formula in connect.py. Until the reveal the screen says CODE ---- and ✕ does nothing." },
+    { q: "Your hooks pin the Tidbyt's key. A plain-HTTP health answer now says the Tidbyt has 'no HTTPS'. What does connect.py do?",
+      o: ["Falls back to plain HTTP so you keep working", "Waits up to 30 s (it may be booting), then STOPs: it never downgrades a pinned Tidbyt, because that unauthenticated answer could come from anyone", "Deletes the hooks", "Rotates the key"],
+      a: 1, why: "A downgrade would hand the token to whoever answered. tb.py on plain HTTP also only tries tokens from plain-HTTP hooks for that host. Related: with HTTPS ONLY on, a computer key arriving over plain HTTP is revoked, and a key rotation revokes every computer key." },
+    { q: "The USB bridge serves 127.0.0.1:8064 and the Tidbyt trusts the cable. A web page you visit tries to POST /api/v1/input {button: cross} to it. What stops it?",
+      o: ["Nothing: localhost is safe", "The bridge's guard: Host must be the loopback name (stops DNS rebinding), a foreign Origin is refused, and a POST must be Content-Type: application/json, which a cross-site page can't send without a CORS preflight the bridge never answers", "The browser blocks all requests to localhost", "The Tidbyt asks for ✕ first"],
+      a: 1, why: "Found by a security review (two HIGH findings): before the fix any page could approve prompts through the bridge with a text/plain no-cors POST. The hooks already send JSON, so nothing legitimate changed." },
+    { q: "You run the bridge with --relay so another laptop can reach the Tidbyt through your Mac. How does the Tidbyt treat that laptop's requests?",
+      o: ["As trusted USB requests: they came down the cable", "As untrusted: the bridge sends them as !POST / !GET, tether_req_relayed() strips the '!', and the device and sim treat them like WiFi: a computer's token is needed", "It refuses them all", "Only GETs are allowed"],
+      a: 1, why: "Before the fix --relay meant no auth for the whole LAN. Old firmware rejects '!POST' outright, so the change fails safe." },
+    { q: "You say 'yes' to Claude in the terminal. What does READ (△ on the session) show now?",
+      o: ["Just 'yes'", "The exchange: your latest prompt in cyan (YOU), a faint rule, then Claude's latest words in warm white, looping; your new prompt no longer wipes Claude's reply", "Only Claude's words", "The session's NAME in big letters"],
+      a: 1, why: "Each session keeps you (UserPromptSubmit) and said (Claude's narration via the PreToolUse hook's tidbyt_say, or Stop's last_assistant_message), ≤ 256 B each in PSRAM. When Claude's words change, READ restarts on them. The header shows a spinner word / NEEDS YOU / DONE / READY, never the NAME." },
+    { q: "In SETTINGS you press ✕ on DEFAULTS. What happens?",
+      o: ["Everything resets at once, WiFi included", "The row arms: SURE + the blinking confirm button; ✕ again within 6 s restores every preference except the panel colour order (anything else disarms). Same as the page's Restore defaults / POST /api/v1/settings {\"defaults\":true}", "The Tidbyt restarts", "Only brightness resets"],
+      a: 1, why: "The colour order is a fact about the panel's wiring, not a preference: restoring it would make colours wrong. WiFi, computers and controllers are a different reset: RESET EVERYTHING from the back button (which also makes a new HTTPS key)." },
   ];
   const host = document.getElementById("quiz-slides");
   let score = 0, answered = 0;
@@ -458,6 +513,16 @@ tidbyt-docs     plan + these docs</pre>
     {f:0,t:1,l:"GET /api/v1/pair/<id>"},
     {f:1,t:0,l:"{state: approved, token} (once)",hot:true},
     {note:"hooks / browser carry X-Tidbyt-Token from now on",over:[0,1]}
+  ], {colW: 260});
+
+  Pixel.seq(document.getElementById("pin-seq"), ["computer", "Tidbyt :443", "You"], [
+    {f:0,t:1,l:"TLS → key pin · POST pair {commit: sha256(nc)}"},
+    {f:1,t:0,l:"202 {nonce: nd}",d:true},
+    {f:0,t:1,l:"POST pair/<id> {reveal: nc}"},
+    {f:1,t:2,l:"CODE 4821 · TLS (from pin + nc + nd)",hot:true},
+    {f:2,t:0,l:"type 4821 → matches its own (never shown)"},
+    {f:2,t:1,l:"✕"},
+    {f:1,t:0,l:"token, over the same key",hot:true}
   ], {colW: 260});
 
   // ---- slide engine ----
