@@ -422,6 +422,10 @@ static void finish_question(app_t* app, int pi, fx_list_t* fx) {
 
 int app_permission_buttons(const pending_t* p) { return p->suggestions_json ? 3 : 2; }
 
+bool app_always_is_accept_edits(const pending_t* p) {
+  return p->suggestions_json && strstr(p->suggestions_json, "\"setMode\"") && strstr(p->suggestions_json, "\"acceptEdits\"");
+}
+
 perm_button_t app_permission_button(const pending_t* p, int i) {
   if (p->suggestions_json) return i == 0 ? PB_YES : i == 1 ? PB_ALWAYS : PB_NO;
   return i == 0 ? PB_YES : PB_NO;

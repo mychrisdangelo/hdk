@@ -191,16 +191,17 @@ static void view_permission(const app_t* app, const pending_t* p, fb_t* fb, uint
   int focus = (app->held & BTN_R2) && p->suggestions_json ? 1 : p->cursor;  // holding R2 previews ALWAYS
   const char* label[3];
   int w[3], total = 0;
+  bool edits = app_always_is_accept_edits(p);  // ALWAYS = switch this session to accept-edits mode
   for (int i = 0; i < n; i++) {
     perm_button_t pb = app_permission_button(p, i);
-    label[i] = pb == PB_YES ? "YES" : pb == PB_ALWAYS ? "ALWAYS" : "NO";
+    label[i] = pb == PB_YES ? "YES" : pb == PB_ALWAYS ? (edits ? "EDITS" : "ALWAYS") : "NO";
     w[i] = text_width(label[i]);
     total += w[i];
   }
   int gap = (64 - total) / (n + 1), x = gap;
   for (int i = 0; i < n; i++) {
     perm_button_t pb = app_permission_button(p, i);
-    rgb_t c = pb == PB_NO ? C_GREEN : C_BLUE;
+    rgb_t c = pb == PB_NO ? C_GREEN : pb == PB_ALWAYS && edits ? rgb(175, 135, 255) : C_BLUE;  // EDITS = footer's mode colour
     bool on = i == focus;
     text_draw(fb, x, 24, label[i], on ? c : rgb_dim(c, 35));
     if (on) fb_rect(fb, x - 1, 30, w[i] + 2, 1, C_WHITE);

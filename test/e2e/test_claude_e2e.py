@@ -147,3 +147,26 @@ def test_quick_reply_makes_claude_continue(sim, workdir):
     out = json.loads(proc.stdout.read())
     assert stops >= 2, f"Stop was held {stops} time(s); expected the continue to produce a second Stop"
     assert out.get("num_turns", 0) >= 1, out
+
+
+@pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
+def test_edits_button_switches_session_to_accept_edits(sim, workdir):
+    """EDITS on a Write prompt = Claude Code's own "accept edits" suggestion → the follow-up Edit isn't asked."""
+    notes = workdir / "notes.txt"
+    proc = run_claude(sim, workdir, f"Use the Write tool to create {notes} containing hello. "
+                                    f"Then use the Edit tool to change hello to bye. Then reply DONE.")
+    prompt = wait_for_prompt(sim, proc)
+    assert prompt["tool"] == "Write"
+    sim.press("right")  # focus EDITS (YES · EDITS · NO)
+    sim.press("cross")
+    prompts = 1
+    while proc.poll() is None:
+        p = sim.state()["pending"]
+        if p:
+            prompts += 1
+            sim.press("triangle")
+        time.sleep(0.25)
+    assert prompts == 1, "the Edit asked again: accept-edits mode didn't take"
+    assert notes.read_text().strip() == "bye"
+    modes = {s.get("mode") for s in sim.state()["sessions"]}
+    assert "acceptEdits" in modes or not sim.state()["sessions"], modes

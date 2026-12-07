@@ -128,6 +128,8 @@ void app_clear(app_t* app, fx_list_t* fx);
 typedef enum { PB_NONE, PB_YES, PB_ALWAYS, PB_NO } perm_button_t;
 int app_permission_buttons(const pending_t* p);
 perm_button_t app_permission_button(const pending_t* p, int i);
+// ALWAYS for a file edit is Claude Code's "accept edits for this session" (a setMode suggestion): label it EDITS.
+bool app_always_is_accept_edits(const pending_t* p);
 
 int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps
 const char* app_view_name(view_t v);

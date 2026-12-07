@@ -394,6 +394,21 @@ static void test_stop_not_held_while_a_prompt_is_open(void) {
   TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);  // every path replies
 }
 
+static void test_always_on_a_file_write_switches_to_accept_edits(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_write", "mac-a");  // real recording (scrubbed)
+  TEST_ASSERT_TRUE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
+  press(BTN_CROSS, BTN_R2);  // R2+✕ = the EDITS button
+  cJSON* r = parse(reply_for(id));
+  cJSON* d = cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision");
+  TEST_ASSERT_EQUAL_STRING("allow", cJSON_GetObjectItem(d, "behavior")->valuestring);
+  cJSON* up = cJSON_GetArrayItem(cJSON_GetObjectItem(d, "updatedPermissions"), 0);
+  TEST_ASSERT_EQUAL_STRING("setMode", cJSON_GetObjectItem(up, "type")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("acceptEdits", cJSON_GetObjectItem(up, "mode")->valuestring);
+  cJSON_Delete(r);
+  id = post("/hooks/decide", "permission_request_bash", "mac-a");  // a Bash rule is still ALWAYS
+  TEST_ASSERT_FALSE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
+}
+
 // ---------------------------------------------------------------- router
 
 static void test_router_auth_and_errors(void) {
@@ -436,6 +451,10 @@ static void test_golden_quick_replies(void) {
   render_golden("claude_home_waiting");  // □ lit in the footer
   post("/hooks/decide", "stop", "mac-a");
   render_golden("claude_quick_replies");
+  press(BTN_TRIANGLE, 0);
+  post("/hooks/decide", "permission_request_write", "mac-a");
+  press(BTN_RIGHT, 0);  // focus EDITS
+  render_golden("claude_permission_edits");
 }
 
 static void test_golden_views(void) {
@@ -491,6 +510,7 @@ int main(void) {
   RUN_TEST(test_square_waits_and_quick_reply_continues);
   RUN_TEST(test_thats_all_and_triangle_let_claude_finish);
   RUN_TEST(test_stop_not_held_while_a_prompt_is_open);
+  RUN_TEST(test_always_on_a_file_write_switches_to_accept_edits);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);
