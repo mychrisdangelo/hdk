@@ -124,6 +124,27 @@ static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
   cJSON_AddStringToObject(c, "name", app->pad_name);
   cJSON_AddStringToObject(c, "yes", app_button_label(app, BTN_CROSS));  // the controller in use (PS when none yet)
   cJSON_AddStringToObject(c, "no", app_button_label(app, BTN_CIRCLE));
+  {  // the page's Remote: each button's name on the controller in use, and which role sits where on the face
+    face_layout_t rl = app_face_layout(app, app_pad_kind(app));
+    cJSON* rm = cJSON_AddObjectToObject(c, "remote");
+    static const struct {
+      const char* id;
+      button_t role;
+    } R[] = {{"cross", BTN_CROSS}, {"circle", BTN_CIRCLE}, {"square", BTN_SQUARE}, {"triangle", BTN_TRIANGLE},
+             {"ps", BTN_PS},       {"options", BTN_OPTIONS}, {"create", BTN_CREATE}, {"l1", BTN_L1},
+             {"r1", BTN_R1},       {"l2", BTN_L2},           {"r2", BTN_R2}};
+    cJSON* names = cJSON_AddObjectToObject(rm, "names");  // role → printed name ("✕" / "A", "PS" / "HOME")
+    for (size_t i = 0; i < sizeof(R) / sizeof(R[0]); i++)
+      cJSON_AddStringToObject(names, R[i].id, app_button_label(app, R[i].role));
+    static const struct {
+      const char* pos;
+      button_t at;
+    } P[] = {{"bottom", BTN_CROSS}, {"right", BTN_CIRCLE}, {"left", BTN_SQUARE}, {"top", BTN_TRIANGLE}};
+    cJSON* face = cJSON_AddObjectToObject(rm, "face");  // position → role (Nintendo / Japan: YES on the right)
+    for (size_t i = 0; i < 4; i++)
+      for (size_t j = 0; j < 4; j++)
+        if (padmap_role_position(rl, R[j].role) == P[i].at) cJSON_AddStringToObject(face, P[i].pos, R[j].id);
+  }
   // the page's Controller section: what's connected, and the pairing search (started here or on the Tidbyt)
   pad_kind_t k = app_pad_kind(app);
   cJSON_AddStringToObject(c, "kind", padmap_kind_id(k));  // connected, else the last one used

@@ -198,6 +198,11 @@ typedef struct {
   int focus_session;   // -1 none
   int focus_pending;   // valid when view == VIEW_PROMPT
   uint32_t held;       // buttons currently held (for chords like R2+✕)
+  // The web page's Remote (POST /api/v1/input {"action":"down"|"hold"|"up"}): roles held from the page. The page
+  // re-sends "hold" while a button stays down; without it they let go by themselves at remote_until (a closed tab
+  // or a lost link never leaves a game's thrust stuck on).
+  uint32_t remote_held;
+  uint32_t remote_until;
   uint32_t seq;
   uint32_t decide_timeout_ms;
   uint32_t boot_ms;
@@ -321,6 +326,10 @@ void app_on_next_poll(app_t* app, const hook_t* h, const char* host, uint32_t re
 // One button went down; `held` = all buttons held at that moment (for chords). Buttons are ROLES
 // (BTN_CROSS = confirm, BTN_CIRCLE = back...): the API / simulator keyboard call this directly.
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now_ms, fx_list_t* fx);
+// Roles held right now: the controller's (through its face layout) plus the web Remote's (until they time out).
+// Games read this for hold-to-thrust / drive (core/app.c).
+#define APP_REMOTE_HOLD_MS 900u  // the page refreshes a held button every ~250 ms
+uint32_t app_held_roles(const app_t* app, uint32_t now);
 // A physical controller press: `raw`/`raw_held` by position as pad.c reports them, from a controller of `kind`.
 // Mapped to roles with that kind's face layout (core/padmap.h), then app_on_press. The kind travels with the
 // press (not just app->pad) so that several controllers can later each be bound to a Claude session.

@@ -90,22 +90,53 @@ static void handle_next(app_t* app, const http_req_t* req, uint32_t now, fx_list
   hook_free(&h);
 }
 
+// POST /api/v1/input {"button": "cross", "hold": ["r2"], "action": "press"|"down"|"hold"|"up"} (token / USB): a
+// button by ROLE name (router BUTTONS). "press" (the default) is one momentary press. The web page's Remote holds a
+// button: "down" presses it and keeps it held, "hold" keeps it held (no new press; the page re-sends it while the
+// button stays down), "up" lets go. Holds let go by themselves APP_REMOTE_HOLD_MS after the last down/hold, so a
+// closed tab can't leave a game's thrust on. Games read holds through app_held_roles.
 static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   cJSON* root = json_parse_bounded(req->body, req->body_len);
   const cJSON* b = cJSON_GetObjectItemCaseSensitive(root, "button");
-  uint32_t bit = router_button_from_name(cJSON_IsString(b) ? b->valuestring : NULL);
+  const char* bname = cJSON_IsString(b) ? b->valuestring : NULL;
+  uint32_t bit = router_button_from_name(bname);
   uint32_t held = bit;
   const cJSON* h;
   cJSON_ArrayForEach(h, cJSON_GetObjectItemCaseSensitive(root, "hold")) {
     if (cJSON_IsString(h)) held |= router_button_from_name(h->valuestring);
   }
+  const char* action = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "action"));
+  char act[8], name[12];
+  str_copy(act, sizeof(act), action ? action : "press");
+  str_copy(name, sizeof(name), bname ? bname : "?");
   cJSON_Delete(root);
   if (!bit) {
+    LOG_W(TAG, "req %u input: unknown or missing button '%s'", (unsigned)req->req_id, name);
     reply_error(fx, req->req_id, 400, "unknown or missing button");
     return;
   }
-  app_on_press(app, (button_t)bit, held, now, fx);
-  app->held = 0;  // injected presses are momentary
+  if (app->remote_held && app_time_reached(now, app->remote_until)) app->remote_held = 0;  // timed-out holds are gone
+  const char* from = req->trusted ? "USB" : "token";
+  if (!strcmp(act, "press")) {
+    LOG_I(TAG, "req %u input: %s pressed (from %s)", (unsigned)req->req_id, name, from);
+    app_on_press(app, (button_t)bit, held | app->remote_held, now, fx);
+  } else if (!strcmp(act, "down")) {
+    LOG_I(TAG, "req %u input: %s down (remote hold, from %s)", (unsigned)req->req_id, name, from);
+    app->remote_held |= bit;
+    app->remote_until = now + APP_REMOTE_HOLD_MS;
+    app_on_press(app, (button_t)bit, held | app->remote_held, now, fx);
+  } else if (!strcmp(act, "hold")) {  // every ~250 ms while held: no log line (it would flood the cable)
+    app->remote_held |= bit;
+    app->remote_until = now + APP_REMOTE_HOLD_MS;
+  } else if (!strcmp(act, "up")) {
+    LOG_I(TAG, "req %u input: %s up", (unsigned)req->req_id, name);
+    app->remote_held &= ~bit;
+  } else {
+    LOG_W(TAG, "req %u input: unknown action '%s'", (unsigned)req->req_id, act);
+    reply_error(fx, req->req_id, 400, "action must be press, down, hold or up");
+    return;
+  }
+  app->held = 0;  // the controller reports its own chords; injected ones are per request
   reply_json(fx, req->req_id, 200, dup_str("{\"ok\":true}"));
 }
 

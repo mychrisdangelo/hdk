@@ -38,11 +38,9 @@ static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
 static void tick(app_t* app, uint32_t now, fx_list_t* fx) {
   // Hold to drive: held roles (through the face layout), the left stick and the analog triggers.
   // Keyboard / API presses carry no release, so the game pulses them instead (all 0).
-  uint32_t held = 0;
+  uint32_t held = app_held_roles(app, now);  // the controller's + the web Remote's
   int stick = 0, r2 = 0, l2 = 0;
   if (app->pad.connected) {
-    pad_kind_t k = app_pad_kind(app);
-    held = padmap_to_roles(k, app_face_layout(app, k), app->pad.buttons);
     stick = app->pad.lx;
     r2 = app->pad.r2;
     l2 = app->pad.l2;
