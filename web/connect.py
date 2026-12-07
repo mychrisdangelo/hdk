@@ -2,17 +2,21 @@
 """Connect this computer's Claude Code to a Claude Tidbyt (served by the Tidbyt at /connect.py).
 
 Asks the Tidbyt to pair (you approve with ✕ on its controller), then writes Claude Code hooks (curl commands)
+over HTTPS pinned to the Tidbyt's own key (curl --pinnedpubkey), when its firmware has one; plain HTTP otherwise
 into ~/.claude/settings.json (every project) or one project's .claude/settings.local.json. Standard library
 only. Never prints the token. Dry run unless --yes (--dry-run: the exact changes as a diff, key hidden, writes
 nothing, doesn't pair). --remove takes every Tidbyt hook off this computer (all settings files) and removes the
 computer from the Tidbyt's list. --status (read-only) lists the settings files with Tidbyt hooks, where they point,
 and whether that Tidbyt answers and still knows this computer.
-  curl -s http://claude-tidbyt-2374.local/connect.py | python3 - --url http://claude-tidbyt-2374.local --yes
-  … | python3 - --url http://claude-tidbyt-2374.local --dry-run   (show the changes, write nothing)
+  curl -sk https://claude-tidbyt-2374.local/connect.py | python3 - --url https://claude-tidbyt-2374.local --yes
+  … | python3 - --url https://claude-tidbyt-2374.local --dry-run   (show the changes, write nothing)
+(-k: the Tidbyt signs its own certificate. What makes it safe is the pairing code: it is computed from the key this
+computer saw AND the key the Tidbyt has, so a machine in the middle can't make the two codes match.)
   … | python3 - --status              (what is installed here, read-only)
   … | python3 - --remove --yes        (disconnect)
 """
-import argparse, difflib, json, os, re, shlex, shutil, socket, sys, tempfile, time, urllib.error, urllib.request
+import argparse, base64, difflib, hashlib, http.client, json, os, re, secrets, shlex, shutil, socket, ssl, sys, tempfile, time
+import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop", "StopFailure"]
@@ -20,6 +24,9 @@ TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "Permis
 # Status hooks give up connecting after 1 s (an unreachable Tidbyt costs <= 1 s per hook, not 5); decide hooks
 # after 3 s (then -m holds the answer up to 300 s). --connect-timeout includes the .local name lookup.
 STATUS_CONNECT_TIMEOUT, DECIDE_CONNECT_TIMEOUT = 1, 3
+# Over HTTPS the connect phase includes the TLS handshake: each hook is a new curl, so a full ECDHE-ECDSA P-256
+# handshake on the Tidbyt's ESP32 (~0.2-0.6 s, see docs) before the request. Give it room.
+TLS_STATUS_CONNECT_TIMEOUT, TLS_DECIDE_CONNECT_TIMEOUT = 2, 4
 DECIDE_STATUS_MESSAGE = "Waiting on the Tidbyt…"  # Claude Code's spinner text while a decide hook is held
 # DONE · NEXT?: a second Stop hook, asyncRewake (runs in the background, Claude finishes at once). curl long-polls
 # /hooks/next; a reply picked on the Tidbyt comes back as text → printed to stderr + exit 2 → Claude wakes with it.
@@ -56,14 +63,28 @@ def log(msg):
     print(f"[tidbyt-connect] {msg}", file=sys.stderr, flush=True)
 
 
-def hooks_config(base, host, token, decide_timeout=300):
+def curl_tls_args(base, pin):
+    """https:// with a pin → curl checks the Tidbyt's key, nothing else (-k: no CA signs a Tidbyt). Same as tb.py."""
+    if not base.startswith("https://"):
+        return ""
+    if not pin:
+        raise ValueError("an https:// Tidbyt URL needs its key pin")
+    return f"-k --pinnedpubkey sha256//{pin} "
+
+
+def hooks_config(base, host, token, decide_timeout=300, pin=None):
     """Same hooks as the repo's tools/tb.py: silent curl (`|| true`) so an unreachable Tidbyt never bothers you."""
+    tls = curl_tls_args(base, pin)
+
     def h(path, timeout):
         decide = path.endswith("/decide")
         hdr = ["-H", "Content-Type: application/json", "-H", f"X-Tidbyt-Host: {host}",
                "-H", f"X-Tidbyt-Token: {token}"]
-        ct = DECIDE_CONNECT_TIMEOUT if decide else STATUS_CONNECT_TIMEOUT
-        cmd = (f"curl -sf --connect-timeout {ct} -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} "
+        if tls:
+            ct = TLS_DECIDE_CONNECT_TIMEOUT if decide else TLS_STATUS_CONNECT_TIMEOUT
+        else:
+            ct = DECIDE_CONNECT_TIMEOUT if decide else STATUS_CONNECT_TIMEOUT
+        cmd = (f"curl -sf {tls}--connect-timeout {ct} -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} "
                f"--data-binary @- {shlex.quote(base + path)} || true")
         hook = {"type": "command", "command": cmd, "timeout": timeout + 2}
         if decide:
@@ -123,9 +144,140 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
-def get(url, token=None, timeout=6):
+def get(url, token=None, timeout=6, pin=None):
+    if url.startswith("https://"):
+        st, data, _ = pinned_request(url, pin, headers={"X-Tidbyt-Token": token} if token else {}, timeout=timeout)
+        if st >= 400:
+            raise urllib.error.HTTPError(url, st, data.decode(errors="replace")[:160], None, None)
+        return json.loads(data)
     req = urllib.request.Request(url, headers={"X-Tidbyt-Token": token} if token else {})
     return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+
+
+# ---- pinned HTTPS (stdlib only; tools/tb.py loads these from this file) ----
+
+class PinMismatch(OSError):
+    pass
+
+
+def _der(b, i):
+    """One DER element at b[i]: (tag, content start, content end)."""
+    tag, ln = b[i], b[i + 1]
+    i += 2
+    if ln & 0x80:
+        n = ln & 0x7F
+        ln = int.from_bytes(b[i:i + n], "big")
+        i += n
+    return tag, i, i + ln
+
+
+def spki_pin(cert_der):
+    """base64 SHA-256 of the certificate's SubjectPublicKeyInfo: what curl's --pinnedpubkey sha256// compares."""
+    _, s, _ = _der(cert_der, 0)       # Certificate
+    _, i, _ = _der(cert_der, s)       # tbsCertificate
+    if cert_der[i] == 0xA0:           # [0] version
+        i = _der(cert_der, i)[2]
+    for _ in range(5):                # serial, signature, issuer, validity, subject
+        i = _der(cert_der, i)[2]
+    _, _, end = _der(cert_der, i)     # subjectPublicKeyInfo
+    return base64.b64encode(hashlib.sha256(cert_der[i:end]).digest()).decode()
+
+
+def pinned_request(url, pin, method="GET", body=None, headers=None, timeout=6):
+    """One HTTPS request; the connection is used only if the Tidbyt's key matches `pin` (None: take any key and
+    report it — pairing then proves it). Returns (status, body, pin seen)."""
+    u = urllib.parse.urlparse(url)
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # no CA signs a Tidbyt: the pin (checked below, before any byte is sent) does
+    conn = http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ctx)
+    try:
+        t0 = time.time()
+        conn.connect()
+        seen = spki_pin(conn.sock.getpeercert(binary_form=True))
+        if pin and seen != pin:
+            raise PinMismatch(f"the Tidbyt at {u.hostname} presented a different key ({seen[:12]}…, expected "
+                              f"{pin[:12]}…): rotated on the Tidbyt, or someone in the middle. Connect again to pair.")
+        hs_ms = (time.time() - t0) * 1000
+        conn.request(method, u.path + (f"?{u.query}" if u.query else ""), body=body, headers=headers or {})
+        r = conn.getresponse()
+        data = r.read()
+        if os.environ.get("TIDBYT_TLS_DEBUG"):
+            log(f"{method} {u.path} → {r.status} (connect + TLS {hs_ms:.0f} ms)")
+        return r.status, data, seen
+    finally:
+        conn.close()
+
+
+def pair_code(pin, nc, nd):
+    """The 4 digits both screens show: SHA-256("tidbyt-pair-v1|pin|nc|nd"), first 4 bytes big-endian mod 10000.
+    Same as the firmware's pair_code_pinned (core/pairing.c)."""
+    d = hashlib.sha256(f"tidbyt-pair-v1|{pin}|{nc}|{nd}".encode()).digest()
+    return f"{int.from_bytes(d[:4], 'big') % 10000:04d}"
+
+
+def pair_pinned(base, name, wait=75, say=print):
+    """Pair over HTTPS, binding the code to the key this computer sees. Returns (token, pin). Never prints the token.
+      1. learn the key (any key, for now) from the TLS handshake
+      2. commit to a random nonce nc (send only its SHA-256), get the Tidbyt's nonce nd
+      3. reveal nc; both ends compute the code from (the key each one has / saw, nc, nd)
+      4. you compare the codes and press ✕; the token comes back over a connection with the same key."""
+    st, data, pin = pinned_request(base + "/api/v1/health", None)
+    if st != 200:
+        raise OSError(f"health over HTTPS: HTTP {st}")
+    nc = secrets.token_hex(16)
+    commit = hashlib.sha256(nc.encode()).hexdigest()
+    hdr = {"Content-Type": "application/json"}
+    st, data, _ = pinned_request(base + "/api/v1/pair", pin, "POST", json.dumps({"name": name, "commit": commit}).encode(), hdr)
+    if st != 202:
+        sys.exit(f"[tidbyt-connect] the Tidbyt refused to pair: HTTP {st} {data.decode(errors='replace')[:160]}")
+    r = json.loads(data)
+    pid, nd = r["pair_id"], r["nonce"]
+    if not re.fullmatch(r"[0-9a-f]{32}", nd or ""):
+        sys.exit("[tidbyt-connect] the Tidbyt's nonce is malformed: not pairing")
+    code = pair_code(pin, nc, nd)
+    st, data, _ = pinned_request(f"{base}/api/v1/pair/{pid}", pin, "POST", json.dumps({"reveal": nc}).encode(), hdr)
+    if st != 200:
+        sys.exit(f"[tidbyt-connect] pairing failed at the reveal: HTTP {st} {data.decode(errors='replace')[:160]}")
+    theirs = json.loads(data).get("code")
+    if theirs != code:  # the Tidbyt (or whatever answered) has a different key than the one we see
+        sys.exit("[tidbyt-connect] STOP: the code the Tidbyt computed doesn't match this computer's. Something between "
+                 "this computer and the Tidbyt is presenting its own key. Press ○ on the Tidbyt; nothing was written.")
+    say(f"\nThe Tidbyt shows: CONNECT {name.upper()}?  CODE {code}  (TLS)\n"
+        f"If the code on the Tidbyt is {code}, press {r.get('yes', '✕')} on the controller ({r.get('no', '○')} refuses). "
+        f"If it is different, press {r.get('no', '○')}. Waiting up to {r.get('expires_s', 60)} s…\n")
+    log(f"pairing over HTTPS; the Tidbyt's key pin is {pin} (the code is bound to it)")
+    end = time.time() + wait
+    while time.time() < end:
+        try:
+            st, data, _ = pinned_request(f"{base}/api/v1/pair/{pid}", pin)
+        except PinMismatch:
+            raise
+        except OSError as e:
+            log(f"poll failed ({e}); retrying")
+            time.sleep(1)
+            continue
+        if st != 200:
+            sys.exit(f"[tidbyt-connect] pairing lost (HTTP {st}): run again")
+        s = json.loads(data)
+        if s.get("state") == "approved":
+            log("approved on the Tidbyt: this computer has its own token now (not shown), pinned to the Tidbyt's key")
+            return s["token"], pin
+        if s.get("state") in ("denied", "expired"):
+            sys.exit(f"[tidbyt-connect] not connected: {s['state']} on the Tidbyt")
+        time.sleep(1)
+    sys.exit("[tidbyt-connect] timed out waiting for ✕ on the Tidbyt")
+
+
+def https_base(base, health):
+    """The https:// address of the Tidbyt at `base` when its firmware serves HTTPS (health "https": port), else None."""
+    port = health.get("https") or 0
+    if not port:
+        return None
+    u = urllib.parse.urlparse(base)
+    if u.scheme == "https":
+        return base
+    return f"https://{u.hostname}" + ("" if port == 443 else f":{port}")
 
 
 def pair(base, name):
@@ -196,6 +348,19 @@ def found_tokens_and_urls(cfg):
     return out
 
 
+def found_pin(cfg, url):
+    """The key pin the hooks for `url` carry (--pinnedpubkey sha256//…), or None."""
+    for gs in (cfg.get("hooks") or {}).values():
+        for g in gs:
+            for h in g.get("hooks", []):
+                c = h.get("command", "") if isinstance(h, dict) else ""
+                if is_tidbyt(h) and url + "/hooks" in c:
+                    m = re.search(r"--pinnedpubkey sha256//([A-Za-z0-9+/=]{44})", c)
+                    if m:
+                        return m.group(1)
+    return None
+
+
 def strip_everywhere(files, yes, keep=None):
     """Take Tidbyt hooks out of every file except `keep`. Returns [(url, token)] seen in them."""
     seen = []
@@ -227,11 +392,19 @@ def drop_old_mcp(home, yes):
         pass
 
 
-def forget_me(url, token):
-    req = urllib.request.Request(url + "/api/v1/computers/forget", data=b'{"self":true}', method="POST",
-                                 headers={"Content-Type": "application/json", "X-Tidbyt-Token": token})
+def forget_me(url, token, pin=None):
+    hdr = {"Content-Type": "application/json", "X-Tidbyt-Token": token}
     try:
-        urllib.request.urlopen(req, timeout=5)
+        if url.startswith("https://"):
+            if not pin:
+                log(f"not sending the key to {url} without its pin; remove this computer on its Admin page")
+                return
+            st, _, _ = pinned_request(url + "/api/v1/computers/forget", pin, "POST", b'{"self":true}', hdr, timeout=5)
+            if st >= 400:
+                raise urllib.error.HTTPError(url, st, "", None, None)
+        else:
+            urllib.request.urlopen(urllib.request.Request(url + "/api/v1/computers/forget", data=b'{"self":true}',
+                                                          method="POST", headers=hdr), timeout=5)
         log(f"the Tidbyt at {url} forgot this computer")
     except urllib.error.HTTPError as e:
         log(f"the Tidbyt at {url} said {e.code} (already removed?)")
@@ -260,6 +433,7 @@ def status(files, home):
         if not cfg:
             continue
         pairs = found_tokens_and_urls(cfg)
+        pins = {url: found_pin(cfg, url) for url, _ in pairs}
         n = sum(1 for gs in (cfg.get("hooks") or {}).values() for g in gs for h in g.get("hooks", []) if is_tidbyt(h))
         if not n:
             continue
@@ -267,10 +441,16 @@ def status(files, home):
         for url, tok in pairs:
             found.append(url)
             try:
-                h = get(url + "/api/v1/health", tok, timeout=4)
+                if url.startswith("https://") and not pins.get(url):
+                    print(f"    → {url}: https without a key pin: not checked (connect again)")
+                    continue
+                h = get(url + "/api/v1/health", tok, timeout=4, pin=pins.get(url))
                 unit = h.get("unit") or "a Claude Tidbyt"
                 known = "knows this computer" if h.get("authed") else "does NOT know this computer any more (removed there): run --remove"
-                print(f"    → {url}: {unit} answers, {known}")
+                link = "HTTPS, key pinned" if url.startswith("https://") else "plain HTTP"
+                print(f"    → {url}: {unit} answers, {known} ({link})")
+            except PinMismatch as e:
+                print(f"    → {url}: {e}")
             except (OSError, ValueError) as e:
                 print(f"    → {url}: not reachable ({getattr(e, 'reason', e)}); hooks fail silently until it is")
     if not found:
@@ -293,6 +473,7 @@ def main():
     p.add_argument("--remove", action="store_true", help="disconnect: remove every Tidbyt hook on this computer")
     p.add_argument("--dry-run", action="store_true", help="show the exact changes (diff, key hidden); write nothing, don't pair")
     p.add_argument("--status", action="store_true", help="read-only: list Tidbyt hooks on this computer and check them")
+    p.add_argument("--http", action="store_true", help="plain HTTP even if the Tidbyt has HTTPS (not recommended)")
     p.add_argument("--home", default=str(Path.home()), help=argparse.SUPPRESS)  # tests
     a = p.parse_args()
     base = a.url.rstrip("/")
@@ -308,25 +489,44 @@ def main():
 
     if a.remove:
         print("Disconnect this computer from the Tidbyt:")
+        pins = {}
+        for f in files:
+            cfg = load(f) or {}
+            for url, _ in found_tokens_and_urls(cfg):
+                pins[url] = pins.get(url) or found_pin(cfg, url)
         seen = strip_everywhere(files, a.yes)
         drop_old_mcp(home, a.yes)
         if not seen:
             print("  no Tidbyt hooks found")
         if a.yes:
             for url, tok in dict(seen).items():  # one call per Tidbyt
-                forget_me(url, tok)
+                forget_me(url, tok, pins.get(url))
             print("Done. Running sessions: type /hooks (or restart them).")
         else:
             print("Dry run: nothing changed. Add --yes to disconnect.")
         return
 
     try:
-        health = get(base + "/api/v1/health")
+        if base.startswith("https://"):
+            st, data, _ = pinned_request(base + "/api/v1/health", None)  # public facts only; nothing sent
+            health = json.loads(data)
+        else:
+            health = get(base + "/api/v1/health")
     except OSError as e:
         sys.exit(f"[tidbyt-connect] no Tidbyt at {base} ({e}). Same network? Its address is on its screen (PS → NETWORK).")
     if health.get("name") != "claude-tidbyt" or not health.get("pair"):
         sys.exit(f"[tidbyt-connect] {base} is not a Claude Tidbyt that can pair (firmware too old?)")
     log(f"found Claude Tidbyt {health.get('unit') or ''} {health.get('version')} at {base}")
+    hb = https_base(base, health) if health.get("pinned_pair") else None
+    if hb and not a.http:
+        if hb != base:
+            log(f"the Tidbyt has HTTPS: using {hb} (hooks pinned to its key)")
+        base = hb
+    elif base.startswith("https://"):
+        sys.exit("[tidbyt-connect] this Tidbyt can't pair over HTTPS (firmware too old?): use its http:// address")
+    else:
+        log("plain HTTP: anyone on this WiFi can read the key and the hooks" + (" (--http)" if a.http else
+            " (this Tidbyt's firmware has no HTTPS)"))
 
     print(f"Connect '{a.host}' to the Tidbyt at {base}:")
     print(f"  {path}: Tidbyt hooks ({'every project' if a.scope == 'user' else 'this project'}), everything else kept")
@@ -343,24 +543,41 @@ def main():
         before = load(path)
         after = json.loads(json.dumps(before or {}))
         strip(after)
-        for ev, groups in hooks_config(base, a.host, REDACTED).items():
+        for ev, groups in hooks_config(base, a.host, REDACTED, pin="PIN-LEARNED-WHEN-PAIRING-AAAAAAAAAAAAAAAAAAA=").items():
             after.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
         show_diff(path, before, after)
         print("\nDry run: nothing changed, nothing paired. Run with --yes to pair (✕ on the Tidbyt) and write this.")
         return
 
-    token = pair(base, a.host)
-    if not get(base + "/api/v1/health", token).get("authed"):
+    pin = None
+    if base.startswith("https://"):
+        try:
+            token, pin = pair_pinned(base, a.host)
+        except PinMismatch as e:
+            sys.exit(f"[tidbyt-connect] STOP: {e}")
+        except OSError as e:
+            sys.exit(f"[tidbyt-connect] pairing over HTTPS failed: {e}")
+    else:
+        token = pair(base, a.host)
+    if not get(base + "/api/v1/health", token, pin=pin).get("authed"):
         sys.exit("[tidbyt-connect] the new token was not accepted (removed on the Tidbyt already?)")
+    old = []  # this computer's older keys for the same Tidbyt (e.g. its plain-HTTP connection): retire them
+    host = urllib.parse.urlparse(base).hostname
+    for f in files:
+        cfg = load(f) or {}
+        old += [t for u, t in found_tokens_and_urls(cfg) if urllib.parse.urlparse(u).hostname == host and t != token]
     if a.scope == "user":
         strip_everywhere(files, True, keep=path)
     drop_old_mcp(home, True)
     cfg = load(path) or {}
     strip(cfg)
-    for ev, groups in hooks_config(base, a.host, token).items():
+    for ev, groups in hooks_config(base, a.host, token, pin=pin).items():
         cfg.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
     write_json(path, cfg)
-    log(f"hooks written to {path} (backup: .bak-tidbyt)")
+    log(f"hooks written to {path} (backup: .bak-tidbyt)" + (f", HTTPS pinned to {pin}" if pin else ", plain HTTP"))
+    for t in dict.fromkeys(old):  # over the pinned link: the old key never travels in plain HTTP again
+        log("retiring this computer's older key on the Tidbyt (it was replaced by the new one)")
+        forget_me(base, t, pin)
     print(f"\nConnected '{a.host}'. New Claude Code sessions show up on the Tidbyt by themselves; "
           "sessions already open: type /hooks once.")
 

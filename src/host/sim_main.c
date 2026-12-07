@@ -69,6 +69,7 @@ typedef struct {
   bool parked;
   uint32_t req_id;
   bool setup_link;  // accepted on --setup-port: behaves like the Tidbyt's own WiFi setup network
+  bool secure;      // accepted on --secure-port: came through the TLS front (tools/tls_front.py), like device HTTPS
 } conn_t;
 
 static conn_t conns[MAX_CONNS];
@@ -346,6 +347,15 @@ static void run_effects(fx_list_t* fx) {
       LOG_I(TAG, "settings: %s (panel brightness %d/64)", d, settings_panel_brightness(f->settings.brightness));
       continue;
     }
+    if (f->kind == FX_TLS) {  // the device saves HTTPS ONLY to NVS / makes a new key; the front keeps its key
+      if (f->tls_op == TLS_SAVE_ONLY) {
+        LOG_I(TAG, "tls: HTTPS ONLY %s (not persisted in the sim)", f->https_only ? "on" : "off");
+      } else {
+        LOG_W(TAG, "tls: key rotation asked: the sim's TLS front keeps its key (restart it to rotate); done");
+        app.tls.rotating = false;
+      }
+      continue;
+    }
     if (f->kind == FX_DISPLAY) {
       LOG_I(TAG, "display: colour order %s (the device saves it; the sim screen is unaffected)", DISPLAY_ORDERS[f->display_order % DISPLAY_ORDER_COUNT]);
       continue;
@@ -471,6 +481,7 @@ static bool try_dispatch(conn_t* c) {
       .body_len = body_len,
       .trusted = false,  // a network link, like device WiFi
       .setup_link = c->setup_link,
+      .secure = c->secure,
       .token = header(headers, "X-Tidbyt-Token", token, sizeof(token)),
       .host = header(headers, "X-Tidbyt-Host", host, sizeof(host)),
       .req_id = c->req_id,
@@ -763,6 +774,9 @@ int main(int argc, char** argv) {
   const char* unit = "SIM0";
   int pad_kind = -1;
   int setup_port = 0;
+  int secure_port = 0, tls_port = 0;  // --secure-port: plain listener behind the TLS front; --tls-port: the front's
+  const char* tls_pin = NULL;         // --tls-pin: the front's key pin (base64 SHA-256 of its public key)
+  bool https_only = false;
   long core_stack = SHELL_STACK_BYTES, selftest = -1;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
@@ -776,6 +790,10 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--wifi")) wifi = true;
     else if (!strcmp(argv[i], "--setup")) setup = true;            // boot with no WiFi saved: setup network on
     else if (!strcmp(argv[i], "--setup-port") && i + 1 < argc) setup_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--secure-port") && i + 1 < argc) secure_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--tls-port") && i + 1 < argc) tls_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--tls-pin") && i + 1 < argc) tls_pin = argv[++i];
+    else if (!strcmp(argv[i], "--https-only")) https_only = true;
     else if (!strcmp(argv[i], "--unit") && i + 1 < argc) unit = argv[++i];
     else if (!strcmp(argv[i], "--clients") && i + 1 < argc) clients_file = argv[++i];
     else if (!strcmp(argv[i], "--core-stack") && i + 1 < argc) core_stack = atol(argv[++i]);
@@ -793,7 +811,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--pad KIND] [--pair-finds KIND] [--unit ID] [--clients FILE] [--core-stack BYTES] [--stack-selftest BYTES]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--secure-port N --tls-port N --tls-pin PIN [--https-only]] [--pad KIND] [--pair-finds KIND] [--unit ID] [--clients FILE] [--core-stack BYTES] [--stack-selftest BYTES]\n", argv[0]);
       return 2;
     }
   }
@@ -849,6 +867,18 @@ int main(int argc, char** argv) {
     simnet_publish();
   }
   LOG_I(TAG, "unit %s, mode %s", app.unit_name, app_net_mode_id(app_net_mode(&app)));
+  if (tls_pin && secure_port) {  // HTTPS like the device: tools/tls_front.py holds the key, we see its pin
+    app.tls.on = true;
+    app.tls.port = (uint16_t)(tls_port ? tls_port : 443);
+    snprintf(app.tls.pin, sizeof(app.tls.pin), "%s", tls_pin);
+    app.tls.key_serial = 1;
+    app.tls.https_only = https_only;
+    LOG_I(TAG, "HTTPS through the TLS front on :%u (pin %.12s…, HTTPS ONLY %s)", (unsigned)app.tls.port, app.tls.pin,
+          https_only ? "on" : "off");
+  } else if (tls_pin || secure_port) {
+    LOG_E(TAG, "--tls-pin and --secure-port go together");
+    return 1;
+  }
 
   int lfd = socket(AF_INET, SOCK_STREAM, 0);
   int one = 1;
@@ -871,6 +901,18 @@ int main(int argc, char** argv) {
     }
     LOG_I(TAG, "setup network listener http://%s:%d (requests count as the Tidbyt's own setup network)", listen_addr, setup_port);
   }
+  int tfd = -1;  // --secure-port: requests the TLS front forwards (they get secure, like device HTTPS)
+  if (secure_port) {
+    tfd = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(tfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in ts = {.sin_family = AF_INET, .sin_port = htons((uint16_t)secure_port)};
+    inet_pton(AF_INET, "127.0.0.1", &ts.sin_addr);  // only the front (same machine) may claim "came over TLS"
+    if (bind(tfd, (struct sockaddr*)&ts, sizeof(ts)) || listen(tfd, 32)) {
+      LOG_E(TAG, "cannot listen on secure port %d: %s", secure_port, strerror(errno));
+      return 1;
+    }
+    LOG_I(TAG, "secure listener http://127.0.0.1:%d (behind the TLS front: requests count as HTTPS)", secure_port);
+  }
   LOG_I(TAG, "sim ready http://%s:%d (auth=%s, decide timeout=%us)", listen_addr, port, app.token[0] ? "token" : "none",
         (unsigned)(app.decide_timeout_ms / 1000));
   if (tether_fd == 0 && tether_open()) return 1;
@@ -882,13 +924,17 @@ int main(int argc, char** argv) {
   frame_pacer_t pacer;
   frame_pacer_init(&pacer, now_ms());
   while (!quit) {
-    struct pollfd pfd[MAX_CONNS + 4];
-    int idx[MAX_CONNS + 4], n = 0;
+    struct pollfd pfd[MAX_CONNS + 5];
+    int idx[MAX_CONNS + 5], n = 0;
     pfd[n] = (struct pollfd){.fd = lfd, .events = POLLIN};
     idx[n++] = -1;
     if (sfd >= 0) {
       pfd[n] = (struct pollfd){.fd = sfd, .events = POLLIN};
       idx[n++] = -4;
+    }
+    if (tfd >= 0) {
+      pfd[n] = (struct pollfd){.fd = tfd, .events = POLLIN};
+      idx[n++] = -5;
     }
     if (term_mode) {
       pfd[n] = (struct pollfd){.fd = STDIN_FILENO, .events = POLLIN};
@@ -910,8 +956,8 @@ int main(int argc, char** argv) {
     }
     for (int k = 0; r > 0 && k < n; k++) {
       if (!(pfd[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-      if (idx[k] == -1 || idx[k] == -4) {
-        int cfd = accept(idx[k] == -4 ? sfd : lfd, NULL, NULL);
+      if (idx[k] == -1 || idx[k] == -4 || idx[k] == -5) {
+        int cfd = accept(idx[k] == -4 ? sfd : idx[k] == -5 ? tfd : lfd, NULL, NULL);
         if (cfd < 0) continue;
         int slot = -1;
         for (int i = 0; i < MAX_CONNS && slot < 0; i++)
@@ -923,6 +969,7 @@ int main(int argc, char** argv) {
         }
         conns[slot].fd = cfd;
         conns[slot].setup_link = idx[k] == -4;
+        conns[slot].secure = idx[k] == -5;
       } else if (idx[k] == -2) {
         on_key();
       } else if (idx[k] == -3) {

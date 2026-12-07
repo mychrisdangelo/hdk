@@ -34,9 +34,18 @@ CONFIG_BLUEPAD32_PLATFORM_CUSTOM=y
 CONFIG_BTSTACK_AUDIO=n
 
 # --- HTTP over WiFi (src/platform/esp32/http_wifi.c): every parked decision holds a socket.
-#     httpd uses 3 sockets itself → 13 for clients.
+#     Two servers (:80 plain, :443 HTTPS), each uses 3 sockets itself → 10 for clients, split at boot by
+#     HTTPS ONLY (off: 5 + 5, on: 2 + 8). 16 is lwIP's maximum in this IDF.
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_LWIP_MAX_SOCKETS=16
+
+# --- HTTPS with the Tidbyt's own key (tls_key.c): esp_https_server on :443, TLS 1.2 ECDHE-ECDSA P-256.
+#     mbedTLS allocates in PSRAM (16 KB in + 4 KB out record buffers per session, handshake bignums): internal RAM
+#     is the scarce one (~37 KB free after Bluetooth). The cert-select hook only times handshakes (it keeps the
+#     configured certificate).
+CONFIG_ESP_HTTPS_SERVER_ENABLE=y
+CONFIG_ESP_TLS_SERVER_CERT_SELECT_HOOK=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
 # --- UART0 is the USB tether (src/platform/esp32/tether_uart.c) *and* the log stream:
 #     Bluepad32's own REPL must not read it.

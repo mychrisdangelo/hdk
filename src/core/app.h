@@ -42,6 +42,8 @@ enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_CLIENT_NAME_MAX 23  // a computer's name (client_t.name - 1): rename from the page or the Tidbyt
 #define CLIENT_USED_HOOKS 1u    // its key came with Claude Code hooks (/hooks…)
 #define CLIENT_USED_PAGE 2u     // its key came with the web page's own calls (/api/…)
+#define CLIENT_VIA_HTTP 4u      // its key came over plain HTTP on the LAN since restart (readable by anyone on the WiFi)
+#define CLIENT_VIA_HTTPS 8u     // its key came over HTTPS (the Tidbyt's own key, pinned by its hooks)
 #define APP_NAME_EDIT_MAX (APP_CLIENT_NAME_MAX > APP_FOCUS_MAX ? APP_CLIENT_NAME_MAX : APP_FOCUS_MAX)
 // READ view (△ on a session's screen): Claude's latest words in big letters, full screen.
 #define APP_SAID_MAX 256        // cleaned text kept per session (ASCII the panel font can draw)
@@ -64,13 +66,37 @@ typedef struct {
   uint32_t seq;    // approval order (oldest is replaced when the list is full)
 } client_t;
 
+// HTTPS facts (app_t.tls). pin = base64 SHA-256 of the public key's DER SubjectPublicKeyInfo (what curl pins).
+typedef struct {
+  bool on;              // the HTTPS server is serving (key loaded)
+  bool https_only;      // refuse tokens + pairing over plain HTTP from the LAN (USB and the setup network unaffected)
+  bool rotating;        // a new key is being made (HTTPS restarts with it)
+  uint16_t port;        // 443
+  char pin[45];         // "" = no key (sim without --tls-pin, or the key failed)
+  uint32_t key_gen_ms;  // how long this key took to make (0 = loaded from NVS)
+  uint32_t key_serial;  // 1, 2, …: bumped by each rotation (the certificate's serial)
+  // stats since boot (device; the sim's TLS front leaves them 0)
+  uint32_t handshakes, handshake_fail, hs_us_last, hs_us_max, hs_us_avg;
+  uint32_t sessions_now, sessions_max;
+  uint32_t sess_internal_max;  // what one TLS session holds, worst seen (B, device-measured at close)
+  uint32_t sess_psram_max;
+  uint32_t stack_free_min;     // the HTTPS task's stack never went below this (B)
+  uint16_t http_sockets, https_sockets;  // the socket split (chosen at boot from https_only)
+} tls_info_t;
+
 typedef enum { PAIR_NONE, PAIR_WAITING, PAIR_APPROVED, PAIR_DENIED, PAIR_EXPIRED } pair_state_t;
 typedef struct {     // the one connect request in flight
   pair_state_t state;
   char id[17];       // what the computer polls with (16 hex)
   char name[24];
-  char code[5];      // 4 digits shown on the Tidbyt and on the computer, to match
+  char code[5];      // 4 digits shown on the Tidbyt and on the computer, to match ("" = pinned, not revealed yet)
   char token[33];    // made on ✕; handed over once on the next poll
+  // Pinned pairing over HTTPS (core/pairing.h): the computer committed to its nonce (commit = SHA-256 of it) before
+  // seeing ours; the code is then derived from the Tidbyt's key pin + both nonces, so a machine in the middle (with
+  // its own key) can't make the two screens show the same code except by a 1-in-10000 guess.
+  bool pinned;
+  char commit[65];   // hex SHA-256 of the computer's nonce (pinned only)
+  char nonce[33];    // the Tidbyt's nonce (pinned only)
   uint32_t deadline; // waiting → expired; approved/denied/expired → forgotten
   uint32_t cooldown_until;
 } pair_req_t;
@@ -378,6 +404,10 @@ typedef struct {
     rb_gpio_t gpio;
     bool gpio_ready;  // rb_gpio_init done (on the first sample)
   } rst;
+  // HTTPS (platform/esp32/tls_key.c + http_wifi.c): the Tidbyt's own EC P-256 key, made on first boot and kept in
+  // NVS; hooks pin its public key (curl --pinnedpubkey sha256//<pin>). The shell fills the key facts and the stats;
+  // the core owns https_only (saved by the shell: FX_TLS, NVS "cttls"/"only") and uses the pin for pairing codes.
+  tls_info_t tls;
 } app_t;
 typedef enum { RST_SCREEN_NONE, RST_SCREEN_HOLD, RST_SCREEN_FORGOT, RST_SCREEN_CONFIRM, RST_SCREEN_RESETTING, RST_SCREEN_DONE } rst_screen_t;
 

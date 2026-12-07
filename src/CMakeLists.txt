@@ -7,7 +7,7 @@ idf_component_register(
   SRCS ${app_sources}
   INCLUDE_DIRS "." "platform/esp32"
   REQUIRES bluepad32 btstack HUB75 nvs_flash esp_timer json esp_driver_uart esp_driver_gpio vfs
-           esp_wifi esp_netif esp_event esp_http_server)
+           esp_wifi esp_netif esp_event esp_http_server esp_https_server esp-tls mbedtls)
 
 # Per-function stack frames (.su next to each object) for `python3 tools/tb.py stack`, which adds the whole call
 # graph from the ELF (every function's `entry a1, N`) to estimate the shell task's worst path. No code change.

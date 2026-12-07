@@ -60,12 +60,13 @@ static void erase_ns(const char* ns) {
   else ESP_LOGE(TAG, "reset: erasing NVS \"%s\" FAILED: %s", ns, esp_err_to_name(e));
 }
 
-// WiFi, computers, controller bonds + layouts. Kept: the panel colour order ("ctdisp"), this namespace's gpio flag.
+// WiFi, computers, controller bonds + layouts, the HTTPS key + HTTPS ONLY. Kept: the panel colour order ("ctdisp"), this namespace's gpio flag.
 static void wipe(void) {
   ESP_LOGW(TAG, "RESET EVERYTHING: wiping WiFi, approved computers, controllers (colour order kept)");
   net_wipe_saved();
   erase_ns("ctauth");
   erase_ns("ctpad");
+  erase_ns("cttls");  // the HTTPS key (a new one is made: every computer re-pairs anyway) and HTTPS ONLY
   pad_forget_all();  // Bluetooth bonds: applied as soon as Bluetooth is up
   s_wiped = true;
 }

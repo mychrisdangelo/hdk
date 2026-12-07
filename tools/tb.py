@@ -703,6 +703,8 @@ TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "Permis
 # Status hooks give up connecting after 1 s (an unreachable Tidbyt costs <= 1 s per hook, not 5); decide hooks
 # after 3 s (then -m holds the answer up to 300 s). --connect-timeout includes the .local name lookup.
 STATUS_CONNECT_TIMEOUT, DECIDE_CONNECT_TIMEOUT = 1, 3
+# https://: the connect phase includes a full TLS handshake on the ESP32 (every hook is a new curl). Same as connect.py.
+TLS_STATUS_CONNECT_TIMEOUT, TLS_DECIDE_CONNECT_TIMEOUT = 2, 4
 DECIDE_STATUS_MESSAGE = "Waiting on the Tidbyt…"  # Claude Code's spinner text while a decide hook is held
 # DONE · NEXT?: a second Stop hook, asyncRewake (runs in the background, Claude finishes at once). curl long-polls
 # /hooks/next; a reply picked on the Tidbyt comes back as text → printed to stderr + exit 2 → Claude wakes with it.
@@ -744,7 +746,22 @@ SAY_SH = (
 )
 
 
-def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int = 300) -> dict:
+_CONNECT_PY = None
+
+
+def connect_py():
+    """web/connect.py as a module: the pinned-HTTPS helpers (spki_pin, pinned_request, pair_pinned, pair_code) live
+    there once — the Tidbyt serves that file to computers without the repo, and tb.py uses the same code."""
+    global _CONNECT_PY
+    if _CONNECT_PY is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("tidbyt_connect", ROOT / "web" / "connect.py")
+        _CONNECT_PY = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_CONNECT_PY)
+    return _CONNECT_PY
+
+
+def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int = 300, pin: str | None = None) -> dict:
     """Claude Code `hooks` block pointing at a Tidbyt (device, sim or USB bridge).
 
     /hooks          status events, always answered immediately with {}
@@ -755,6 +772,7 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
     """
     base = base.rstrip("/")
     import shlex
+    tls = connect_py().curl_tls_args(base, pin)  # https://: -k --pinnedpubkey sha256//<pin> (the key, not a CA)
 
     # Command hooks running the Mac's own curl (nothing installed): Claude Code's stdin is the hook JSON, curl's
     # stdout is the answer. Tidbyt off / bridge down / HTTP error → curl prints nothing, `|| true` exits 0, and
@@ -768,8 +786,11 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
             tok = '-H "X-Tidbyt-Token: $TIDBYT_TOKEN"'
         else:
             tok = ""
-        ct = DECIDE_CONNECT_TIMEOUT if decide else STATUS_CONNECT_TIMEOUT
-        cmd = (f"curl -sf --connect-timeout {ct} -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} {tok} "
+        if tls:
+            ct = TLS_DECIDE_CONNECT_TIMEOUT if decide else TLS_STATUS_CONNECT_TIMEOUT
+        else:
+            ct = DECIDE_CONNECT_TIMEOUT if decide else STATUS_CONNECT_TIMEOUT
+        cmd = (f"curl -sf {tls}--connect-timeout {ct} -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} {tok} "
                f"--data-binary @- {shlex.quote(base + path)} || true").replace("  ", " ")
         hook = {"type": "command", "command": cmd, "timeout": timeout + 2}
         if decide:  # the person at the terminal sees why Claude paused
@@ -805,6 +826,13 @@ def _settings_path(scope: str, directory: str | None) -> Path:
 def _is_tidbyt_hook(h: dict) -> bool:
     """Ours: curl command hooks carrying X-Tidbyt-Host, or the older http hooks with that header."""
     return isinstance(h, dict) and ("X-Tidbyt-Host" in (h.get("headers") or {}) or "X-Tidbyt-Host:" in h.get("command", ""))
+
+
+def hook_pin(h: dict) -> "str | None":
+    """The key pin a Tidbyt hook carries (curl --pinnedpubkey sha256//…), or None (plain HTTP / USB)."""
+    import re
+    m = re.search(r"--pinnedpubkey sha256//([A-Za-z0-9+/=]{44})", h.get("command", "") if isinstance(h, dict) else "")
+    return m.group(1) if m else None
 
 
 def hook_target(h: dict) -> "tuple[str, str] | None":
@@ -873,13 +901,37 @@ def _is_local(url: str) -> bool:
     return urlparse(url).hostname in ("127.0.0.1", "localhost", "::1")
 
 
-def token_works(url: str, token: str) -> bool:
-    """Does the Tidbyt at `url` accept this token? (Never logs the token.)"""
-    req = urllib.request.Request(url.rstrip("/") + "/api/v1/health", headers={"X-Tidbyt-Token": token})
+def token_works(url: str, token: str, pin: str | None = None) -> bool:
+    """Does the Tidbyt at `url` accept this token? (Never logs the token.) https:// only with the pin: the token is
+    sent only over a connection whose key matches it."""
     try:
+        if url.startswith("https://"):
+            if not pin:
+                return False
+            st, data, _ = connect_py().pinned_request(url.rstrip("/") + "/api/v1/health", pin,
+                                                      headers={"X-Tidbyt-Token": token}, timeout=5)
+            return st == 200 and bool(json.loads(data).get("authed"))
+        req = urllib.request.Request(url.rstrip("/") + "/api/v1/health", headers={"X-Tidbyt-Token": token})
         return bool(json.loads(urllib.request.urlopen(req, timeout=5).read()).get("authed"))
     except (OSError, ValueError):
         return False
+
+
+def known_pins() -> "dict[str, str]":
+    """{base URL: key pin} from the Tidbyt hooks already in this Mac's Claude Code settings."""
+    out: dict[str, str] = {}
+    for f in [Path.home() / ".claude" / "settings.json", _settings_path("local", None), _settings_path("project", None)]:
+        try:
+            cfg = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        for gs in (cfg.get("hooks") or {}).values():
+            for g in gs:
+                for h in g.get("hooks", []):
+                    t, p = (hook_target(h), hook_pin(h)) if _is_tidbyt_hook(h) else (None, None)
+                    if t and p:
+                        out.setdefault(t[0], p)
+    return out
 
 
 def known_tokens() -> list[str]:
@@ -966,6 +1018,13 @@ def drop_old_mcp(yes: bool) -> None:
     log.info("removed the old 'tidbyt' MCP server from %s", path)
 
 
+def https_upgrade(url: str, public: dict) -> str:
+    """The https:// address when the Tidbyt serves HTTPS and pinned pairing (health "https", "pinned_pair")."""
+    if not public.get("pinned_pair"):
+        return url
+    return connect_py().https_base(url.rstrip("/"), public) or url
+
+
 def discover(url: str, need_token: bool = True) -> dict:
     """Find the Tidbyt at `url` (mDNS .local names resolve natively on macOS) and check it answers.
     Returns the authed health (raises SystemExit with advice on failure); need_token=False: the public one."""
@@ -980,7 +1039,10 @@ def discover(url: str, need_token: bool = True) -> dict:
                   "the IP on the Tidbyt's screen (PS → Home → network row), or `tb.py ip` over USB.", host, e)
         sys.exit(1)
     try:
-        public = json.loads(urllib.request.urlopen(url.rstrip("/") + "/api/v1/health", timeout=5).read())
+        if url.startswith("https://"):  # public facts only (nothing sent): the pin is checked before any token goes
+            public = json.loads(connect_py().pinned_request(url.rstrip("/") + "/api/v1/health", None, timeout=5)[1])
+        else:
+            public = json.loads(urllib.request.urlopen(url.rstrip("/") + "/api/v1/health", timeout=5).read())
     except OSError as e:
         log.error("%s resolves to %s but /api/v1/health failed: %s", host, ip, e)
         sys.exit(1)
@@ -1082,30 +1144,60 @@ def cmd_connect(a: argparse.Namespace) -> None:
     host = a.host or socket.gethostname().split(".")[0]
     token: str | bool = a.token
     url = a.url
+    pin: str | None = None
     if not _is_local(url) or a.pair:
         health = discover(url, need_token=False)
-        token = "" if a.pair else next((t for t in known_tokens() if token_works(url, t)), "")
+        if not a.http and not _is_local(url):
+            up = https_upgrade(url, health)
+            if up != url:
+                log.info("the Tidbyt has HTTPS: using %s (hooks pinned to its key)", up)
+            url = up
+        if url.startswith("https://"):
+            # Reuse a token only with the pin it was paired under, and only if the Tidbyt still has that key. A
+            # token that only ever went over plain HTTP is not carried over: pairing again gives a fresh one.
+            cp = connect_py()
+            seen = cp.pinned_request(url.rstrip("/") + "/api/v1/health", None, timeout=5)[2]
+            old = known_pins().get(url.rstrip("/"))
+            if old and old != seen:
+                log.warning("the Tidbyt's key changed since this Mac paired (rotated on the Tidbyt, or someone in the "
+                            "middle): pairing again to trust the new key (old %.12s…, now %.12s…)", old, seen)
+            pin = old if old == seen else None
+            token = "" if a.pair or not pin else next((t for t in known_tokens() if token_works(url, t, pin)), "")
+        else:
+            token = "" if a.pair else next((t for t in known_tokens() if token_works(url, t)), "")
         if token:
             log.info("token accepted: this Mac already has one the Tidbyt accepts (reusing it, not shown)")
         elif health.get("pair"):
             if not a.yes:
-                print("This computer has no token the Tidbyt accepts. Re-run with --yes to ask the Tidbyt to pair "
-                      "(you'll press ✕ on the controller); then the hooks are written.")
+                print("This computer has no token the Tidbyt accepts" + (" over HTTPS" if url.startswith("https://") else "")
+                      + ". Re-run with --yes to ask the Tidbyt to pair (you'll press ✕ on the controller after "
+                      "checking the code); then the hooks are written.")
                 return
-            token = pair(url, host)
+            if url.startswith("https://"):
+                try:
+                    token, pin = connect_py().pair_pinned(url.rstrip("/"), host, say=lambda s: print(s, flush=True))
+                except connect_py().PinMismatch as e:
+                    die(f"STOP: {e}")
+            else:
+                token = pair(url, host)
         else:
             die("the Tidbyt doesn't accept any token this Mac has, and its firmware can't pair: re-flash it")
-        health = json.loads(urllib.request.urlopen(urllib.request.Request(
-            url.rstrip("/") + "/api/v1/health", headers={"X-Tidbyt-Token": token}), timeout=5).read())
+        if url.startswith("https://"):
+            health = json.loads(connect_py().pinned_request(url.rstrip("/") + "/api/v1/health", pin,
+                                                            headers={"X-Tidbyt-Token": token}, timeout=5)[1])
+        else:
+            health = json.loads(urllib.request.urlopen(urllib.request.Request(
+                url.rstrip("/") + "/api/v1/health", headers={"X-Tidbyt-Token": token}), timeout=5).read())
         if a.pin_ip and health.get("ip"):
             from urllib.parse import urlparse
             u = urlparse(url)
             url = u._replace(netloc=health["ip"] + (f":{u.port}" if u.port else "")).geturl()
             log.info("pinning the device IP in the hooks: %s (use a DHCP reservation so it never changes)", url)
-    for ev, groups in hooks_config(url, host, token)["hooks"].items():
+    for ev, groups in hooks_config(url, host, token, pin=pin)["hooks"].items():
         cfg.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
-    log.info("connect scope=%s url=%s host=%s token=%s", a.scope, url, host,
-             "literal (hidden)" if isinstance(token, str) else ("$TIDBYT_TOKEN" if token else "none"))
+    log.info("connect scope=%s url=%s host=%s token=%s link=%s", a.scope, url, host,
+             "literal (hidden)" if isinstance(token, str) else ("$TIDBYT_TOKEN" if token else "none"),
+             f"HTTPS pinned {pin}" if pin else ("USB (trusted)" if _is_local(url) else "plain HTTP"))
     _apply_settings(path, cfg, a.yes, "connected to the Tidbyt", redact=token if isinstance(token, str) else None)
     drop_old_mcp(a.yes)
 
@@ -1144,8 +1236,12 @@ def cmd_where(a: argparse.Namespace) -> None:
 
 def cmd_hooks(a: argparse.Namespace) -> None:
     import json
-    cfg = hooks_config(a.url, a.host or socket.gethostname().split(".")[0], a.token)
-    log.info("hooks for %s (host label %s, token=%s)", a.url, a.host or socket.gethostname().split(".")[0], a.token)
+    try:
+        cfg = hooks_config(a.url, a.host or socket.gethostname().split(".")[0], a.token, pin=a.pin)
+    except ValueError as e:
+        die(f"{e}: pass --pin (the Tidbyt's health 'tls.pin'), or use `tb.py connect` (pairs and pins)")
+    log.info("hooks for %s (host label %s, token=%s, pin=%s)", a.url, a.host or socket.gethostname().split(".")[0], a.token,
+             a.pin or "-")
     print(json.dumps(cfg, indent=2))
 
 
@@ -1206,12 +1302,14 @@ def main() -> None:
         c.add_argument("--pin-ip", action="store_true", help="WiFi: write the device's current IP instead of the .local name")
         c.add_argument("--yes", action="store_true", help="write (default: show diff only)")
         c.add_argument("--pair", action="store_true", help="get this computer its own token: approve with ✕ on the Tidbyt")
+        c.add_argument("--http", action="store_true", help="plain HTTP even if the Tidbyt has HTTPS (not recommended)")
         c.set_defaults(fn=fn)
     wh = sub.add_parser("where", help="which settings files connect Claude Code to the Tidbyt")
     wh.add_argument("--dir"); wh.set_defaults(fn=cmd_where)
     hk = sub.add_parser("hooks", help="print a Claude Code hooks block for a Tidbyt URL")
     hk.add_argument("--url", default="http://127.0.0.1:8064"); hk.add_argument("--host")
     hk.add_argument("--token", action="store_true", help="send X-Tidbyt-Token from $TIDBYT_TOKEN")
+    hk.add_argument("--pin", help="https:// URLs: the Tidbyt's key pin (base64 SHA-256, from its health 'tls.pin')")
     hk.set_defaults(fn=cmd_hooks)
     br = sub.add_parser("bridge", help="USB tether bridge: http://127.0.0.1:8064 <-> Tidbyt serial")
     br.add_argument("bridge_args", nargs=argparse.REMAINDER); br.set_defaults(fn=cmd_bridge)

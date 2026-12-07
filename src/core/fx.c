@@ -118,3 +118,10 @@ void fx_settings(fx_list_t* fx, const settings_t* s) {
   fx_t* f = fx_slot(fx, FX_SETTINGS);
   if (f) f->settings = *s;
 }
+
+void fx_tls(fx_list_t* fx, tls_op_t op, bool https_only) {
+  fx_t* f = fx_slot(fx, FX_TLS);
+  if (!f) return;
+  f->tls_op = op;
+  f->https_only = https_only;
+}

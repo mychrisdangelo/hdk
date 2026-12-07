@@ -23,6 +23,7 @@ typedef struct {
   uint32_t req_id;     // unique per request, assigned by the shell
   bool trusted;        // came over a trusted link (USB tether): no token needed. WiFi/LAN is never trusted.
   bool setup_link;     // came over the Tidbyt's own WiFi setup network (§4c): only /setup + /api/v1/wifi answer
+  bool secure;         // came over HTTPS (the Tidbyt's own key): pinned pairing; still allowed when HTTPS ONLY is on
 } http_req_t;
 
 // Largest request body a transport accepts (bigger → 413; hook bodies are trimmed first, see core/jsontrim.h).

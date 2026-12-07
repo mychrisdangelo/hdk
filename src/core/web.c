@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/api_json.h"
 #include "core/pairing.h"
 #include "core/web_assets.h"
 
@@ -39,8 +40,11 @@ static void error(fx_list_t* fx, uint32_t id, int status, const char* msg) {
 
 // This Tidbyt's address as other computers should use it: its own mDNS name (claude-tidbyt-2374.local: unique, so
 // hooks never land on the other Tidbyt when two share a network), else the IP.
+// Where other computers reach this Tidbyt: https:// once it has its key (the hooks pin it), else http://.
 static void base_url(const app_t* app, char* out, size_t n) {
-  snprintf(out, n, "http://%s", app->net_host[0] ? app->net_host : app->net_ip[0] ? app->net_ip : "claude-tidbyt.local");
+  const char* h = app->net_host[0] ? app->net_host : app->net_ip[0] ? app->net_ip : "claude-tidbyt.local";
+  if (app->tls.on && app->tls.port && app->tls.port != 443) snprintf(out, n, "https://%s:%u", h, (unsigned)app->tls.port);
+  else snprintf(out, n, "%s://%s", app->tls.on ? "https" : "http", h);
 }
 
 // connect.md with every "TIDBYT" replaced by our URL.
@@ -87,6 +91,13 @@ static cJSON* home_json(const app_t* app, const http_req_t* req, bool authed, ui
   cJSON_AddStringToObject(mo, "title", title);
   cJSON_AddStringToObject(mo, "detail", detail);
   cJSON_AddStringToObject(r, "via", req->trusted ? "usb" : "network");
+  cJSON_AddBoolToObject(r, "secure", req->secure);  // this page came over HTTPS
+  cJSON* tl = cJSON_AddObjectToObject(r, "tls");     // public facts (the pin is in every TLS handshake anyway)
+  cJSON_AddBoolToObject(tl, "on", app->tls.on);
+  cJSON_AddNumberToObject(tl, "port", app->tls.port);
+  cJSON_AddStringToObject(tl, "pin", app->tls.pin);
+  cJSON_AddBoolToObject(tl, "https_only", app->tls.https_only);
+  cJSON_AddBoolToObject(tl, "rotating", app->tls.rotating);
   char url[64] = "";  // where OTHER computers reach it ("" = they can't: USB only / setting up / connecting)
   if (m == NET_MODE_WIFI && app->net_ip[0]) base_url(app, url, sizeof(url));
   cJSON_AddStringToObject(r, "url", url);
@@ -135,6 +146,7 @@ static cJSON* home_json(const app_t* app, const http_req_t* req, bool authed, ui
         if (app->client_used[i] & CLIENT_USED_HOOKS) cJSON_AddItemToArray(u, cJSON_CreateString("hooks"));
         if (app->client_used[i] & CLIENT_USED_PAGE) cJSON_AddItemToArray(u, cJSON_CreateString("page"));
         cJSON_AddStringToObject(o, "host", app->client_host[i]);
+        cJSON_AddStringToObject(o, "link", api_client_link(app, i));  // https / http / both / "" since restart
       }
       cJSON_AddItemToArray(ci, o);
     }

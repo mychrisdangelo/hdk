@@ -401,14 +401,106 @@ static void handle_screen(const app_t* app, const http_req_t* req, uint32_t now,
   fx_push_reply(fx, req->req_id, 200, "image/x-portable-pixmap", (char*)out, n);
 }
 
+// HTTPS ONLY refusal for plain HTTP from the LAN. The page ("/") gets a tiny page that moves the browser to https://
+// (a browser will warn once about the self-signed certificate); everything else a 403 naming the https address.
+static void https_only_refuse(const app_t* app, const http_req_t* req, bool get, fx_list_t* fx) {
+  LOG_W(TAG, "req %u %s %s over plain HTTP: HTTPS ONLY is on → refused", (unsigned)req->req_id, req->method, req->path);
+  if (get && (!strcmp(req->path, "/") || !strcmp(req->path, "/claude") || !strcmp(req->path, "/admin"))) {
+    static const char page[] =
+        "<!doctype html><meta charset=utf-8><title>Claude Tidbyt</title><p>This Tidbyt only answers over HTTPS. "
+        "<a id=a href=#>Open the secure page</a> (your browser will warn once: the Tidbyt signs its own "
+        "certificate).</p><script>var u='https://'+location.hostname+(%s)+location.pathname;"
+        "document.getElementById('a').href=u;location.replace(u)</script>";
+    char port[16] = "''";
+    if (app->tls.port && app->tls.port != 443) snprintf(port, sizeof(port), "':%u'", (unsigned)app->tls.port);
+    size_t n = sizeof(page) + sizeof(port);
+    char* html = malloc(n);
+    if (!html) {
+      reply_error(fx, req->req_id, 503, "out of memory");
+      return;
+    }
+    snprintf(html, n, page, port);
+    fx_push_reply(fx, req->req_id, 200, "text/html; charset=utf-8", html, strlen(html));
+    return;
+  }
+  reply_error(fx, req->req_id, 403, "HTTPS only: this Tidbyt refuses plain HTTP; reconnect with https:// (tb.py connect / connect.py)");
+}
+
+// GET /api/v1/tls: the Tidbyt's key pin, HTTPS ONLY, the handshake stats, and which computers still use plain HTTP.
+// POST {"https_only": true|false}: needs the key (or USB); turning it on needs a running HTTPS server.
+static void handle_tls(app_t* app, const http_req_t* req, bool post, uint32_t now, fx_list_t* fx) {
+  (void)now;
+  if (post) {
+    cJSON* root = json_parse_bounded(req->body, req->body_len);
+    const cJSON* v = cJSON_GetObjectItemCaseSensitive(root, "https_only");
+    int on = cJSON_IsBool(v) ? cJSON_IsTrue(v) : -1;
+    cJSON_Delete(root);
+    if (on < 0) {
+      reply_error(fx, req->req_id, 400, "need {\"https_only\": true|false}");
+      return;
+    }
+    if (on && !app->tls.on) {
+      LOG_W(TAG, "req %u: HTTPS ONLY refused: no HTTPS server running", (unsigned)req->req_id);
+      reply_error(fx, req->req_id, 409, "this Tidbyt has no HTTPS server running: HTTPS ONLY would lock everyone out");
+      return;
+    }
+    if (app->tls.https_only != (bool)on) {
+      app->tls.https_only = on;
+      fx_tls(fx, TLS_SAVE_ONLY, app->tls.https_only);
+      LOG_I(TAG, "HTTPS ONLY %s (from %s)", on ? "ON: plain HTTP from the LAN is refused" : "OFF: plain HTTP allowed again",
+            req->trusted ? "USB" : req->secure ? "HTTPS" : "HTTP");
+    } else {
+      LOG_I(TAG, "HTTPS ONLY already %s", on ? "on" : "off");
+    }
+  }
+  reply_json(fx, req->req_id, 200, api_tls_json(app));
+}
+
+// POST /api/v1/tls/rotate {"confirm": "rotate"}: a new key. Every computer's hooks pin the old one and stop working
+// until it re-runs connect (pairing again, on the controller): the page asks first, and so does this API.
+static void handle_tls_rotate(app_t* app, const http_req_t* req, fx_list_t* fx) {
+  cJSON* root = json_parse_bounded(req->body, req->body_len);
+  const char* c = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "confirm"));
+  bool ok = c && !strcmp(c, "rotate");
+  cJSON_Delete(root);
+  if (!ok) {
+    reply_error(fx, req->req_id, 400, "need {\"confirm\": \"rotate\"}: every computer must connect again afterwards");
+    return;
+  }
+  if (!app->tls.on && !app->tls.pin[0]) {
+    reply_error(fx, req->req_id, 409, "no HTTPS key on this Tidbyt");
+    return;
+  }
+  if (app->tls.rotating) {
+    reply_error(fx, req->req_id, 409, "already making a new key");
+    return;
+  }
+  app->tls.rotating = true;
+  fx_tls(fx, TLS_ROTATE, app->tls.https_only);
+  LOG_W(TAG, "req %u: HTTPS key rotation asked (from %s); old pin %.12s…", (unsigned)req->req_id,
+        req->trusted ? "USB" : req->secure ? "HTTPS" : "HTTP", app->tls.pin);
+  reply_json(fx, req->req_id, 202, dup_str("{\"ok\":true,\"rotating\":true}"));
+}
+
 void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   const bool get = !strcmp(req->method, "GET"), post = !strcmp(req->method, "POST");
   LOG_I(TAG, "req %u %s %s (%u bytes) host=%s%s", (unsigned)req->req_id, req->method, req->path,
-        (unsigned)req->body_len, req->host ? req->host : "-", req->trusted ? " [trusted link]" : "");
+        (unsigned)req->body_len, req->host ? req->host : "-", req->trusted ? " [trusted link]" : req->secure ? " [https]" : "");
   const bool authed = auth_request_ok(app, req);
-  if (authed && req->token) pair_touch(app, req->token, req->host, req->path, now);  // "last seen" per computer
+  if (authed && req->token) {
+    pair_touch(app, req->token, req->host, req->path, now);  // "last seen" per computer
+    if (!req->trusted && !req->setup_link) pair_touch_link(app, req->token, req->secure);  // HTTP or HTTPS?
+  }
+  // HTTPS ONLY (POST /api/v1/tls): plain HTTP from the LAN carries no key and gets no answer beyond "are you there"
+  // and a pointer to https://. USB (trusted) and the setup network are not the LAN and are unaffected.
+  const bool plain_lan = !req->trusted && !req->setup_link && !req->secure;
+  if (plain_lan && app->tls.https_only && !(get && !strcmp(req->path, "/api/v1/health"))) {
+    https_only_refuse(app, req, get, fx);
+    return;
+  }
   if (get && !strcmp(req->path, "/api/v1/health")) {
-    reply_json(fx, req->req_id, 200, api_health_json(app, now, authed && !req->setup_link));
+    // a key sent over plain HTTP while HTTPS ONLY is on gets the public answer only
+    reply_json(fx, req->req_id, 200, api_health_json(app, now, authed && !req->setup_link && !(plain_lan && app->tls.https_only)));
     return;
   }
   // WiFi setup (§4c): the page + its API live on the setup network (and the USB cable), nowhere else.
@@ -434,10 +526,40 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   if (!strcmp(req->path, "/api/v1/pair") && post && !req->setup_link) {
     cJSON* root = json_parse_bounded(req->body, req->body_len);
     const char* name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "name"));
-    char out[160];
-    int st = pair_start(app, name ? name : (req->host ? req->host : ""), now, out, sizeof(out));
+    const char* commit = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "commit"));
+    char out[200];
+    int st;
+    if (commit && !req->secure) {  // a key pin only means something if the request came over that key
+      LOG_W(TAG, "req %u: pinned pairing asked over %s → 400", (unsigned)req->req_id, req->trusted ? "USB" : "plain HTTP");
+      snprintf(out, sizeof(out), "{\"error\":\"pinned pairing needs https://\"}");
+      st = 400;
+    } else if (commit) {
+      st = pair_start_pinned(app, name ? name : (req->host ? req->host : ""), commit, now, out, sizeof(out));
+    } else {
+      st = pair_start(app, name ? name : (req->host ? req->host : ""), now, out, sizeof(out));
+    }
     cJSON_Delete(root);
     reply_json(fx, req->req_id, st, dup_str(out));
+    return;
+  }
+  if (!strncmp(req->path, "/api/v1/pair/", 13) && post && !req->setup_link) {  // pinned: reveal the nonce
+    char out[160];
+    int st;
+    if (!req->secure) {
+      snprintf(out, sizeof(out), "{\"error\":\"pinned pairing needs https://\"}");
+      st = 400;
+    } else {
+      cJSON* root = json_parse_bounded(req->body, req->body_len);
+      st = pair_reveal(app, req->path + 13, cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "reveal")), now,
+                       out, sizeof(out));
+      cJSON_Delete(root);
+    }
+    reply_json(fx, req->req_id, st, dup_str(out));
+    return;
+  }
+  if (!strncmp(req->path, "/api/v1/pair/", 13) && get && !req->setup_link && app->pair.pinned && !req->secure) {
+    LOG_W(TAG, "req %u: a pinned request polled over plain HTTP → 404 (its token only travels over HTTPS)", (unsigned)req->req_id);
+    reply_error(fx, req->req_id, 404, "unknown or finished request: start again");
     return;
   }
   if (!strncmp(req->path, "/api/v1/pair/", 13) && get && !req->setup_link) {
@@ -497,5 +619,7 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   else if ((get || post) && !strcmp(req->path, "/api/v1/display")) handle_display(app, req, post, fx);
   else if ((get || post) && !strcmp(req->path, "/api/v1/settings")) handle_settings(app, req, post, now, fx);
   else if ((get || post) && !strcmp(req->path, "/api/v1/tidbyt_name")) handle_tidbyt_name(app, req, post, fx);
+  else if ((get || post) && !strcmp(req->path, "/api/v1/tls")) handle_tls(app, req, post, now, fx);
+  else if (post && !strcmp(req->path, "/api/v1/tls/rotate")) handle_tls_rotate(app, req, fx);
   else reply_error(fx, req->req_id, 404, "not found");
 }

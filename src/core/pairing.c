@@ -6,6 +6,7 @@
 
 #include "core/app_internal.h"
 #include "core/log.h"
+#include "core/sha256.h"
 
 static const char* TAG = "pair";
 
@@ -45,7 +46,8 @@ int pair_client_count(const app_t* app) {
   return n;
 }
 
-int pair_start(app_t* app, const char* name, uint32_t now, char* out, size_t n) {
+// Busy / cooling down → the refusal (status, JSON in out); else 0 and app->pair is reset to a new WAITING request.
+static int pair_begin(app_t* app, const char* name, uint32_t now, char* out, size_t n) {
   pair_tick(app, now);
   if (app->pair.state == PAIR_WAITING) {
     LOG_W(TAG, "connect request from '%s' refused: '%s' is still waiting on the Tidbyt", name ? name : "?", app->pair.name);
@@ -61,14 +63,97 @@ int pair_start(app_t* app, const char* name, uint32_t now, char* out, size_t n) 
   app->pair.state = PAIR_WAITING;
   clean_name(name, app->pair.name, sizeof(app->pair.name));
   hex(app, app->pair.id, 16);
-  snprintf(app->pair.code, sizeof(app->pair.code), "%04u", (unsigned)(rnd(app) % 10000));
   app->pair.deadline = now + APP_PAIR_TTL_MS;
+  return 0;
+}
+
+int pair_start(app_t* app, const char* name, uint32_t now, char* out, size_t n) {
+  int busy = pair_begin(app, name, now, out, n);
+  if (busy) return busy;
+  snprintf(app->pair.code, sizeof(app->pair.code), "%04u", (unsigned)(rnd(app) % 10000));
   LOG_I(TAG, "connect request from '%s' (code %s): waiting for ✕ / ○ on the controller", app->pair.name, app->pair.code);
   // yes / no: the buttons of the controller in use, so the script says "press A" on a Switch pad
   snprintf(out, n, "{\"pair_id\":\"%s\",\"code\":\"%s\",\"expires_s\":%u,\"yes\":\"%s\",\"no\":\"%s\"}", app->pair.id,
            app->pair.code, (unsigned)(APP_PAIR_TTL_MS / 1000), app_button_label(app, BTN_CROSS),
            app_button_label(app, BTN_CIRCLE));
   return 202;
+}
+
+void pair_code_pinned(const char* pin, const char* nc, const char* nd, char out[5]) {
+  sha256_t c;
+  sha256_init(&c);
+  sha256_update(&c, "tidbyt-pair-v1|", 15);
+  sha256_update(&c, pin, strlen(pin));
+  sha256_update(&c, "|", 1);
+  sha256_update(&c, nc, strlen(nc));
+  sha256_update(&c, "|", 1);
+  sha256_update(&c, nd, strlen(nd));
+  uint8_t d[SHA256_LEN];
+  sha256_final(&c, d);
+  uint32_t v = (uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3];
+  snprintf(out, 5, "%04u", (unsigned)(v % 10000));
+}
+
+int pair_start_pinned(app_t* app, const char* name, const char* commit, uint32_t now, char* out, size_t n) {
+  if (!app->tls.pin[0]) {
+    LOG_W(TAG, "pinned connect request refused: this Tidbyt has no HTTPS key");
+    snprintf(out, n, "{\"error\":\"no HTTPS key on this Tidbyt\"}");
+    return 503;
+  }
+  if (!is_hex_n(commit, 64)) {
+    LOG_W(TAG, "pinned connect request refused: commit is not 64 hex characters");
+    snprintf(out, n, "{\"error\":\"commit: 64 hex characters (SHA-256 of your nonce)\"}");
+    return 400;
+  }
+  int busy = pair_begin(app, name, now, out, n);
+  if (busy) return busy;
+  pair_req_t* p = &app->pair;
+  p->pinned = true;
+  for (int i = 0; i < 64; i++) p->commit[i] = (char)tolower((unsigned char)commit[i]);
+  p->commit[64] = 0;
+  hex(app, p->nonce, 32);
+  LOG_I(TAG, "pinned connect request from '%s': the code appears when the computer reveals its nonce", p->name);
+  snprintf(out, n,
+           "{\"pair_id\":\"%s\",\"nonce\":\"%s\",\"pinned\":true,\"expires_s\":%u,\"yes\":\"%s\",\"no\":\"%s\"}",
+           p->id, p->nonce, (unsigned)(APP_PAIR_TTL_MS / 1000), app_button_label(app, BTN_CROSS),
+           app_button_label(app, BTN_CIRCLE));
+  return 202;
+}
+
+int pair_reveal(app_t* app, const char* id, const char* reveal, uint32_t now, char* out, size_t n) {
+  pair_tick(app, now);
+  pair_req_t* p = &app->pair;
+  if (!id || p->state != PAIR_WAITING || !p->pinned || strcmp(id, p->id)) {
+    snprintf(out, n, "{\"error\":\"unknown or finished request: start again\"}");
+    return 404;
+  }
+  if (p->code[0]) {
+    LOG_W(TAG, "'%s': nonce revealed twice → refused", p->name);
+    snprintf(out, n, "{\"error\":\"already revealed\"}");
+    return 409;
+  }
+  char lower[33];
+  if (!is_hex_n(reveal, 32)) {
+    snprintf(out, n, "{\"error\":\"reveal: 32 hex characters\"}");
+    return 400;
+  }
+  for (int i = 0; i < 32; i++) lower[i] = (char)tolower((unsigned char)reveal[i]);
+  lower[32] = 0;
+  uint8_t d[SHA256_LEN];
+  char dh[SHA256_HEX_LEN + 1];
+  sha256(lower, 32, d);
+  hex_encode(d, SHA256_LEN, dh);
+  if (strcmp(dh, p->commit)) {  // not the nonce it committed to: someone is playing games. End it.
+    LOG_W(TAG, "'%s': revealed nonce doesn't match its commitment → request dropped", p->name);
+    memset(p, 0, sizeof(*p));
+    snprintf(out, n, "{\"error\":\"nonce doesn't match the commitment: start again\"}");
+    return 400;
+  }
+  pair_code_pinned(app->tls.pin, lower, p->nonce, p->code);
+  LOG_I(TAG, "'%s' revealed its nonce: code %s (bound to this Tidbyt's key); waiting for ✕ / ○", p->name, p->code);
+  snprintf(out, n, "{\"state\":\"waiting\",\"code\":\"%s\",\"expires_s\":%u}", p->code,
+           (unsigned)((int32_t)(p->deadline - now) > 0 ? (p->deadline - now) / 1000 : 0));
+  return 200;
 }
 
 int pair_poll(app_t* app, const char* id, uint32_t now, char* out, size_t n, fx_list_t* fx) {
@@ -120,6 +205,10 @@ int pair_poll(app_t* app, const char* id, uint32_t now, char* out, size_t n, fx_
 void pair_press(app_t* app, button_t b, uint32_t now, fx_list_t* fx) {
   pair_req_t* p = &app->pair;
   if (p->state != PAIR_WAITING) return;
+  if (b == BTN_CROSS && !p->code[0]) {  // pinned, nonce not revealed yet: nothing to compare
+    LOG_I(TAG, "✕ ignored: '%s' hasn't shown its code yet", p->name);
+    return;
+  }
   if (b == BTN_CROSS) {
     hex(app, p->token, 32);
     p->state = PAIR_APPROVED;
@@ -241,4 +330,14 @@ bool pair_rename(app_t* app, int idx, const char* name, fx_list_t* fx) {
   snprintf(app->clients[idx].name, sizeof(app->clients[idx].name), "%s", clean);
   fx_clients_save(fx);
   return true;
+}
+
+void pair_touch_link(app_t* app, const char* token, bool secure) {
+  int slot = pair_client_for_token(app, token);
+  if (slot < 0) return;
+  uint8_t via = secure ? CLIENT_VIA_HTTPS : CLIENT_VIA_HTTP;
+  if (!(app->client_used[slot] & via))
+    LOG_I(TAG, "computer '%s' uses %s%s", app->clients[slot].name, secure ? "HTTPS (pinned key)" : "plain HTTP",
+          secure ? "" : ": its key can be read by anyone on this WiFi (re-run connect to move it to HTTPS)");
+  app->client_used[slot] |= via;
 }

@@ -111,7 +111,10 @@ static void view_connect(const app_t* app, fb_t* fb, uint32_t now) {
   for (char* c = name; *c; c++) *c = (char)toupper((unsigned char)*c);
   text_ticker(fb, 0, 9, 64, name, C_WHITE, now);
   text_draw(fb, 0, 17, "CODE", C_DIM);
-  text_draw(fb, 22, 17, app->pair.code, C_YELLOW);
+  // pinned (over HTTPS): "----" until the computer reveals its nonce (✕ waits for it), then the code bound to this
+  // Tidbyt's key, marked TLS
+  text_draw(fb, 22, 17, app->pair.code[0] ? app->pair.code : "----", app->pair.code[0] ? C_YELLOW : C_DIM);
+  if (app->pair.pinned) text_draw(fb, 64 - text_width("TLS"), 17, "TLS", C_GREEN);
   glyph_draw(fb, 2, 25, GLYPH_CROSS, C_BLUE);
   text_draw(fb, 8, 25, "YES", C_GREEN);
   glyph_draw(fb, 34, 25, GLYPH_CIRCLE, C_RED);

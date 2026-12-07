@@ -172,6 +172,18 @@ kbd{font:12px ui-monospace,Menlo,monospace;background:#22222e;border:1px solid v
 </div>
 </section>
 
+<section id=s-tls class=hide>
+<h2>Security <span class="dim small">· HTTPS with this Tidbyt's own key</span></h2>
+<div class=card>
+<p id=tls-state></p>
+<p class="dim small">Key fingerprint (pin): <code id=tls-pin class=mono></code></p>
+<div id=tls-http></div>
+<div class=row style="margin-top:10px"><label><input type=checkbox id=tls-only> HTTPS only</label> <span class="dim small">plain HTTP from your network gets nothing (the USB cable and the WiFi setup network still work)</span></div>
+<div class=row style="margin-top:10px"><button id=tls-rotate>New key…</button><span id=tls-note class="dim small"></span></div>
+<p class="dim small" style="margin-top:8px">Every computer's hooks check this key (curl <code>--pinnedpubkey</code>), so nothing in between can read or answer them. A new key stops every computer until it connects again (pairing on the controller): use it only if you think the key leaked. Handshakes: <span id=tls-stats class=mono></span></p>
+</div>
+</section>
+
 <section id=s-you>
 <h2>Waiting for you</h2>
 <div id=prompts></div>
@@ -283,13 +295,13 @@ function drawSteps(){
   if(!cmds)return;
   $('add-where').innerHTML=m==='usb'?'On <b>this Mac</b> (the one with the USB cable and the bridge running), open <b>Terminal</b> and run:':'On the computer you want to add (same network as the Tidbyt), open <b>Terminal</b> and run:';
   const pc=home.controller||{};document.querySelectorAll('.btn-yes').forEach(e=>e.textContent=pc.yes||'✕');document.querySelectorAll('.btn-no').forEach(e=>e.textContent=pc.no||'○');
-  $('what-path').textContent=m==='usb'?'to the bridge on this Mac, then over the USB cable (never the network)':'over your local network as plain HTTP';
-  const py=' | python3 - ',get='curl -s '+b+'/connect.py';
+  $('what-path').textContent=m==='usb'?'to the bridge on this Mac, then over the USB cable (never the network)':b.startsWith('https:')?'over your local network as HTTPS, pinned to this Tidbyt\'s own key (checked by the pairing code)':'over your local network as plain HTTP';
+  const k=b.startsWith('https:')?'-sk ':'-s ',py=' | python3 - ',get='curl '+k+b+'/connect.py';
   $('cmd-add').textContent=get+py+'--url '+b+' --yes';
   $('cmd-dry').textContent=get+py+'--url '+b+' --dry-run';
   $('cmd-rm').textContent=get+py+'--remove --yes';
   $('cmd-status').textContent=get+py+'--status';
-  $('req').textContent='Connect Claude Code on this computer to my Claude Tidbyt: run  curl -s '+b+'/connect.md  and follow it.';
+  $('req').textContent='Connect Claude Code on this computer to my Claude Tidbyt: run  curl '+k+b+'/connect.md  and follow it.';
 }
 // Same name more than once: every one but the most recently seen (and never this browser) — indexes, highest first.
 function dupStale(){
@@ -613,5 +625,49 @@ $('set-reset').onclick=()=>send({red:100,green:100,blue:100,preview:true});
 $('set-defaults').onclick=()=>{if(confirm('Put every setting on this Tidbyt back to its default?\n\nBrightness, colour balance, screensaver and sleep timers, text speed and rumble. The colour order is kept.'))send({defaults:true},'Defaults restored ✓')};
 const drawPrev=draw;draw=function(){drawPrev();load()};
 load();
+})();
+(()=>{  // Security (HTTPS): the pin, HTTPS ONLY, who still uses plain HTTP, a new key (needs a key, or the USB page)
+let info=null,loadedAt=0,note={t:'',until:0};
+async function load(){
+  if(!home||!canAct()||performance.now()-loadedAt<5000)return;
+  loadedAt=performance.now();
+  const r=await api('/api/v1/tls');info=r.s===200?r.b:null;
+  if(r.s!==200)console.log('[tidbyt] tls GET → '+r.s,r.b);
+  show();
+}
+function show(){
+  const t=home.tls||{},sec=$('s-tls');
+  sec.classList.toggle('hide',!t.on&&!t.pin);if(!t.on&&!t.pin)return;
+  const where='https://'+location.hostname+(t.port&&t.port!==443?':'+t.port:'')+'/';
+  $('tls-state').innerHTML=t.rotating?'<b>Making a new key…</b>':home.secure?'<b>This page came over HTTPS</b> with the Tidbyt\'s own key.':
+    home.via==='usb'?'This page came over the USB cable.':'This page came over <b>plain HTTP</b>: open <code>'+where+'</code> instead (your browser warns once: the Tidbyt signs its own certificate).';
+  $('tls-pin').textContent=t.pin||'—';
+  const only=$('tls-only');if(document.activeElement!==only)only.checked=!!t.https_only;only.disabled=!canAct()||!t.on;
+  $('tls-rotate').disabled=!canAct()||!t.on||!!t.rotating;
+  const h=$('tls-http');h.replaceChildren();
+  if(info){
+    const still=info.still_http||[];
+    h.append(el('p','small',still.length?'Still on plain HTTP since the Tidbyt started: '+still.join(', ')+'. On each, run the connect command above again: it pairs over HTTPS (a new key for that computer, pinned) and retires its old one.':'No computer has used plain HTTP since the Tidbyt started.'));
+    const s=info.stats||{};
+    $('tls-stats').textContent=(s.handshakes||0)+' so far, average '+Math.round((s.hs_us_avg||0)/1000)+' ms, slowest '+Math.round((s.hs_us_max||0)/1000)+' ms, '+(s.handshake_fail||0)+' failed';
+  }else $('tls-stats').textContent='(connect this browser to see them)';
+  $('tls-note').textContent=Date.now()<note.until?note.t:'';
+}
+function say(t){note={t,until:Date.now()+8000};show()}
+$('tls-only').onchange=async()=>{
+  const on=$('tls-only').checked,still=info&&info.still_http||[];
+  if(on&&!confirm('Turn on HTTPS only?\n\nPlain HTTP from your network will get nothing'+(still.length?', so these computers stop showing until they connect again over HTTPS: '+still.join(', '):'')+'.\n\nThe USB cable can always turn it off again.')){$('tls-only').checked=false;return}
+  const r=await api('/api/v1/tls',{method:'POST',body:JSON.stringify({https_only:on})});
+  console.log('[tidbyt] tls POST https_only='+on+' → '+r.s,r.b);
+  if(r.s===200){info=r.b;home.tls.https_only=r.b.https_only;say(on?'HTTPS only ✓':'Plain HTTP allowed again')}
+  else{$('tls-only').checked=!on;say((r.b&&r.b.error)||('The Tidbyt said '+r.s))}
+};
+$('tls-rotate').onclick=async()=>{
+  if(!confirm('Make a new key for this Tidbyt?\n\nEvery computer connected over HTTPS stops showing until it runs the connect command again and you approve it on the controller. Only do this if you think the key leaked.'))return;
+  const r=await api('/api/v1/tls/rotate',{method:'POST',body:JSON.stringify({confirm:'rotate'})});
+  console.log('[tidbyt] tls rotate → '+r.s,r.b);
+  say(r.s===202?'Making a new key… (this page reconnects by itself; your browser will warn about the new certificate)':(r.b&&r.b.error)||('The Tidbyt said '+r.s));
+};
+const drawPrev=draw;draw=function(){drawPrev();if(home)show();load()};
 })();
 </script></body></html>

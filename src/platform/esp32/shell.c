@@ -23,6 +23,7 @@
 #include "core/router.h"
 #include <cJSON.h>
 #include "http_wifi.h"
+#include "tls_key.h"
 #include "net.h"
 #include "back_button_hw.h"
 #include "display.h"
@@ -312,6 +313,15 @@ static void run_effects(fx_list_t* fx) {
       display_order_save(f->display_order);
       continue;
     }
+    if (f->kind == FX_TLS) {
+      if (f->tls_op == TLS_SAVE_ONLY) {
+        tls_only_save(f->https_only);
+      } else {
+        ESP_LOGW(TAG, "HTTPS key rotation asked");
+        http_wifi_tls_rotate();
+      }
+      continue;
+    }
     if (f->kind == FX_RESET_ALL) {
       ESP_LOGW(TAG, "RESET EVERYTHING confirmed on the Tidbyt");
       backbtn_reset_all();  // restarts; the wipe happens at boot
@@ -401,7 +411,8 @@ static void on_request(const shell_ev_t* ev, fx_list_t* fx) {
   http_req_t r = {.method = ev->req.method, .path = ev->req.path, .body = ev->req.body,
                   .body_len = ev->req.body_len, .token = ev->req.token, .host = ev->req.host, .req_id = id,
                   .trusted = ev->transport == TRANSPORT_USB,  // the cable is physical access; WiFi never is
-                  .setup_link = ev->transport == TRANSPORT_WIFI && ev->req.setup_link};
+                  .setup_link = ev->transport == TRANSPORT_WIFI && ev->req.setup_link,
+                  .secure = ev->transport == TRANSPORT_WIFI && ev->req.secure};
   router_handle(&s_app, &r, now_ms(), fx);
   if (app_pending_count(&s_app) > before)
     ESP_LOGI(TAG, "req %u parked: waiting for a button (%d waiting)", (unsigned)id, app_pending_count(&s_app));
@@ -458,6 +469,34 @@ static void render(uint32_t t) {
   s_frames++;
 }
 
+// HTTPS facts + stats from the HTTPS server (its own tasks) into app->tls. https_only stays the core's.
+static void sync_tls(void) {
+  http_wifi_tls_t t;
+  http_wifi_tls_info(&t);
+  tls_info_t* a = &s_app.tls;
+  if (t.on != a->on || strcmp(t.pin, a->pin) || t.key_serial != a->key_serial)
+    ESP_LOGI(TAG, "HTTPS %s (key #%u, pin %s)", t.on ? "on" : "off", (unsigned)t.key_serial, t.pin[0] ? t.pin : "-");
+  a->on = t.on;
+  a->rotating = t.rotating || (a->rotating && !t.on);  // the core set it; it clears once HTTPS is back with a new key
+  if (t.on && t.key_serial != a->key_serial) a->rotating = false;
+  a->port = t.port;
+  memcpy(a->pin, t.pin, sizeof(a->pin));
+  a->key_serial = t.key_serial;
+  a->key_gen_ms = t.key_gen_ms;
+  a->handshakes = t.handshakes;
+  a->handshake_fail = t.handshake_fail;
+  a->hs_us_last = t.hs_us_last;
+  a->hs_us_avg = t.hs_us_avg;
+  a->hs_us_max = t.hs_us_max;
+  a->sessions_now = t.sessions_now;
+  a->sessions_max = t.sessions_max;
+  a->sess_internal_max = t.sess_internal_max;
+  a->sess_psram_max = t.sess_psram_max;
+  a->stack_free_min = t.stack_free_min;
+  a->http_sockets = t.http_sockets;
+  a->https_sockets = t.https_sockets;
+}
+
 static void update_health(void) {
   pad_info_t pi;
   pad_info(&pi);
@@ -492,6 +531,7 @@ static void update_health(void) {
            (unsigned)uxTaskGetStackHighWaterMark(NULL), s_dev.mac, (unsigned)s_dev.flash_size, (unsigned)s_dev.app_size,
            (unsigned)s_dev.app_slot);
   s_render_us_max = 0;
+  sync_tls();
   s_dev.heap_internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   s_dev.heap_min_internal = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
   s_dev.heap_psram = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
@@ -599,6 +639,7 @@ int shell_start(const char* token, const char* transport_label) {
   display_set_order(DISPLAY_ORDERS[s_app.display_order]);
   settings_load();
   settings_apply_display(&s_app.set);
+  s_app.tls.https_only = tls_only_load();  // HTTPS ONLY (the key itself is loaded by http_wifi's tls task)
   frame_dedupe_reset(&s_shown);
   // Above httpd (prio 5, also core 1): rendering + the reducer are short; a large hook body being read/trimmed by
   // httpd must not delay a frame.

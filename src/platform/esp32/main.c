@@ -15,6 +15,7 @@
 #include <uni.h>
 
 #include "http_wifi.h"
+#include "tls_key.h"
 #include "net.h"
 #include "pad.h"
 #include "sdkconfig.h"
@@ -81,7 +82,7 @@ void app_main(void) {
     if (net_start(TIDBYT_WIFI_SSID, TIDBYT_WIFI_PASSWORD)) ESP_LOGE(TAG, "WiFi failed to start");
     else ESP_LOGI(TAG, "WiFi starting");
     heap("after-wifi");
-    if (http_wifi_start()) ESP_LOGE(TAG, "HTTP server failed to start");
+    if (http_wifi_start(tls_only_load())) ESP_LOGE(TAG, "HTTP server failed to start");
     else ESP_LOGI(TAG, "HTTP server OK");
     heap("after-http");
   }
