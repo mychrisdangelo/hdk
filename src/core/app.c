@@ -588,6 +588,7 @@ const char* app_view_name(view_t v) {
     case VIEW_SNAKE: return "snake";
     case VIEW_PAIR: return "pair";
     case VIEW_NET: return "network";
+    case VIEW_BOOT: return "boot";
   }
   return "?";
 }
@@ -741,6 +742,9 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
       LOG_I(TAG, "stop screen: %s", b == BTN_CIRCLE ? "back, nothing stopped" : "Claude already finished");
       app->view = VIEW_HOME;
     }
+  } else if (app->view == VIEW_BOOT) {
+    app->view = VIEW_HOME;  // a connected controller pressed something: skip the countdown
+    LOG_I(TAG, "pairing window skipped");
   } else if (app->view == VIEW_NET) {
     if (b == BTN_CIRCLE) open_menu(app);
   } else if (app->view == VIEW_PAIR) {
@@ -808,8 +812,18 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   update_lightbar(app, fx);
 }
 
+void app_boot_window(app_t* app, uint32_t now, uint32_t ms) {
+  app->view = VIEW_BOOT;
+  app->boot_until = now + ms;
+  LOG_I(TAG, "power-on pairing window: %ums (controller search on)", (unsigned)ms);
+}
+
 void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   app->now_ms = now;
+  if (app->view == VIEW_BOOT && (time_reached(now, app->boot_until) || app->pad.connected)) {
+    LOG_I(TAG, "pairing window over (%s)", app->pad.connected ? "controller connected" : "time up");
+    app->view = VIEW_HOME;
+  }
   if (app->view == VIEW_SNAKE) {
     int r = snake_tick(&app->snake, now);
     if (r > 0) fx_pad(fx, app->lightbar, 30);       // tiny tick when it eats

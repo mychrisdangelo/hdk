@@ -97,13 +97,16 @@ static void sync_net(void) {
   for (int i = 0; i < sc.n; i++) names[i] = sc.ssid[i];
   app_set_scan(&s_app, sc.n, names, sc.rssi, sc.secure);
   app_set_network(&s_app, ni.setup ? "setup" : s_wifi_configured ? net_state_name(ni.state) : "", ni.ip, host);
-  // Controller search: only while PAIR CONTROLLER is open, and never while the setup network is up (one shared
-  // radio: BT inquiry starves the setup network). Boot-time search for never-paired units is pad.c's.
-  static int was = -1;
-  pad_pause(ni.setup);  // whole radio to WiFi while the setup network is up
-  int want = s_pair_open && !ni.setup;
-  if (want != was && (was != -1 || want || ni.setup)) pad_set_search(want);  // setup always silences BT
-  if (want != was && (was != -1 || want || ni.setup)) was = want;
+  // The radio rule (planning §4a), in one place. Controller search is on when: the power-on pairing window is
+  // showing, PAIR CONTROLLER is open, or no controller has ever paired (so you can't get locked out) — and never
+  // while the setup network is up (BT starves it; BT is paused entirely then). pad.c searches at power-on: was = 1.
+  pad_pause(ni.setup);
+  static int was = 1;
+  int want = (s_pair_open || s_app.view == VIEW_BOOT || !pad_paired_once()) && !ni.setup;
+  if (want != was) {
+    pad_set_search(want);
+    was = want;
+  }
 }
 
 static void run_effects(fx_list_t* fx) {
@@ -314,6 +317,7 @@ int shell_start(const char* token, const char* transport_label) {
   cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
   cJSON_InitHooks(&hooks);
   app_init(&s_app, now_ms());
+  app_boot_window(&s_app, now_ms(), 10000);  // no button on the Tidbyt: power-on = pairing window
   snprintf(s_app.transport, sizeof(s_app.transport), "%s", transport_label ? transport_label : "usb");
   s_wifi_configured = transport_label && strstr(transport_label, "wifi");
   if (token && token[0]) {

@@ -336,6 +336,27 @@ static void view_setup(const app_t* app, fb_t* fb, uint32_t now) {
   }
 }
 
+// Power-on: 10 s to pair a controller (no button on the Tidbyt: restarting it is "pair").
+static void view_boot(const app_t* app, fb_t* fb, uint32_t now) {
+  int left = (int)((int32_t)(app->boot_until - now) + 999) / 1000;
+  if (left < 0) left = 0;
+  if (left > 10) left = 10;
+  fb_rect(fb, 0, 0, 64, 7, rgb(60, 20, 55));
+  glyph_draw(fb, 1, 1, GLYPH_PAD, C_PINK);
+  text_draw(fb, 9, 1, "PAIR?", C_WHITE);
+  char n[8];
+  snprintf(n, sizeof(n), "%d", left);
+  text_draw(fb, 63 - text_width(n), 1, n, C_YELLOW);
+  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH: HOLD SYNC", C_WHITE, now);
+  text_draw(fb, 0, 17, "OR PRESS PS", C_DIM);
+  // shrinking bar = time left
+  int w = (int)((int64_t)(int32_t)(app->boot_until - now) * 64 / 10000);
+  if (w < 0) w = 0;
+  if (w > 64) w = 64;
+  fb_rect(fb, 0, 26, 64, 3, rgb(30, 15, 30));
+  fb_rect(fb, 0, 26, w, 3, C_PINK);
+}
+
 // NETWORK: how this Tidbyt is reachable. Changing WiFi happens from the Mac: tb.py wifi (over USB).
 static void view_net(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(15, 45, 70));
@@ -478,6 +499,10 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   fb_clear(fb);
   if (app->view == VIEW_MENU) {
     view_menu(app, fb, now_ms);
+    return;
+  }
+  if (app->view == VIEW_BOOT) {
+    view_boot(app, fb, now_ms);
     return;
   }
   if (app->view == VIEW_NET) {

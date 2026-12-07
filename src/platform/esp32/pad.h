@@ -27,5 +27,6 @@ void pad_pause(bool paused);
 // Forget every paired controller (any task): deletes the stored keys, drops the connected one, clears the
 // "has paired" flag (so the next boot searches again).
 void pad_forget_all(void);
+bool pad_paired_once(void);  // has any controller ever paired (NVS flag; cached)
 // Any task: set lightbar colour (remembered across reconnects) and optionally rumble.
 void pad_feedback(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms);

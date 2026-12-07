@@ -96,6 +96,20 @@ static void on_init(int argc, const char** argv) {
   ESP_LOGI(TAG, "platform init");
 }
 
+static int s_paired_cache = -1;  // -1 unknown
+
+bool pad_paired_once(void) {
+  if (s_paired_cache >= 0) return s_paired_cache;
+  nvs_handle_t h;
+  uint8_t v = 0;
+  if (nvs_open("ctpad", NVS_READONLY, &h) == ESP_OK) {
+    nvs_get_u8(h, "paired", &v);
+    nvs_close(h);
+  }
+  s_paired_cache = v ? 1 : 0;
+  return v;
+}
+
 static bool paired_once(void) {
   nvs_handle_t h;
   uint8_t v = 0;
@@ -107,13 +121,14 @@ static bool paired_once(void) {
 }
 
 static void mark_paired(void) {
+  s_paired_cache = 1;
   nvs_handle_t h;
   if (nvs_open("ctpad", NVS_READWRITE, &h) != ESP_OK) return;
   uint8_t v = 0;
   if (nvs_get_u8(h, "paired", &v) != ESP_OK || !v) {
     nvs_set_u8(h, "paired", 1);
     nvs_commit(h);
-    ESP_LOGI(TAG, "first controller paired: boot-time searching off from now on (PAIR CONTROLLER app to add more)");
+    ESP_LOGI(TAG, "first controller paired (after this, searching only in the power-on window or PAIR CONTROLLER)");
   }
   nvs_close(h);
 }
@@ -151,10 +166,12 @@ static void apply_forget(void* arg) {  // BT thread
   nvs_handle_t h;
   if (nvs_open("ctpad", NVS_READWRITE, &h) == ESP_OK) {
     nvs_erase_key(h, "paired");
+    s_paired_cache = 0;
     nvs_commit(h);
     nvs_close(h);
   }
-  ESP_LOGI(TAG, "forgot ALL controller pairings (pair again: DualSense hold PS + Create)");
+  uni_bt_start_scanning_and_autoconnect_unsafe();  // nothing paired now: always listening for a new one
+  ESP_LOGI(TAG, "forgot ALL controller pairings; searching (DualSense: hold PS + Create)");
 }
 
 void pad_forget_all(void) {
@@ -172,13 +189,10 @@ static void on_init_complete(void) {
   ESP_LOGI(TAG, "bluetooth ready; stored pairings:");
   uni_bt_list_keys_unsafe();
   uni_bt_allow_incoming_connections(true);  // paired controllers reconnect (they page us) without any searching
-  if (paired_once()) {
-    uni_bt_stop_scanning_unsafe();
-    ESP_LOGI(TAG, "not searching: a paired controller reconnects with PS; new ones via PAIR CONTROLLER");
-  } else {
-    uni_bt_start_scanning_and_autoconnect_unsafe();
-    ESP_LOGI(TAG, "never paired: searching — DualSense: hold PS + Create; Switch: hold the sync button");
-  }
+  // Power-on = pairing window (the shell stops the search when it ends, unless nothing has ever paired).
+  uni_bt_start_scanning_and_autoconnect_unsafe();
+  ESP_LOGI(TAG, "searching (power-on window%s) — DualSense: hold PS + Create; Switch: hold sync",
+           paired_once() ? "" : "; never paired: keeps searching");
 }
 
 static uni_error_t on_discovered(bd_addr_t addr, const char* name, uint16_t cod, uint8_t rssi) {

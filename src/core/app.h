@@ -72,7 +72,7 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET } view_t;  // VIEW_NET: network info app
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT } view_t;  // VIEW_BOOT: pairing window at power-on  // VIEW_NET: network info app
 
 // One row of the PS menu.
 typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_INFO_NETWORK } menu_kind_t;
@@ -102,6 +102,7 @@ typedef struct {
   uint32_t hint_until;
   char pad_name[32];   // connected controller's name ("" = none); shell keeps it fresh
   uint32_t pair_since; // VIEW_PAIR: when searching started
+  uint32_t boot_until; // VIEW_BOOT ends then (or when a controller connects / presses)
   bool forget_armed;   // VIEW_PAIR: △ pressed once; △ again forgets every controller
   uint32_t forgot_at;  // when pairings were last forgotten (screen confirms for a few seconds)
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
@@ -159,6 +160,9 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
 // One button went down; `held` = all buttons held at that moment (for chords).
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now_ms, fx_list_t* fx);
 void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);
+// Power-on pairing window (device only; the Tidbyt has no button, so restarting it = "pair a controller"):
+// shows a countdown for `ms`, ends early when a controller connects or presses a button.
+void app_boot_window(app_t* app, uint32_t now_ms, uint32_t ms);
 // The HTTP client behind a parked request went away (e.g. answered in the terminal).
 void app_on_request_closed(app_t* app, uint32_t req_id, uint32_t now_ms, fx_list_t* fx);
 

@@ -621,6 +621,20 @@ static void test_mcp_server_handshake_and_tools(void) {
   TEST_ASSERT_EQUAL_INT(401, reply_for(id)->status);
 }
 
+static void test_power_on_pairing_window(void) {
+  app_boot_window(&app, now, 10000);
+  TEST_ASSERT_EQUAL(VIEW_BOOT, app.view);
+  render_golden("boot_pairing");
+  app_on_tick(&app, now + 5000, &fx);
+  TEST_ASSERT_EQUAL(VIEW_BOOT, app.view);
+  app_on_tick(&app, now + 10001, &fx);  // time up → normal program
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  app_boot_window(&app, now, 10000);
+  app.pad.connected = true;  // a controller connected → done early
+  app_on_tick(&app, now + 100, &fx);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+}
+
 static void test_router_auth_and_errors(void) {
   snprintf(app.token, sizeof(app.token), "s3cret");
   uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
@@ -877,6 +891,7 @@ int main(void) {
   RUN_TEST(test_pair_app_searches_only_while_open);
   RUN_TEST(test_status_page_is_open_and_shallow);
   RUN_TEST(test_mcp_server_handshake_and_tools);
+  RUN_TEST(test_power_on_pairing_window);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);
