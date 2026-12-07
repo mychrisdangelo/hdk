@@ -236,17 +236,20 @@ anything else      → {}   (200, empty = no opinion)
   <h2 id="input">Button grammar <span class="badge now">built</span></h2>
   <table>
     <tr><th>Button</th><th>Session screen</th><th>On a prompt</th><th>Home (PS)</th></tr>
-    <tr><td>✕ Cross</td><td>open the waiting prompt</td><td>press the <b>underlined</b> button (YES / ALWAYS / NO) · choose option</td><td>open</td></tr>
+    <tr><td>✕ Cross</td><td>open the waiting prompt</td><td>press the <b>underlined</b> button (YES / ALWAYS or EDITS / NO) · choose option · DONE - NEXT?: send the quick reply</td><td>open</td></tr>
     <tr><td>←/→ (↑/↓)</td><td>previous / next session</td><td>move the underline · move between options</td><td>↑/↓ move</td></tr>
     <tr><td>○ Circle = <b>Esc</b></td><td>Claude working → <b>stop at its next step</b> (<code>continue:false</code>; screen shows STOPPING) · otherwise Home</td><td><b>No, and stop</b> (deny + <code>interrupt:true</code>; question → <code>continue:false</code>)</td><td>back to the session</td></tr>
     <tr><td>△ Triangle</td><td>—</td><td><b>No</b> (Claude keeps going and adapts) · question: let the terminal ask</td><td>—</td></tr>
-    <tr><td>□ Square</td><td>—</td><td>multi-select: send</td><td>—</td></tr>
+    <tr><td>□ Square</td><td><b>wait for me</b> on/off (pink □ in the footer): when Claude finishes, the Stop hook is held for a quick reply</td><td>multi-select: send</td><td>—</td></tr>
     <tr><td>L1 / R1</td><td>previous / next session</td><td>previous / next waiting prompt</td><td>—</td></tr>
     <tr><td>R2 held + ✕</td><td>—</td><td><b>Always allow</b> (applies <code>permission_suggestions</code>)</td><td>—</td></tr>
     <tr><td>PS</td><td colspan="3">Home: sessions + apps. Leaves a prompt <b>unanswered</b> (it stays waiting, marked !)</td></tr>
     <tr><td>Create</td><td colspan="3">Controller test on/off</td></tr>
   </table>
   <p class="dim">○ while working can't cut Claude off mid-sentence like Esc: hooks only fire at tool boundaries, so the stop lands on the next PreToolUse / PostToolUse (usually seconds). Verified with real <code>claude -p</code>: ○ prevents later tool calls. A control run shows △ lets Claude try its fallback, while ○ does not. The screen reports the outcome: <b>STOPPED</b> (long buzz) when the stop landed, <b>FINISHED FIRST</b> (short tick) when the reply was text-only and ended before any tool call.</p>
+  <p><b>Quick replies.</b> Stop goes to <code>/hooks/decide</code> and is answered <code>{}</code> at once unless that session has □ "wait for me" on. Then the Tidbyt shows <b>DONE - NEXT?</b> (KEEP GOING · RUN THE TESTS · COMMIT IT · EXPLAIN · THAT'S ALL). ✕ replies <code>{decision:"block", reason:"From the Tidbyt controller: …"}</code>, so Claude continues with that instruction; △ / ○ / THAT'S ALL let it finish. Never held while another prompt of the session is open.</p>
+  <p><b>EDITS.</b> For file writes, Claude Code's own suggestion is <code>{type:"setMode", mode:"acceptEdits", destination:"session"}</code> (recorded), so the third button says EDITS in the footer's purple: one press and the rest of the session's edits don't ask. Bash keeps ALWAYS (an allow rule).</p>
+  <p><b>Focus word.</b> <code>POST /api/v1/focus {session_id, label}</code> names a session ("TESTS"); the word replaces the random spinner word (orange working, green done, white idle) and shows in the Home list. The <code>tidbyt-focus</code> skill sends it using <code>${CLAUDE_SESSION_ID}</code> and the URL + token already in the machine's hook settings, read at run time (never shown): nothing installed.</p>
   <p>Feedback: the <b>lightbar</b> shows the focused session's status (blue idle · amber working · magenta needs you · green done). A short <b>rumble</b> fires when any session starts needing you.</p>
 
   <h2 id="testing">Testing architecture</h2>

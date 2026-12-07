@@ -94,6 +94,7 @@
       <tr><td><span class="btn x">✕</span></td><td>press the underlined button · open · choose</td></tr>
       <tr><td><span class="btn o">○</span></td><td><b>Esc</b>: stop Claude · on a prompt "no, and stop"</td></tr>
       <tr><td><span class="btn t">△</span></td><td><b>no</b> (Claude keeps going)</td></tr>
+      <tr><td><span class="btn s">□</span></td><td><b>wait for me</b>: when Claude finishes, pick what's next</td></tr>
       <tr><td class="mono">← →</td><td>move the underline · switch sessions</td></tr>
       <tr><td class="mono">L1 R1</td><td>previous / next session</td></tr>
       <tr><td class="mono">R2+✕</td><td>always allow</td></tr>
@@ -330,6 +331,12 @@ tidbyt-docs     plan + these docs</pre>
     { q: "You press △ on a permission prompt. What does the device reply?",
       o: ["{\"continue\": false}", "hookSpecificOutput.decision.behavior = \"deny\" (with a message)", "HTTP 403", "Nothing; it closes the socket"],
       a: 1, why: "Deny with a message tells Claude why. A non-2xx would just be a non-blocking error, and the terminal would ask instead." },
+    { q: "You pressed □ on a session and Claude just finished. You pick RUN THE TESTS. How does Claude get that?",
+      o: ["The Tidbyt types it into the terminal", "The held Stop hook is answered {decision:\"block\", reason:\"…Run the tests…\"}, so Claude doesn't stop and continues with that instruction", "Claude polls the Tidbyt for new prompts", "It starts a new Claude session"],
+      a: 1, why: "A Stop hook that blocks keeps the turn going, with the reason as Claude's next instruction. Without □ the Tidbyt answers {} at once, so nothing waits at your desk." },
+    { q: "How does /tidbyt-focus know which session to label, with nothing installed on the Mac?",
+      o: ["It asks the Tidbyt for the newest session", "Claude Code substitutes ${CLAUDE_SESSION_ID} into the skill, and the URL + token come from the hooks already in settings", "A background agent tracks sessions", "You type the session id"],
+      a: 1, why: "Skills get the session id from Claude Code; the device matches sessions by that id on any machine." },
     { q: "Claude is busy running tools and you press ○. What happens?",
       o: ["The Tidbyt sends an Esc keypress to the terminal", "The session's next hook (PreToolUse/PostToolUse) is answered with continue:false, so Claude stops at its next step", "Nothing: hooks can't stop Claude", "The bridge kills the claude process"],
       a: 1, why: "Hooks can't type into the terminal, but continue:false makes Claude stop after that hook. On a permission prompt, ○ is deny + interrupt:true instead." },

@@ -27,8 +27,9 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - ✅ PS button = real **Home**: list of Claude sessions + apps (Controller test, future apps); ↑/↓ + ✕ to open, ○ back.
 - ✅ Switch sessions with L1/R1 (PS5 "tabs") and ←/→ on the session screen.
 - ✅ ○ = Esc: while Claude works → STOPPING, stops at the next step (`continue:false`); on a prompt → "no, and stop" (deny + `interrupt`). PS leaves a prompt unanswered. Verified with real Claude Code (sim + device), with a △ control run.
-- 💬 Quick replies when Claude finishes (Stop → `decision:block` + canned follow-up: "keep going", "run the tests", "commit it").
-- 💬 Switch permission mode while answering a prompt ("YES + switch to accept edits", via `setMode`).
+- ✅ Quick replies when Claude finishes: □ = "wait for me" per session → DONE - NEXT? (KEEP GOING · RUN THE TESTS · COMMIT IT · EXPLAIN · THAT'S ALL), via Stop `decision:block`. Verified with real Claude.
+- ✅ Switch mode from a prompt: Claude Code already offers it (setMode acceptEdits on file writes) → the button says EDITS. Verified with real Claude: the next edit doesn't ask.
+- ✅ Choose the spinner word: `/tidbyt-focus tests` names what a session is working on (replaces WHIRRING etc.), readable from across the room.
 - 📌 Pairing UX on screen for new controllers.
 - 💤 (parked by user 2026-12-06, not for a while) One DualSense, several Tidbyts: a DualSense remembers only one paired host, so one Tidbyt holds the controller and relays presses to the others over WiFi. Home menu → DEVICES → pick a Tidbyt; hold PS to come back. Tidbyts pair with each other with the same on-screen code (§4b). Not for a while; would need WiFi + pairing first.
 - ✏️ Security model: pair a computer by typing the code shown on the Tidbyt into the Claude session → per-machine token (pencilled in §4b).
@@ -293,7 +294,7 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 - [x] E2E: `claude -p` against sim, ✕ allows / △ denies
 
 ### Phase 5 — Couch mode & polish
-- [ ] Opt-in Stop-hook "continue" + quick replies ("go on", "run the tests", "commit")
+- [x] Opt-in Stop-hook "continue" + quick replies (□ = wait for me) — 2026-12-06
 - [ ] Animations, transitions, idle screensaver
 - [ ] WiFi provisioning without reflash (serial/NVS), OTA updates over HTTP (token)
 - [ ] Multi-machine labels (hostname per session)
@@ -384,3 +385,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — Pencilled in the security model (§4b): computers pair by typing the code shown on the Tidbyt into Claude → per-machine token; token gates everything but pairing/setup; `/input` off in production; plaintext HTTP accepted for home v1 with TLS pinning as the upgrade path.
 - **2026-12-06** — User approved the F4 idea "one DualSense, several Tidbyts" (the Tidbyt holding the controller relays presses to other Tidbyts over WiFi; DEVICES menu; device-to-device pairing token), then parked it: not for a while. Recorded in §0b/§6b only, no tasks.
 - **2026-12-06** — **WiFi transport (phase A) built**, sim-verified; device run blocked (no `.env`; also the Mac's CP2102N port refused `tcsetattr` → needs a replug). `net.c` (STA, backoff reconnect, mDNS `claude-tidbyt.local` + `_claude-tidbyt._tcp`), `http_wifi.c` (async esp_http_server: parked decisions never block; replies + hang-ups both on the httpd task; PSRAM bodies, trimming, 413 >1MB), router auth by link (USB trusted, WiFi needs `X-Tidbyt-Token`, minimal health otherwise), IP on the idle screen + Home network row, `tb.py connect --url http://claude-tidbyt.local` (discover → token check → literal-token hooks, diff redacted). Tests: 61 unit, 63 integration (+ new `wifi` param; 15 network-only cases skip on direct/tether), real `claude -p` e2e through the sim in WiFi mode. Learned: IDF 5.x dropped mDNS from core (registry component); httpd still selects async sockets, so a hang-up reaches `close_fn` — the clean hook for "answered in the terminal".
+- **2026-12-06** — Merged feat/quick-replies (built in a worktree beside the WiFi agent): quick replies at Stop (□ wait for me), EDITS button (real recording: file-write "always" = setMode acceptEdits), focus word (`POST /api/v1/focus` + `tidbyt-focus` skill using ${CLAUDE_SESSION_ID}; reads URL+token from hook settings at run time). 69 unit, 63 integration, 6 new real-Claude e2e on direct + wifi.
