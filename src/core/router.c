@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/util.h"
 #include "core/ui/fb.h"
 
 static const char* TAG = "router";
@@ -56,7 +57,7 @@ static void reply_error(fx_list_t* fx, uint32_t id, int status, const char* msg)
 }
 
 static char* health_json(const app_t* app, uint32_t now, bool authed) {
-  static char buf[1536];  // static: the core runs on one task, whose stack is small (device: shell, 8-10 KB)
+  CORE_PSRAM_BSS static char buf[1536];  // static: the core runs on one task, whose stack is small (device: shell, 8-10 KB)
   if (!authed) {  // anyone on the LAN may ask "are you there?" — nothing more
     snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"version\":\"%s\",\"auth\":true,"
              "\"authed\":false,\"pair\":1}", APP_VERSION);
@@ -314,7 +315,9 @@ static char* status_page(const app_t* app) {
 }
 
 static void handle_hook(app_t* app, const http_req_t* req, bool decide, uint32_t now, fx_list_t* fx) {
-  hook_t h;
+  // static: a hook_t is ~1.9 KB and the core runs on one small task (device: shell, 10 KB). Not re-entrant:
+  // nothing in app_on_hook calls back into the router.
+  CORE_PSRAM_BSS static hook_t h;
   const char* err = NULL;
   if (hook_parse(req->body, req->body_len, &h, &err)) {
     reply_error(fx, req->req_id, 400, err);

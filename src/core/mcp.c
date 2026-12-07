@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/util.h"
 
 static const char* TAG = "mcp";
 #define MCP_PROTOCOL "2025-06-18"  // used if the client doesn't say; otherwise we echo the client's version
@@ -125,7 +126,7 @@ static char* tools_call(app_t* app, const char* host, const cJSON* id, const cJS
   if (!name) return rpc_error(id, -32602, "tools/call needs a tool name");
   LOG_I(TAG, "tools/call %s (host %s)", name, host[0] ? host : "-");
   if (!strcmp(name, "status")) {
-    static char text[1536];  // static: keep the shell task's stack small
+    CORE_PSRAM_BSS static char text[1536];  // static: keep the shell task's stack small
     status_text(app, text, sizeof(text));
     return tool_result(id, text, 0);
   }

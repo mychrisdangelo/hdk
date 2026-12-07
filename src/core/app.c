@@ -417,7 +417,7 @@ static void cycle_pending(app_t* app, int dir) {
 
 static void finish_question(app_t* app, int pi, fx_list_t* fx) {
   pending_t* p = &app->pending[pi];
-  static char answers[HOOK_MAX_QUESTIONS][HOOK_MAX_OPTIONS * 50];  // static: small task stack
+  CORE_PSRAM_BSS static char answers[HOOK_MAX_QUESTIONS][HOOK_MAX_OPTIONS * 50];  // static: small task stack
   memset(answers, 0, sizeof(answers));
   const char* ptrs[HOOK_MAX_QUESTIONS];
   for (int q = 0; q < p->n_questions; q++) {
