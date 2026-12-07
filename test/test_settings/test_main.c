@@ -337,7 +337,7 @@ static void test_restore_defaults_needs_two_presses_and_keeps_the_colour_order(v
   press(BTN_DOWN, 0);  // another button: disarmed
   press(BTN_UP, 0);
   press(BTN_CROSS, 0);  // arms again
-  now += 5000;          // too late
+  now += 7000;          // too late (6 s window)
   press(BTN_CROSS, 0);  // this press disarms (timed out) and arms afresh
   TEST_ASSERT_EQUAL_UINT8(6, app.set.brightness);
   now += 1000;
