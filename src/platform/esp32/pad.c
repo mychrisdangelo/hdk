@@ -153,6 +153,36 @@ static bool paired_once(void) {
   return v;
 }
 
+// The last controller kind is remembered (NVS "ctpad"/"kind") so button labels (✕/○ vs A/B) match the controller
+// you use even before it reconnects after a restart.
+static void save_last_kind(uint8_t kind) {
+  nvs_handle_t h;
+  uint8_t v = 0xff;
+  esp_err_t err = nvs_open("ctpad", NVS_READWRITE, &h);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "last kind: nvs_open failed: %s", esp_err_to_name(err));
+    return;
+  }
+  if (nvs_get_u8(h, "kind", &v) != ESP_OK || v != kind) {
+    err = nvs_set_u8(h, "kind", kind);
+    if (err == ESP_OK) err = nvs_commit(h);
+    if (err == ESP_OK) ESP_LOGI(TAG, "last controller kind saved: %s", padmap_kind_id((pad_kind_t)kind));
+    else ESP_LOGE(TAG, "last controller kind save failed: %s", esp_err_to_name(err));
+  }
+  nvs_close(h);
+}
+
+static uint8_t load_last_kind(void) {
+  nvs_handle_t h;
+  uint8_t v = PAD_KIND_DUALSENSE;
+  if (nvs_open("ctpad", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_get_u8(h, "kind", &v) != ESP_OK || v >= PAD_KIND_COUNT) v = PAD_KIND_DUALSENSE;
+    nvs_close(h);
+  }
+  ESP_LOGI(TAG, "last controller kind at boot: %s (button labels until one connects)", padmap_kind_id((pad_kind_t)v));
+  return v;
+}
+
 static void mark_paired(void) {
   s_paired_cache = 1;
   nvs_handle_t h;
@@ -329,6 +359,7 @@ static uni_error_t on_ready(uni_hid_device_t* d) {
            uni_hid_device_get_product_id(d), d->report_parser.set_lightbar_color ? "yes" : "no",
            d->report_parser.play_dual_rumble ? "yes" : "no", d->report_parser.set_player_leds ? "yes" : "no");
   mark_paired();
+  save_last_kind((uint8_t)kind);
   taskENTER_CRITICAL(&s_mux);
   s_info.state.connected = true;
   s_info.state.kind = (uint8_t)kind;
@@ -408,5 +439,6 @@ struct uni_platform* pad_get_platform(void) {
       .get_property = get_property,
   };
   s_info.state.battery = PAD_BATTERY_UNKNOWN;
+  s_info.state.kind = load_last_kind();  // NVS is up (main inits it before Bluetooth)
   return &plat;
 }

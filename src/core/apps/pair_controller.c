@@ -48,13 +48,57 @@ static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   }
 }
 
+// How to put each kind of controller into pairing mode: one controller per page, each page one full ticker lap,
+// starting with the kind you used last (so a Switch household sees Switch first).
+typedef struct {
+  pad_kind_t kind;
+  const char* text;
+  rgb_t color;
+} how_to_t;
+static const how_to_t HOW_TO[] = {
+    {PAD_KIND_DUALSENSE, "DUALSENSE: HOLD PS + CREATE TILL THE LIGHT FLASHES", {90, 160, 255}},
+    {PAD_KIND_JOYCON, "JOY-CON: HOLD THE SMALL SYNC BUTTON ON THE RAIL TILL THE LIGHTS RUN", {255, 80, 70}},
+    {PAD_KIND_SWITCH_PRO, "SWITCH PRO: HOLD THE SMALL SYNC BUTTON NEXT TO USB-C", {255, 80, 70}},
+};
+#define N_HOW_TO ((int)(sizeof(HOW_TO) / sizeof(HOW_TO[0])))
+
+static uint32_t page_ms(const char* t) { return TICKER_PAUSE_MS + (uint32_t)(text_width(t) + TICKER_GAP) * TICKER_STEP_MS; }
+
+static int pair_how_to_page(const app_t* app, uint32_t now, uint32_t* local) {
+  pad_kind_t k = app_pad_kind(app);
+  int first = 0;
+  for (int i = 0; i < N_HOW_TO; i++)
+    if (HOW_TO[i].kind == k) first = i;
+  uint32_t total = 0;
+  for (int i = 0; i < N_HOW_TO; i++) total += page_ms(HOW_TO[i].text);
+  uint32_t t = (now - app->pair_since) % total;
+  for (int n = 0; n < N_HOW_TO; n++) {
+    int i = (first + n) % N_HOW_TO;
+    uint32_t d = page_ms(HOW_TO[i].text);
+    if (t < d) {
+      *local = t;
+      return i;
+    }
+    t -= d;
+  }
+  *local = 0;
+  return first;
+}
+
+static void pair_how_to(const app_t* app, fb_t* fb, int y, uint32_t now) {
+  uint32_t local;
+  int i = pair_how_to_page(app, now, &local);
+  // one lap per page, no wrap-around copy: the text scrolls out, then the next controller's text starts
+  int off = text_ticker_offset(text_width(HOW_TO[i].text), local);
+  text_draw_clip(fb, -off, y, HOW_TO[i].text, HOW_TO[i].color, 0, 64);
+}
+
 static void render(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(60, 20, 55));
   glyph_draw(fb, 1, 1, GLYPH_PAD, C_PINK);
   text_draw(fb, 9, 1, "PAIRING", C_WHITE);
   if ((now / 500) % 2) fb_rect(fb, 46, 2, 2, 2, C_PINK);  // searching blink
-  // Switch Pro: the small button on top by the USB port · Joy-Con: the one on the rail (lights start running)
-  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH PRO / JOY-CON: HOLD SYNC BUTTON", C_WHITE, now);
+  pair_how_to(app, fb, 9, now);
   if (app->forget_armed) {
     fb_rect(fb, 0, 15, 64, 9, rgb(70, 10, 20));
     char again[48];
