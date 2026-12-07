@@ -58,3 +58,27 @@ def test_repoint_refuses_a_non_tidbyt(tmp_path):
                        cwd=tmp_path, capture_output=True, text=True)
     assert r.returncode != 0 and "no Tidbyt answering" in r.stderr
     assert "10.255.255.1" in (home / ".claude/settings.json").read_text()
+
+
+def test_repoint_fixes_mcp_json_skips_broken_files_and_takes_a_bare_address(sim, tmp_path):  # noqa: F811
+    home, proj = tmp_path / "home", tmp_path / "proj"
+    (home / ".claude").mkdir(parents=True)
+    (proj / ".claude").mkdir(parents=True)
+    old = "http://10.255.255.1"
+    hdr = {"X-Tidbyt-Token": sim.token} if sim.token else {}
+    (proj / ".mcp.json").write_text(json.dumps({"mcpServers": {
+        "my-tidbyt": {"type": "http", "url": old + "/mcp", "headers": {"X-Tidbyt-Token": sim.token or "t"}},
+        "tidbyt": {"type": "http", "url": old + "/mcp", "headers": hdr},
+        "other": {"type": "http", "url": "https://example.com/mcp"}}}))
+    (proj / ".claude/settings.local.json").write_text("{ broken")  # skipped with a warning, never rewritten
+    (home / ".claude.json").write_text(json.dumps({"projects": {str(proj): {}}}))
+    bare = sim.base.replace("http://", "")  # "127.0.0.1:port", as read off the screen
+    r = subprocess.run([sys.executable, str(SCRIPT), "--to", bare, "--home", str(home), "--yes"], cwd=proj,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "skip" in r.stderr and (proj / ".claude/settings.local.json").read_text() == "{ broken"
+    servers = json.loads((proj / ".mcp.json").read_text())["mcpServers"]
+    assert servers["tidbyt"]["url"] == sim.base + "/mcp" and servers["my-tidbyt"]["url"] == sim.base + "/mcp"
+    assert servers["other"]["url"] == "https://example.com/mcp"
+    if sim.token:
+        assert sim.token not in r.stdout + r.stderr

@@ -1,67 +1,14 @@
-// Reducer + router behaviour, driven exactly like the shells drive it.
-#include <cJSON.h>
-#include <string.h>
-#include <unity.h>
+// The reducer (core/app.c) and the screens it draws: sessions, prompts, the button grammar, apps, timers.
+// Driven like the shells drive it (HTTP through the router, presses, ticks). HTTP API details: test_router.
+#include "../harness.h"
 
-#include "../fixture.h"
-#include "../golden.h"
-#include "core/pairing.h"
-#include "core/router.h"
+#define PERM_EXTRA "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}"
 
-static app_t app;
-static fx_list_t fx;
-static uint32_t now, next_id;
+// ================================================================ sessions & status hooks
 
-void setUp(void) {
-  now = 1000;
-  next_id = 1;
-  app_init(&app, now);
-  fx.n = 0;
-}
-void tearDown(void) { fx_free(&fx); }
-
-// POST a fixture; returns req_id. Effects accumulate in fx.
-static uint32_t post(const char* path, const char* name, const char* host) {
-  size_t n;
-  char* body = fixture(name, &n);
-  http_req_t r = {.method = "POST", .path = path, .body = body, .body_len = n, .host = host, .req_id = next_id++};
-  router_handle(&app, &r, now, &fx);
-  free(body);
-  return r.req_id;
-}
-
-static uint32_t request(const char* method, const char* path, const char* body, const char* token) {
-  http_req_t r = {.method = method, .path = path, .body = body, .body_len = body ? strlen(body) : 0,
-                  .token = token, .req_id = next_id++};
-  router_handle(&app, &r, now, &fx);
-  return r.req_id;
-}
-
-static fx_t* reply_for(uint32_t id) {
-  for (int i = 0; i < fx.n; i++)
-    if (fx.v[i].kind == FX_REPLY && fx.v[i].req_id == id) return &fx.v[i];
-  return NULL;
-}
-
-static void press(button_t b, uint32_t held) { app_on_press(&app, b, held | b, now, &fx); }
-
-static const char* behavior(const fx_t* r) {
-  static char out[16];
-  cJSON* root = cJSON_Parse(r->body);
-  cJSON* b = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(root, "hookSpecificOutput"), "decision"), "behavior");
-  snprintf(out, sizeof(out), "%s", cJSON_IsString(b) ? b->valuestring : "");
-  cJSON_Delete(root);
-  return out;
-}
-
-// ---------------------------------------------------------------- status
-
-static void render_golden(const char* name);
-
-static void test_status_flow_replies_immediately(void) {
+static void test_status_hooks_drive_the_session_through_a_turn(void) {
   uint32_t a = post("/hooks", "session_start", "mac-a");
-  TEST_ASSERT_NOT_NULL(reply_for(a));
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(a)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(a));
   TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
   TEST_ASSERT_EQUAL_STRING("hdk", app.sessions[0].project);
   post("/hooks", "user_prompt_submit", "mac-a");
@@ -79,6 +26,18 @@ static void test_status_flow_replies_immediately(void) {
   TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
 }
 
+static void test_bash_description_is_shown_instead_of_the_command(void) {
+  hook("/hooks", "PreToolUse", "s1", "mac-a",
+       "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"pio test -e native 2>&1 | tail\",\"description\":\"Run unit tests\"}");
+  TEST_ASSERT_EQUAL_STRING("Run unit tests", app.sessions[0].detail);
+  uint32_t id = hook("/hooks/decide", "PermissionRequest", "s1", "mac-a",
+                     "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"rm -rf build\",\"description\":\"Clean\"}");
+  TEST_ASSERT_NULL(reply_for(id));
+  const pending_t* p = &app.pending[app.focus_pending];  // the prompt keeps both: summary on line 2, command on 3
+  TEST_ASSERT_EQUAL_STRING("Clean", p->summary);
+  TEST_ASSERT_EQUAL_STRING("rm -rf build", p->detail);
+}
+
 static void test_same_session_id_on_two_machines_is_two_sessions(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
@@ -92,7 +51,99 @@ static void test_same_session_id_on_two_machines_is_two_sessions(void) {
   TEST_ASSERT_EQUAL_INT(first, app.focus_session);  // wraps around
 }
 
-// ---------------------------------------------------------------- permission
+// Regression: X-Tidbyt-Host is stored truncated (19 chars); the lookup compared the raw header, so a long
+// machine name ("Christophers-MacBook-Pro") opened a new session on every hook until the table overflowed.
+static void test_long_machine_name_stays_one_session(void) {
+  const char* host = "Christophers-MacBook-Pro-2024";
+  post("/hooks", "session_start", host);
+  post("/hooks", "user_prompt_submit", host);
+  post("/hooks", "pre_tool_use_bash", host);
+  TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
+  TEST_ASSERT_EQUAL(SESS_TOOL, app.sessions[0].status);
+  uint32_t id = post("/hooks/decide", "permission_request_bash", host);
+  post("/hooks", "session_end", host);  // must find the session to release its prompt
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
+}
+
+static void test_overlong_session_id_stays_one_session(void) {
+  const char* sid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789";  // 58 chars, stored 47
+  hook("/hooks", "UserPromptSubmit", sid, "mac-a", "\"prompt\":\"hi\"");
+  hook("/hooks", "Stop", sid, "mac-a", NULL);
+  TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
+  TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
+  TEST_ASSERT_TRUE(app_set_focus(&app, "mac-a", sid, "x", now) == 0);  // same id → same session
+  TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
+}
+
+static void test_unknown_hook_event_is_answered_and_ignored(void) {
+  uint32_t id = hook("/hooks", "SomethingNew", "s1", "mac-a", NULL);
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  TEST_ASSERT_EQUAL(SESS_IDLE, app.sessions[0].status);
+  id = hook("/hooks/decide", "SomethingNew", "s1", "mac-a", NULL);  // nothing to decide: never parked
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+}
+
+static void test_subagent_count_never_goes_negative(void) {
+  hook("/hooks", "SubagentStart", "s1", "mac-a", NULL);
+  hook("/hooks", "SubagentStop", "s1", "mac-a", NULL);
+  hook("/hooks", "SubagentStop", "s1", "mac-a", NULL);  // out of order / duplicate
+  TEST_ASSERT_EQUAL_INT(0, app.sessions[0].subagents);
+}
+
+static void fill_sessions(int first, int last) {  // s<first>..s<last>, one per ms so the oldest is s<first>
+  char sid[16];
+  for (int i = first; i <= last; i++) {
+    snprintf(sid, sizeof(sid), "s%02d", i);
+    now++;
+    hook("/hooks", "SessionStart", sid, "mac-a", NULL);
+    fx_free(&fx);  // the effect list holds FX_MAX entries per call; tests that loop must drain it
+  }
+}
+
+static void test_full_session_table_evicts_the_least_recent_session(void) {
+  fill_sessions(1, APP_MAX_SESSIONS);
+  TEST_ASSERT_EQUAL_INT(APP_MAX_SESSIONS, app_session_count(&app));
+  now++;
+  hook("/hooks", "SessionStart", "s01", "mac-a", NULL);  // touch s01: now s02 is the oldest
+  fill_sessions(APP_MAX_SESSIONS + 1, APP_MAX_SESSIONS + 1);
+  TEST_ASSERT_EQUAL_INT(APP_MAX_SESSIONS, app_session_count(&app));
+  TEST_ASSERT_TRUE(session_by_id("s01") >= 0);
+  TEST_ASSERT_TRUE(session_by_id("s02") < 0);
+  TEST_ASSERT_TRUE(session_by_id("s13") >= 0);
+}
+
+static void test_eviction_never_drops_a_session_waiting_on_you(void) {
+  uint32_t id = hook("/hooks/decide", "PermissionRequest", "s01", "mac-a", PERM_EXTRA);  // oldest, but waiting
+  fill_sessions(2, APP_MAX_SESSIONS + 1);
+  TEST_ASSERT_EQUAL_INT(APP_MAX_SESSIONS, app_session_count(&app));
+  TEST_ASSERT_TRUE(session_by_id("s01") >= 0);
+  TEST_ASSERT_TRUE(session_by_id("s02") < 0);
+  TEST_ASSERT_NULL(reply_for(id));  // still parked
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+}
+
+static void test_session_end_releases_its_prompts(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  post("/hooks", "session_end", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+}
+
+static void test_reset_clears_sessions_and_releases_prompts(void) {
+  post("/hooks", "session_start", "mac-a");
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-b");
+  uint32_t r = request("POST", "/api/v1/reset", "", NULL);
+  TEST_ASSERT_EQUAL_INT(200, status_of(r));
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+}
+
+// ================================================================ permission prompts
 
 static void test_permission_is_parked_then_allowed_with_cross(void) {
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
@@ -109,13 +160,14 @@ static void test_permission_is_parked_then_allowed_with_cross(void) {
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
 }
 
-static void test_permission_deny_with_triangle(void) {
+static void test_triangle_denies_a_permission(void) {
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
   press(BTN_TRIANGLE, 0);
   TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(id)));
+  TEST_ASSERT_NULL(strstr(body_of(id), "interrupt"));  // a plain NO: Claude carries on without that tool
 }
 
-static void test_permission_always_allow_with_r2_cross(void) {
+static void test_r2_cross_is_always_allow(void) {
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
   press(BTN_CROSS, BTN_R2);
   fx_t* r = reply_for(id);
@@ -123,7 +175,7 @@ static void test_permission_always_allow_with_r2_cross(void) {
   TEST_ASSERT_NOT_NULL(strstr(r->body, "updatedPermissions"));
 }
 
-static void test_arrows_move_focus_and_cross_presses_it(void) {
+static void test_arrows_move_the_underline_and_cross_presses_it(void) {
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");  // has a suggestion → YES ALWAYS NO
   TEST_ASSERT_EQUAL_INT(3, app_permission_buttons(&app.pending[app.focus_pending]));
   press(BTN_RIGHT, 0);
@@ -131,24 +183,42 @@ static void test_arrows_move_focus_and_cross_presses_it(void) {
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(id)));
   id = post("/hooks/decide", "permission_request_bash", "mac-a");
-  press(BTN_LEFT, 0);   // wraps YES → NO
-  press(BTN_LEFT, 0);   // → ALWAYS
+  press(BTN_LEFT, 0);  // wraps YES → NO
+  press(BTN_LEFT, 0);  // → ALWAYS
   press(BTN_CROSS, 0);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "updatedPermissions"));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "updatedPermissions"));
 }
 
-static void test_ps_backs_out_and_cross_reopens(void) {
-  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
-  press(BTN_PS, 0);
-  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  TEST_ASSERT_NULL(reply_for(id));
-  press(BTN_CROSS, 0);  // the session (marked !) → its prompt
-  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
-  press(BTN_CROSS, 0);  // allow
+static void test_prompt_without_a_suggestion_offers_only_yes_and_no(void) {
+  uint32_t id = hook("/hooks/decide", "PermissionRequest", "s1", "mac-a", PERM_EXTRA);
+  const pending_t* p = &app.pending[app.focus_pending];
+  TEST_ASSERT_EQUAL_INT(2, app_permission_buttons(p));
+  TEST_ASSERT_EQUAL(PB_YES, app_permission_button(p, 0));
+  TEST_ASSERT_EQUAL(PB_NO, app_permission_button(p, 1));
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);  // wraps back to YES
+  TEST_ASSERT_EQUAL_INT(0, p->cursor);
+  press(BTN_CROSS, BTN_R2);  // R2 chord without a rule to save: plain allow
   TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+  TEST_ASSERT_NULL(strstr(body_of(id), "updatedPermissions"));
 }
 
-static void test_queue_of_prompts_across_machines(void) {
+static void test_always_on_a_file_write_is_edits_for_the_session(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_write", "mac-a");  // real recording (scrubbed)
+  TEST_ASSERT_TRUE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
+  press(BTN_CROSS, BTN_R2);  // R2+✕ = the EDITS button
+  cJSON* r = parse(reply_for(id));
+  cJSON* d = cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision");
+  TEST_ASSERT_EQUAL_STRING("allow", cJSON_GetObjectItem(d, "behavior")->valuestring);
+  cJSON* up = cJSON_GetArrayItem(cJSON_GetObjectItem(d, "updatedPermissions"), 0);
+  TEST_ASSERT_EQUAL_STRING("setMode", cJSON_GetObjectItem(up, "type")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("acceptEdits", cJSON_GetObjectItem(up, "mode")->valuestring);
+  cJSON_Delete(r);
+  post("/hooks/decide", "permission_request_bash", "mac-a");  // a Bash rule is still ALWAYS
+  TEST_ASSERT_FALSE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
+}
+
+static void test_prompts_from_several_machines_are_answered_oldest_first(void) {
   uint32_t a = post("/hooks/decide", "permission_request_bash", "mac-a");
   uint32_t b = post("/hooks/decide", "permission_request_bash", "mac-b");
   TEST_ASSERT_EQUAL_INT(2, app_pending_count(&app));
@@ -160,7 +230,53 @@ static void test_queue_of_prompts_across_machines(void) {
   TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(b)));
 }
 
-static void test_timeout_answers_empty_so_terminal_asks(void) {
+static void test_l1_r1_flip_between_waiting_prompts(void) {
+  uint32_t a = post("/hooks/decide", "permission_request_bash", "mac-a");
+  uint32_t b = post("/hooks/decide", "permission_request_bash", "mac-b");
+  int first = app.focus_pending;
+  press(BTN_R1, 0);
+  TEST_ASSERT_NOT_EQUAL(first, app.focus_pending);
+  press(BTN_R1, 0);  // no wrap at the end: stays on the newest
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_NOT_NULL(reply_for(b));
+  TEST_ASSERT_NULL(reply_for(a));
+  press(BTN_L1, 0);  // only one left: nothing to flip to
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  press(BTN_TRIANGLE, 0);
+  TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(a)));
+}
+
+static void test_cross_on_home_opens_this_sessions_prompt_first(void) {
+  uint32_t a = post("/hooks/decide", "permission_request_bash", "mac-a");  // older, other machine
+  uint32_t b = post("/hooks/decide", "permission_request_bash", "mac-b");
+  press(BTN_CIRCLE, 0);  // back to Home on mac-a's session
+  app.focus_session = app.pending[1].session;  // look at mac-b's session
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_NOT_NULL(reply_for(b));  // this session's prompt, not the oldest overall
+  TEST_ASSERT_NULL(reply_for(a));
+}
+
+// APP_MAX_PENDING parked at once: one more is answered {} at once so the terminal asks instead (never dropped).
+static void test_full_prompt_table_answers_the_extra_prompt_at_once(void) {
+  uint32_t ids[APP_MAX_PENDING + 1];
+  for (int i = 0; i <= APP_MAX_PENDING; i++) ids[i] = post("/hooks/decide", "permission_request_bash", "mac-a");
+  TEST_ASSERT_EQUAL_INT(APP_MAX_PENDING, app_pending_count(&app));
+  for (int i = 0; i < APP_MAX_PENDING; i++) TEST_ASSERT_NULL(reply_for(ids[i]));
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(ids[APP_MAX_PENDING]));
+  for (int i = 0; i < APP_MAX_PENDING; i++) {  // all answerable, oldest first
+    fx_free(&fx);
+    press(BTN_CROSS, 0);
+    TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(ids[i])));
+  }
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+  fx_free(&fx);
+  uint32_t again = post("/hooks/decide", "permission_request_bash", "mac-a");  // room again
+  TEST_ASSERT_NULL(reply_for(again));
+}
+
+static void test_timeout_answers_empty_so_the_terminal_asks(void) {
   app.decide_timeout_ms = 5000;
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
   now += 4999;
@@ -168,29 +284,53 @@ static void test_timeout_answers_empty_so_terminal_asks(void) {
   TEST_ASSERT_NULL(reply_for(id));
   now += 1;
   app_on_tick(&app, now, &fx);
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
   TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
 }
 
-static void test_client_closed_clears_without_reply(void) {
+static void test_each_prompt_times_out_on_its_own_deadline(void) {
+  app.decide_timeout_ms = 5000;
+  uint32_t a = post("/hooks/decide", "permission_request_bash", "mac-a");
+  now += 3000;
+  uint32_t b = post("/hooks/decide", "permission_request_bash", "mac-b");
+  now += 2000;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_NOT_NULL(reply_for(a));
+  TEST_ASSERT_NULL(reply_for(b));
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);  // b is shown now
+  now += 3000;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(b));
+}
+
+// Uptime in ms wraps after 49.7 days; a prompt parked just before must still time out on schedule.
+static void test_prompt_timeout_survives_uptime_wraparound(void) {
+  now = 0xFFFFFFFFu - 1000;
+  app.decide_timeout_ms = 5000;
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  now += 4000;  // wrapped past 0
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_NULL(reply_for(id));
+  now += 1000;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+}
+
+static void test_client_hangup_clears_the_prompt_without_a_reply(void) {
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
   app_on_request_closed(&app, id, now, &fx);
   TEST_ASSERT_NULL(reply_for(id));
   TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  app_on_request_closed(&app, 999, now, &fx);  // unknown request: nothing happens
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_REPLY));
 }
 
-static void test_session_end_releases_its_prompts(void) {
-  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
-  post("/hooks", "session_end", "mac-a");
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
-}
+// ================================================================ AskUserQuestion
 
-// ---------------------------------------------------------------- AskUserQuestion
-
-static void test_question_picker_two_questions(void) {
+static void test_question_picker_answers_two_questions(void) {
   uint32_t status = post("/hooks", "pre_tool_use_ask", "mac-a");  // status copy (matcher "*")
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(status)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(status));
   uint32_t id = post("/hooks/decide", "pre_tool_use_ask", "mac-a");
   TEST_ASSERT_NULL(reply_for(id));
   press(BTN_DOWN, 0);   // React -> Vue
@@ -201,39 +341,105 @@ static void test_question_picker_two_questions(void) {
   press(BTN_CROSS, 0);  // toggle CI
   TEST_ASSERT_NULL(reply_for(id));
   press(BTN_SQUARE, 0);  // send
-  fx_t* r = reply_for(id);
-  TEST_ASSERT_NOT_NULL(r);
-  cJSON* root = cJSON_Parse(r->body);
+  cJSON* root = parse(reply_for(id));
   cJSON* ans = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(root, "hookSpecificOutput"), "updatedInput"), "answers");
   TEST_ASSERT_EQUAL_STRING("Vue", cJSON_GetObjectItem(ans, "Which framework should the dashboard use?")->valuestring);
   TEST_ASSERT_EQUAL_STRING("Tests, CI", cJSON_GetObjectItem(ans, "Which extras do you want?")->valuestring);
   cJSON_Delete(root);
 }
 
-static void test_question_decline_with_triangle(void) {
+static void test_multi_select_sends_only_with_something_chosen(void) {
+  uint32_t id = post("/hooks/decide", "pre_tool_use_ask", "mac-a");
+  press(BTN_UP, 0);     // wraps to Svelte
+  TEST_ASSERT_EQUAL_INT(2, app.pending[app.focus_pending].cursor);
+  press(BTN_CROSS, 0);  // q1 = Svelte → q2 (multi)
+  TEST_ASSERT_EQUAL_INT(0, app.pending[app.focus_pending].cursor);
+  press(BTN_SQUARE, 0);  // nothing ticked: □ does nothing
+  TEST_ASSERT_NULL(reply_for(id));
+  press(BTN_CROSS, 0);
+  press(BTN_CROSS, 0);  // tick + untick Tests
+  press(BTN_SQUARE, 0);
+  TEST_ASSERT_NULL(reply_for(id));
+  press(BTN_DOWN, 0);
+  press(BTN_CROSS, 0);  // Docs
+  press(BTN_SQUARE, 0);
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"Which extras do you want?\":\"Docs\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"Svelte\""));
+}
+
+static void test_triangle_declines_a_question(void) {
   uint32_t id = post("/hooks/decide", "pre_tool_use_ask", "mac-a");
   press(BTN_TRIANGLE, 0);
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+}
+
+static void test_question_without_questions_is_not_parked(void) {
+  uint32_t id = hook("/hooks/decide", "PreToolUse", "s1", "mac-a",
+                     "\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[]}");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  id = hook("/hooks/decide", "PreToolUse", "s1", "mac-a", "\"tool_name\":\"AskUserQuestion\",\"tool_input\":\"oops\"");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
 }
 
 static void test_decide_endpoint_ignores_non_decisions(void) {
   uint32_t id = post("/hooks/decide", "pre_tool_use_bash", "mac-a");
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
   TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
 }
 
-static void test_reset_clears_sessions_and_releases_prompts(void) {
-  post("/hooks", "session_start", "mac-a");
-  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-b");
-  uint32_t r = request("POST", "/api/v1/reset", "", NULL);
-  TEST_ASSERT_EQUAL_INT(200, reply_for(r)->status);
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
-  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
-  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
-  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+// ================================================================ button grammar: ○ back, PS menu, ✕ stop
+
+// ○ is "back" on every screen; it never answers a prompt and never stops Claude. Diagnostics tests it instead.
+static void test_circle_is_back_on_every_screen(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");  // a working session
+  fx_free(&fx);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);  // Home → menu
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // menu → Home
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // STOP CLAUDE? → Home, nothing stopped
+  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  static const menu_kind_t apps[] = {MENU_APP_SNAKE, MENU_APP_PAIR, MENU_INFO_NETWORK};
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
+  for (size_t i = 0; i < sizeof(apps) / sizeof(apps[0]); i++) {
+    open_app(apps[i]);
+    TEST_ASSERT_NOT_EQUAL(VIEW_MENU, app.view);
+    press(BTN_CIRCLE, 0);
+    TEST_ASSERT_EQUAL(VIEW_MENU, app.view);  // apps → menu
+  }
+  open_app(MENU_APP_CONTROLLER);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);  // controller test: ○ is a button under test
+  app_boot_window(&app, now, 30000, true);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // power-on countdown: any press skips it
+  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_REPLY));
 }
 
-static void test_ps_opens_home_menu_with_sessions_and_apps(void) {
+static void test_ps_opens_the_menu_from_every_screen(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  static const menu_kind_t apps[] = {MENU_APP_SNAKE, MENU_APP_PAIR, MENU_APP_CONTROLLER};
+  for (size_t i = 0; i < sizeof(apps) / sizeof(apps[0]); i++) {
+    open_app(apps[i]);
+    press(BTN_PS, 0);
+    TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  }
+  press(BTN_CIRCLE, 0);
+  press(BTN_CROSS, 0);  // STOP CLAUDE?
+  press(BTN_PS, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  app_boot_window(&app, now, 30000, true);
+  press(BTN_PS, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+}
+
+static void test_ps_menu_lists_sessions_then_apps(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
   press(BTN_PS, 0);
@@ -241,33 +447,101 @@ static void test_ps_opens_home_menu_with_sessions_and_apps(void) {
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
   TEST_ASSERT_EQUAL_INT(6, n);  // 2 sessions + Controller test + Pair + Snake + Computers
+  TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
+  TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_PAIR, items[3].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_SNAKE, items[4].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[5].kind);
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
+  TEST_ASSERT_EQUAL_INT(7, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[6].kind);  // NETWORK last, only on a build with WiFi
+  TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
+}
+
+static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
+  post("/hooks", "session_start", "mac-a");
+  post("/hooks", "session_start", "mac-b");
+  press(BTN_PS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  app_menu_items(&app, items, APP_MENU_MAX);
+  app.menu_cursor = 0;
   press(BTN_UP, 0);  // wraps to the last row: Computers
   TEST_ASSERT_EQUAL_INT(5, app.menu_cursor);
-  press(BTN_UP, 0);  // Snake
-  press(BTN_UP, 0);  // Pair controller
-  press(BTN_UP, 0);  // Controller test
-  TEST_ASSERT_EQUAL_INT(2, app.menu_cursor);
-  press(BTN_CROSS, 0);
-  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
-  press(BTN_TRIANGLE, 0);  // buttons are just being tested in diagnostics
-  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
-  press(BTN_CIRCLE, 0);  // ○ too: it's being tested, not "back"
-  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
-  press(BTN_PS, 0);  // only PS leaves
-  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  app.menu_cursor = 5;  // PS reopens Home at the focused session; put the cursor on the last row (Computers)
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
   TEST_ASSERT_EQUAL_INT(items[1].session, app.focus_session);
-  press(BTN_CIRCLE, 0);  // ○ on a session → menu
+  press(BTN_CIRCLE, 0);  // ○ on a session → menu, at that session
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  TEST_ASSERT_EQUAL_INT(1, app.menu_cursor);  // remembers where you were
+  TEST_ASSERT_EQUAL_INT(1, app.menu_cursor);
 }
 
-static void test_prompt_interrupts_menu_and_controller_test(void) {
+static void test_menu_survives_a_session_ending_under_the_cursor(void) {
+  post("/hooks", "session_start", "mac-a");
+  post("/hooks", "session_start", "mac-b");
+  press(BTN_PS, 0);
+  app.menu_cursor = 5;  // Computers, the last row
+  post("/hooks", "session_end", "mac-b");  // 5 rows now: the cursor points past the end
+  fb_t fb;
+  app_render(&app, &fb, now);  // must not read past the list
+  press(BTN_DOWN, 0);
+  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 5);
+  app.menu_cursor = 5;
+  press(BTN_CROSS, 0);  // clamped to the last row (Computers), not garbage
+  TEST_ASSERT_EQUAL(VIEW_COMPUTERS, app.view);
+}
+
+static void test_controller_test_keeps_every_button_but_ps(void) {
+  press(BTN_CREATE, 0);  // Create toggles it too
+  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
+  static const button_t bs[] = {BTN_CROSS, BTN_CIRCLE, BTN_TRIANGLE, BTN_SQUARE, BTN_UP, BTN_L1, BTN_OPTIONS, BTN_MUTE};
+  for (size_t i = 0; i < sizeof(bs) / sizeof(bs[0]); i++) {
+    press(bs[i], 0);
+    TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
+  }
+  press(BTN_CREATE, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+}
+
+// Buttons with no meaning (OPTIONS, MUTE, L2, stick clicks) do nothing anywhere: no reply, no stop, no crash.
+static void test_unused_buttons_do_nothing_anywhere(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  uint32_t q = post("/hooks/decide", "pre_tool_use_ask", "mac-b");
+  static const button_t bs[] = {BTN_OPTIONS, BTN_MUTE, BTN_L2, BTN_R2, BTN_L3, BTN_R3};
+  for (size_t i = 0; i < sizeof(bs) / sizeof(bs[0]); i++) press(bs[i], 0);
+  press(BTN_R1, 0);  // the question
+  for (size_t i = 0; i < sizeof(bs) / sizeof(bs[0]); i++) press(bs[i], 0);
+  TEST_ASSERT_NULL(reply_for(id));
+  TEST_ASSERT_NULL(reply_for(q));
+  TEST_ASSERT_EQUAL_INT(2, app_pending_count(&app));
+}
+
+static void test_ps_backs_out_of_a_prompt_and_cross_reopens_it(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_PS, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_NULL(reply_for(id));
+  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+  press(BTN_CROSS, 0);  // the session (marked !) → its prompt
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  press(BTN_CROSS, 0);  // allow
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+}
+
+static void test_circle_on_a_prompt_is_back_and_it_keeps_waiting(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_NULL(reply_for(id));
+  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+  uint32_t q = post("/hooks/decide", "pre_tool_use_ask", "mac-b");
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_NULL(reply_for(q));
+}
+
+static void test_a_new_prompt_interrupts_the_menu_and_apps(void) {
   press(BTN_CREATE, 0);
   TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
   post("/hooks/decide", "permission_request_bash", "mac-a");
@@ -278,25 +552,17 @@ static void test_prompt_interrupts_menu_and_controller_test(void) {
   TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
 }
 
-static cJSON* parse(const fx_t* r) { return cJSON_Parse(r->body); }
-
-static void test_circle_while_working_stops_at_next_hook(void) {
+static void test_cross_stop_screen_then_cross_stops_at_the_next_hook(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   post("/hooks", "pre_tool_use_bash", "mac-a");
-  press(BTN_CIRCLE, 0);  // ○ is "back" now: never stops
-  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
-  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  press(BTN_CIRCLE, 0);  // ○ in Home → back to the session
-  press(BTN_CROSS, 0);   // ✕ on a working session → STOP CLAUDE?
+  press(BTN_CROSS, 0);  // ✕ on a working session → STOP CLAUDE?
   TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
   render_golden("claude_stop_confirm");
-  press(BTN_CIRCLE, 0);  // ○ backs out, nothing stopped
-  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
-  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
-  press(BTN_CROSS, 0);
   press(BTN_CROSS, 0);  // confirm
   TEST_ASSERT_TRUE(app.sessions[0].stop_requested);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // stays on the session, shows STOPPING
+  press(BTN_CROSS, 0);  // already stopping: no second STOP screen
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
   uint32_t id = post("/hooks", "post_tool_use_bash", "mac-a");
   cJSON* r = parse(reply_for(id));
   TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(r, "continue")));
@@ -306,7 +572,7 @@ static void test_circle_while_working_stops_at_next_hook(void) {
   TEST_ASSERT_EQUAL(SESS_IDLE, app.sessions[0].status);
   TEST_ASSERT_EQUAL(STOP_DONE, app.sessions[0].stop_outcome);
   id = post("/hooks", "pre_tool_use_bash", "mac-a");  // delivered once only
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
 }
 
 static void test_stop_on_pre_tool_use_also_denies_the_tool(void) {
@@ -320,7 +586,17 @@ static void test_stop_on_pre_tool_use_also_denies_the_tool(void) {
   cJSON_Delete(r);
 }
 
-static void test_new_prompt_cancels_a_pending_stop(void) {
+static void test_stop_on_a_permission_request_denies_with_interrupt(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_CROSS, 0);
+  press(BTN_CROSS, 0);
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");  // answered at once, never shown
+  TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(id)));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"interrupt\":true"));
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+}
+
+static void test_text_only_turn_finishes_before_the_stop_lands(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   press(BTN_CROSS, 0);
   press(BTN_CROSS, 0);
@@ -337,15 +613,17 @@ static void test_new_prompt_cancels_a_pending_stop(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
 }
 
-static void test_circle_on_a_prompt_is_back(void) {
-  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
-  press(BTN_CIRCLE, 0);  // back: nothing answered, still waiting
+static void test_stop_screen_after_claude_finished_stops_nothing(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
+  post("/hooks", "stop", "mac-a");  // finished while the question was on screen
+  press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
-  TEST_ASSERT_NULL(reply_for(id));
-  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
-  uint32_t q = post("/hooks/decide", "pre_tool_use_ask", "mac-b");
-  press(BTN_CIRCLE, 0);
-  TEST_ASSERT_NULL(reply_for(q));
+  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  uint32_t id = post("/hooks", "user_prompt_submit", "mac-a");  // the next turn is not stopped
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
+  TEST_ASSERT_EQUAL(SESS_THINKING, app.sessions[0].status);
 }
 
 static void test_cross_with_nothing_to_do_shows_a_hint(void) {
@@ -353,25 +631,50 @@ static void test_cross_with_nothing_to_do_shows_a_hint(void) {
   post("/hooks", "stop", "mac-a");  // done
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
-  TEST_ASSERT_TRUE(app.hint[0] && app.hint_until > now);
+  TEST_ASSERT_EQUAL_STRING("SQUARE = WAIT FOR ME", app.hint);
+  press(BTN_SQUARE, 0);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("WAITING FOR CLAUDE", app.hint);
 }
 
-static void test_ps_leaves_prompt_unanswered(void) {
-  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
-  press(BTN_PS, 0);
-  TEST_ASSERT_NULL(reply_for(id));
-  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+// The hint sits over the footer for 2.5 s, then the tick clears it.
+static bool hint_drawn(uint32_t t) {
+  fb_t fb;
+  app_render(&app, &fb, t);
+  rgb_t c = fb_get(&fb, 63, 31);
+  return c.r == 20 && c.g == 20 && c.b == 30;
 }
+
+static void test_hint_shows_for_a_moment_then_clears(void) {
+  post("/hooks", "stop", "mac-a");
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_TRUE(hint_drawn(now + 100));
+  TEST_ASSERT_FALSE(hint_drawn(now + 2600));
+  app_on_tick(&app, now + 2600, &fx);
+  TEST_ASSERT_EQUAL_STRING("", app.hint);
+}
+
+// Regression: the hint compared `now < hint_until`, so one set just before the 2^32 ms wrap never showed.
+static void test_hint_shows_across_uptime_wraparound(void) {
+  now = 0xFFFFFF00u;
+  post("/hooks", "stop", "mac-a");
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_TRUE(hint_drawn(now + 100));
+  TEST_ASSERT_TRUE(hint_drawn(now + 1000));  // wrapped
+  TEST_ASSERT_FALSE(hint_drawn(now + 2600));
+}
+
+// ================================================================ wait for me (□) + quick replies
 
 static void test_stop_finishes_normally_unless_waiting(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  uint32_t id = post("/hooks/decide", "stop", "mac-a");  // Stop now goes to /hooks/decide
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  uint32_t id = post("/hooks/decide", "stop", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
   TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
   TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
 }
 
-static void test_square_waits_and_quick_reply_continues(void) {
+static void test_square_waits_and_a_quick_reply_continues(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   press(BTN_SQUARE, 0);  // wait for me when done
   TEST_ASSERT_TRUE(app.sessions[0].wait_for_me);
@@ -389,62 +692,70 @@ static void test_square_waits_and_quick_reply_continues(void) {
   TEST_ASSERT_TRUE(app.sessions[0].wait_for_me);  // stays on for the next turn
 }
 
+static void test_quick_replies_list_and_their_instructions(void) {
+  const quick_reply_t* q;
+  int n = app_quick_replies(&q);
+  static const char* labels[] = {"KEEP GOING", "RUN THE TESTS", "COMMIT IT", "EXPLAIN", "THAT'S ALL"};
+  TEST_ASSERT_EQUAL_INT(5, n);
+  for (int i = 0; i < n; i++) {
+    TEST_ASSERT_EQUAL_STRING(labels[i], q[i].label);
+    TEST_ASSERT_TRUE(i == n - 1 ? q[i].instruction == NULL : q[i].instruction && q[i].instruction[0]);
+  }
+}
+
 static void test_thats_all_and_triangle_let_claude_finish(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   press(BTN_SQUARE, 0);
   uint32_t id = post("/hooks/decide", "stop", "mac-a");
-  const quick_reply_t* q;
-  int n = app_quick_replies(&q);
-  TEST_ASSERT_NULL(q[n - 1].instruction);  // last = THAT'S ALL
   press(BTN_UP, 0);  // wraps to THAT'S ALL
   press(BTN_CROSS, 0);
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
   TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
   id = post("/hooks/decide", "stop", "mac-a");
   press(BTN_TRIANGLE, 0);
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
   press(BTN_SQUARE, 0);  // off again
   id = post("/hooks/decide", "stop", "mac-a");
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));
 }
 
-static void test_stop_not_held_while_a_prompt_is_open(void) {
+static void test_circle_on_quick_replies_is_back_and_the_turn_stays_held(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_SQUARE, 0);
+  uint32_t id = post("/hooks/decide", "stop", "mac-a");
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);  // 5 rows: back on KEEP GOING
+  TEST_ASSERT_EQUAL_INT(0, app.pending[app.focus_pending].cursor);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_NULL(reply_for(id));
+  press(BTN_CROSS, 0);  // ✕ on Home reopens it
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  press(BTN_CROSS, 0);  // KEEP GOING
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "Keep going."));
+}
+
+static void test_stop_is_not_held_while_a_prompt_is_open(void) {
   press(BTN_SQUARE, 0);  // no session yet: nothing to toggle, must not crash
   post("/hooks", "user_prompt_submit", "mac-a");
   press(BTN_SQUARE, 0);
   post("/hooks/decide", "permission_request_bash", "mac-a");
   uint32_t id = post("/hooks/decide", "stop", "mac-a");
-  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);  // every path replies
+  TEST_ASSERT_EQUAL_STRING("{}", body_of(id));  // every path replies
 }
 
-static void test_always_on_a_file_write_switches_to_accept_edits(void) {
-  uint32_t id = post("/hooks/decide", "permission_request_write", "mac-a");  // real recording (scrubbed)
-  TEST_ASSERT_TRUE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
-  press(BTN_CROSS, BTN_R2);  // R2+✕ = the EDITS button
-  cJSON* r = parse(reply_for(id));
-  cJSON* d = cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision");
-  TEST_ASSERT_EQUAL_STRING("allow", cJSON_GetObjectItem(d, "behavior")->valuestring);
-  cJSON* up = cJSON_GetArrayItem(cJSON_GetObjectItem(d, "updatedPermissions"), 0);
-  TEST_ASSERT_EQUAL_STRING("setMode", cJSON_GetObjectItem(up, "type")->valuestring);
-  TEST_ASSERT_EQUAL_STRING("acceptEdits", cJSON_GetObjectItem(up, "mode")->valuestring);
-  cJSON_Delete(r);
-  id = post("/hooks/decide", "permission_request_bash", "mac-a");  // a Bash rule is still ALWAYS
-  TEST_ASSERT_FALSE(app_always_is_accept_edits(&app.pending[app.focus_pending]));
-}
+// ================================================================ focus word
 
-static uint32_t post_json(const char* path, const char* body, const char* host) {
-  http_req_t r = {.method = "POST", .path = path, .body = body, .body_len = strlen(body), .host = host, .req_id = next_id++};
-  router_handle(&app, &r, now, &fx);
-  return r.req_id;
-}
-
-static void test_focus_word_replaces_spinner_word(void) {
+static void test_focus_word_replaces_the_spinner_word(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   const char* sid = app.sessions[0].id;
   char body[160];
   snprintf(body, sizeof(body), "{\"session_id\":\"%s\",\"label\":\"  windows port  \"}", sid);
   uint32_t id = post_json("/api/v1/focus", body, "mac-b");  // matched by session id, whatever the host header
-  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
   TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
   TEST_ASSERT_EQUAL_STRING("WINDOWS PORT", app.sessions[0].focus);  // upper-cased, trimmed
   snprintf(body, sizeof(body), "{\"session_id\":\"%s\",\"label\":\"a really long focus label\"}", sid);
@@ -455,18 +766,28 @@ static void test_focus_word_replaces_spinner_word(void) {
   TEST_ASSERT_EQUAL_STRING("", app.sessions[0].focus);
 }
 
-static void test_focus_creates_unknown_session_and_rejects_bad_input(void) {
-  uint32_t id = post_json("/api/v1/focus", "{\"session_id\":\"abc-123\",\"label\":\"cli\"}", "mac-z");
-  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
-  TEST_ASSERT_EQUAL_STRING("CLI", app.sessions[0].focus);
-  TEST_ASSERT_EQUAL_STRING("mac-z", app.sessions[0].host);
-  id = post_json("/api/v1/focus", "{\"label\":\"x\"}", "mac-z");
-  TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
-  id = post_json("/api/v1/focus", "not json", "mac-z");
-  TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
+static void test_focus_word_keeps_only_printable_ascii(void) {
+  int si = app_set_focus(&app, "mac-a", "s1", "t\x01" "e\tst\xc3\xa9s\n", now);  // control chars, é (UTF-8)
+  TEST_ASSERT_TRUE(si >= 0);
+  TEST_ASSERT_EQUAL_STRING("TESTS", app.sessions[si].focus);
+  app_set_focus(&app, "mac-a", "s1", "    ", now);  // only spaces = clear
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[si].focus);
+  TEST_ASSERT_EQUAL_INT(-1, app_set_focus(&app, "mac-a", "", "x", now));  // no session id: refused
+  TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
 }
 
-static void test_quiet_session_stops_pretending(void) {
+static void test_focus_creates_an_unknown_session(void) {
+  uint32_t id = post_json("/api/v1/focus", "{\"session_id\":\"abc-123\",\"label\":\"cli\"}", "mac-z");
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_EQUAL_STRING("CLI", app.sessions[0].focus);
+  TEST_ASSERT_EQUAL_STRING("mac-z", app.sessions[0].host);
+  post_json("/api/v1/focus", "{\"session_id\":\"abc-124\",\"label\":\"x\"}", NULL);
+  TEST_ASSERT_EQUAL_STRING("local", app.sessions[1].host);  // no host header
+}
+
+// ================================================================ quiet sessions ("NO NEWS")
+
+static void test_quiet_session_shows_no_news(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   TEST_ASSERT_FALSE(app_session_quiet(&app.sessions[0], now + 60000));
   TEST_ASSERT_TRUE(app_session_quiet(&app.sessions[0], now + APP_QUIET_MS + 1));
@@ -475,68 +796,97 @@ static void test_quiet_session_stops_pretending(void) {
   golden_check(&fb, "claude_home_quiet");
   post("/hooks/decide", "permission_request_bash", "mac-a");  // waiting on you is not "quiet"
   TEST_ASSERT_FALSE(app_session_quiet(&app.sessions[0], now + 10 * 60000));
+  post("/hooks", "session_start", "mac-b");  // idle / done sessions are never quiet
+  TEST_ASSERT_FALSE(app_session_quiet(&app.sessions[1], now + 10 * 60000));
 }
 
-// ---------------------------------------------------------------- router
+// Regression: quiet compared `now - updated > QUIET` unsigned, so a frame timed even 1 ms before the last hook
+// read as 49 days of silence (the claude_home_focus / claude_home_waiting goldens showed "NO NEWS 1193H2M").
+static void test_quiet_is_wrap_safe_and_not_fooled_by_an_earlier_now(void) {
+  now = 0xFFFFF000u;
+  post("/hooks", "user_prompt_submit", "mac-a");
+  const session_t* s = &app.sessions[0];
+  TEST_ASSERT_FALSE(app_session_quiet(s, now - 1));
+  TEST_ASSERT_FALSE(app_session_quiet(s, now + 60000));                 // wrapped, 1 minute later
+  TEST_ASSERT_TRUE(app_session_quiet(s, now + APP_QUIET_MS + 1));       // wrapped, past the limit
+}
 
-static void test_snake_plays_eats_and_crashes(void) {
-  press(BTN_PS, 0);
-  menu_item_t items[APP_MENU_MAX];
-  int n = app_menu_items(&app, items, APP_MENU_MAX), si = -1;
-  for (int i = 0; i < n; i++) if (items[i].kind == MENU_APP_SNAKE) si = i;
-  TEST_ASSERT_TRUE(si >= 0);
-  app.menu_cursor = si;
+// The elapsed timer ("1M5S") counts across the 2^32 ms wrap (it used to show 0S for the rest of the turn).
+static void render_turn(uint32_t t0, uint32_t dt, fb_t* fb) {
+  app_init(&app, t0);
+  now = t0;
+  post("/hooks", "user_prompt_submit", "mac-a");
+  app_set_focus(&app, "mac-a", app.sessions[0].id, "x", now);  // fixed word (the spinner word depends on t0)
+  app_render(&app, fb, t0 + dt);
+}
+
+static void test_elapsed_timer_counts_across_uptime_wraparound(void) {
+  fb_t a, b;
+  render_turn(1000, 65000, &a);
+  render_turn(0xFFFFFF00u, 65000, &b);
+  for (int y = 0; y < 7; y++)
+    for (int x = 32; x < 64; x++) {
+      rgb_t pa = fb_get(&a, x, y), pb = fb_get(&b, x, y);
+      TEST_ASSERT_TRUE_MESSAGE(pa.r == pb.r && pa.g == pb.g && pa.b == pb.b, "timer differs after wraparound");
+    }
+}
+
+// ================================================================ lightbar + rumble
+
+static bool rumbled(uint16_t ms) {
+  for (int i = 0; i < fx.n; i++)
+    if (fx.v[i].kind == FX_PAD && fx.v[i].rumble_ms == ms) return true;
+  return false;
+}
+
+static void test_lightbar_follows_the_focused_session(void) {
+  post("/hooks", "session_start", "mac-a");
+  TEST_ASSERT_EQUAL_HEX32(0x1440ff, app.lightbar);  // idle: blue
+  post("/hooks", "user_prompt_submit", "mac-a");
+  TEST_ASSERT_EQUAL_HEX32(0xff8a00, app.lightbar);  // working: amber
+  fx_free(&fx);
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_PAD));  // same colour: not resent
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  TEST_ASSERT_EQUAL_HEX32(0xff00a0, app.lightbar);  // needs you: magenta + a short buzz
+  TEST_ASSERT_TRUE(rumbled(120));
   press(BTN_CROSS, 0);
-  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);
-  snake_t* g = &app.snake;
-  TEST_ASSERT_EQUAL(SNAKE_READY, g->state);
-  render_golden("snake_ready");
-  // put food right in front of the head and go
-  g->fx = (uint8_t)(g->x[g->head] + 1);
-  g->fy = g->y[g->head];
-  press(BTN_RIGHT, 0);
-  TEST_ASSERT_EQUAL(SNAKE_PLAYING, g->state);
-  TEST_ASSERT_EQUAL_INT(1, snake_tick(g, now));
-  TEST_ASSERT_EQUAL_INT(1, g->score);
-  for (int i = 0; i < 3; i++) snake_tick(g, now + 1000u * (i + 1));
-  TEST_ASSERT_EQUAL_INT(5, g->len);  // +2 per bite
-  render_golden("snake_playing");
-  // reversing is ignored; ○ goes back to the menu and pauses
-  TEST_ASSERT_FALSE(snake_press(g, BTN_LEFT, now));
-  press(BTN_CIRCLE, 0);
-  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  TEST_ASSERT_EQUAL(SNAKE_PAUSED, g->state);
-  // crash into yourself: a tight square turn with len 5
-  app.menu_cursor = si;
-  press(BTN_CROSS, 0);  // SNAKE again: resumes paused
-  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);
-  press(BTN_CROSS, 0);  // unpause
-  uint32_t t = now + 10000;
-  snake_press(g, BTN_DOWN, t); snake_tick(g, t += 1000);
-  snake_press(g, BTN_LEFT, t); snake_tick(g, t += 1000);
-  snake_press(g, BTN_UP, t);
-  TEST_ASSERT_EQUAL_INT(-1, snake_tick(g, t += 1000));
-  TEST_ASSERT_EQUAL(SNAKE_DEAD, g->state);
-  TEST_ASSERT_EQUAL_INT(1, g->best);
-  snake_press(g, BTN_CROSS, t + 100);  // too soon after the crash: ignored
-  TEST_ASSERT_EQUAL(SNAKE_DEAD, g->state);
-  render_golden("snake_crashed");
-  snake_press(g, BTN_CROSS, t + 1000);  // restart
-  TEST_ASSERT_EQUAL(SNAKE_READY, g->state);
-  TEST_ASSERT_EQUAL_INT(0, g->score);
-  TEST_ASSERT_EQUAL_INT(1, g->best);
+  TEST_ASSERT_NOT_NULL(reply_for(id));
+  post("/hooks", "stop", "mac-a");
+  TEST_ASSERT_EQUAL_HEX32(0x00c83c, app.lightbar);  // done: green
+}
+
+static void test_rumble_tells_allow_deny_and_stop_apart(void) {
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  fx_free(&fx);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_TRUE(rumbled(60));  // allow: a tick
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  fx_free(&fx);
+  press(BTN_TRIANGLE, 0);
+  TEST_ASSERT_TRUE(rumbled(200));  // deny: longer
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_CROSS, 0);
+  fx_free(&fx);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_TRUE(rumbled(250));  // stop confirmed
+  fx_free(&fx);
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  TEST_ASSERT_TRUE(rumbled(450));  // it really stopped: strong buzz
+}
+
+// ================================================================ PAIR CONTROLLER
+
+static bool search_set(bool on) {
+  for (int i = 0; i < fx.n; i++)
+    if (fx.v[i].kind == FX_BT_PAIR && fx.v[i].rumble_ms == (on ? 1 : 0)) return true;
+  return false;
 }
 
 static void test_pair_app_searches_only_while_open(void) {
-  press(BTN_PS, 0);
-  menu_item_t items[APP_MENU_MAX];
-  int n = app_menu_items(&app, items, APP_MENU_MAX);
-  for (int i = 0; i < n; i++) if (items[i].kind == MENU_APP_PAIR) app.menu_cursor = i;
-  press(BTN_CROSS, 0);
+  open_app(MENU_APP_PAIR);
   TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
-  bool on = false;
-  for (int i = 0; i < fx.n; i++) on |= fx.v[i].kind == FX_BT_PAIR && fx.v[i].rumble_ms == 1;
-  TEST_ASSERT_TRUE(on);
+  TEST_ASSERT_TRUE(search_set(true));
   render_golden("pair_searching");
   snprintf(app.pad_name, sizeof(app.pad_name), "Pro Controller");
   render_golden("pair_connected");
@@ -545,83 +895,62 @@ static void test_pair_app_searches_only_while_open(void) {
   render_golden("pair_forget_confirm");
   press(BTN_DOWN, 0);  // anything else cancels
   TEST_ASSERT_FALSE(app.forget_armed);
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_BT_FORGET));
   press(BTN_TRIANGLE, 0);
   press(BTN_TRIANGLE, 0);  // confirm
-  bool forgot = false;
-  for (int i = 0; i < fx.n; i++) forgot |= fx.v[i].kind == FX_BT_FORGET;
-  TEST_ASSERT_TRUE(forgot);
+  TEST_ASSERT_EQUAL_INT(1, count_fx(FX_BT_FORGET));
   TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);  // stays: pair the controller again right away
+  TEST_ASSERT_FALSE(search_set(false));
   fx_free(&fx);
   press(BTN_CIRCLE, 0);  // done: search off
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  bool off = false;
-  for (int i = 0; i < fx.n; i++) off |= fx.v[i].kind == FX_BT_PAIR && fx.v[i].rumble_ms == 0;
-  TEST_ASSERT_TRUE(off);
+  TEST_ASSERT_TRUE(search_set(false));
 }
 
-static void test_status_page_is_open_and_shallow(void) {
-  post("/hooks", "pre_tool_use_bash", "mac-a");
-  app_set_focus(&app, "mac-a", app.sessions[0].id, "tests", now);
-  snprintf(app.token, sizeof(app.token), "secret");  // like the device on WiFi: the page needs no token
-  http_req_t r = {.method = "GET", .path = "/", .req_id = next_id++};  // LAN, no token
-  router_handle(&app, &r, now, &fx);
-  const fx_t* f = reply_for(r.req_id);
-  TEST_ASSERT_EQUAL_INT(200, f->status);
-  TEST_ASSERT_NOT_NULL(strstr(f->body, "TESTS"));
-  TEST_ASSERT_NOT_NULL(strstr(f->body, "mac-a"));
-  TEST_ASSERT_NULL(strstr(f->body, app.sessions[0].detail));  // no commands / prompt text
-  TEST_ASSERT_NULL(strstr(f->body, app.sessions[0].id));      // no session ids
-  TEST_ASSERT_NULL(strstr(f->body, "secret"));
+static void test_circle_while_forget_is_armed_leaves_without_forgetting(void) {
+  open_app(MENU_APP_PAIR);
+  press(BTN_TRIANGLE, 0);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_BT_FORGET));
+  open_app(MENU_APP_PAIR);  // re-opening starts disarmed
+  TEST_ASSERT_FALSE(app.forget_armed);
 }
 
-static uint32_t mcp(const char* body, const char* host) {
-  http_req_t r = {.method = "POST", .path = "/mcp", .body = body, .body_len = strlen(body), .host = host,
-                  .req_id = next_id++};
-  router_handle(&app, &r, now, &fx);
-  return r.req_id;
+// Regression: only ○ turned the search off; leaving PAIR CONTROLLER by PS, Create, a prompt or a reset left the
+// radio searching for controllers indefinitely (the shell clears "pair open" only on FX_BT_PAIR off).
+static void test_leaving_pair_controller_any_way_turns_the_search_off(void) {
+  open_app(MENU_APP_PAIR);
+  fx_free(&fx);
+  press(BTN_PS, 0);
+  TEST_ASSERT_TRUE(search_set(false));
+
+  open_app(MENU_APP_PAIR);
+  fx_free(&fx);
+  press(BTN_CREATE, 0);
+  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
+  TEST_ASSERT_TRUE(search_set(false));
+
+  open_app(MENU_APP_PAIR);
+  fx_free(&fx);
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  TEST_ASSERT_TRUE(search_set(false));
+  press(BTN_TRIANGLE, 0);
+  TEST_ASSERT_NOT_NULL(reply_for(id));
+
+  open_app(MENU_APP_PAIR);
+  fx_free(&fx);
+  request("POST", "/api/v1/reset", "", NULL);
+  TEST_ASSERT_TRUE(search_set(false));
+
+  open_app(MENU_APP_PAIR);
+  fx_free(&fx);
+  press(BTN_UP, 0);  // staying in the app: no change
+  TEST_ASSERT_FALSE(search_set(false));
 }
 
-static void test_mcp_server_handshake_and_tools(void) {
-  uint32_t id = mcp("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\","
-                    "\"capabilities\":{},\"clientInfo\":{\"name\":\"claude-code\",\"version\":\"2\"}}}", "mac-a");
-  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"protocolVersion\":\"2025-06-18\""));
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"tools\":{}"));
-  id = mcp("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "mac-a");
-  TEST_ASSERT_EQUAL_INT(202, reply_for(id)->status);
-  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"name\":\"set_focus\""));
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"name\":\"status\""));
-
-  // a session's PreToolUse for our tool arrives just before the tool call → "this session" is known
-  post("/hooks", "pre_tool_use_bash", "mac-b");  // another session on another machine, busy with Bash
-  const char* pre = "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"sess-mcp-1\",\"cwd\":\"/x/hdk\","
-                    "\"tool_name\":\"mcp__tidbyt__set_focus\",\"tool_input\":{\"label\":\"cli\"}}";
-  http_req_t h = {.method = "POST", .path = "/hooks", .body = pre, .body_len = strlen(pre), .host = "mac-a", .req_id = next_id++};
-  router_handle(&app, &h, now, &fx);
-  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"set_focus\",\"arguments\":{\"label\":\"cli\"}}}",
-           "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "now shows CLI for hdk @ mac-a"));
-  int mine = -1, other = -1;
-  for (int i = 0; i < APP_MAX_SESSIONS; i++) {
-    if (!app.sessions[i].used) continue;
-    if (!strcmp(app.sessions[i].id, "sess-mcp-1")) mine = i;
-    else other = i;
-  }
-  TEST_ASSERT_EQUAL_STRING("CLI", app.sessions[mine].focus);
-  TEST_ASSERT_EQUAL_STRING("", app.sessions[other].focus);  // the other session untouched
-  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{}}}", "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "hdk @ mac-a"));
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "word CLI"));
-  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"nope\"}", "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "-32601"));
-  id = mcp("not json", "mac-a");
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "-32700"));
-  // auth: same token as the rest of the API
-  snprintf(app.token, sizeof(app.token), "secret");
-  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\"}", "mac-a");
-  TEST_ASSERT_EQUAL_INT(401, reply_for(id)->status);
-}
+// ================================================================ power-on pairing window
 
 static void test_power_on_pairing_window(void) {
   app_boot_window(&app, now, 30000, true);  // never paired: countdown screen
@@ -635,9 +964,11 @@ static void test_power_on_pairing_window(void) {
   TEST_ASSERT_FALSE(app_boot_searching(&app, now + 30001));
   app_boot_window(&app, now, 30000, true);
   app.pad.connected = true;  // a controller connected → done early
+  TEST_ASSERT_FALSE(app_boot_searching(&app, now + 100));
   app_on_tick(&app, now + 100, &fx);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
   app.pad.connected = false;
+  TEST_ASSERT_FALSE(app_boot_searching(&app, now + 200));  // the window closed for good
   app_boot_window(&app, now, 30000, false);  // paired before: normal screen, quiet search
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
   TEST_ASSERT_TRUE(app_boot_searching(&app, now + 1000));
@@ -645,229 +976,108 @@ static void test_power_on_pairing_window(void) {
   TEST_ASSERT_FALSE(app_boot_searching(&app, now + 30001));
 }
 
-// ---- Pairing: a computer asks, you approve on the controller, it gets its own token ----
-static char pbody[256];
-static int saves;
-// One HTTP call; returns the status, copies the body to pbody, counts FX_CLIENTS_SAVE, empties fx.
-static int pcall(const char* method, const char* path, const char* body, const char* token, bool setup_link) {
-  http_req_t r = {.method = method, .path = path, .body = body, .body_len = body ? strlen(body) : 0,
-                  .token = token, .setup_link = setup_link, .req_id = next_id++};
-  router_handle(&app, &r, now, &fx);
-  fx_t* f = reply_for(r.req_id);
-  int st = f ? f->status : -1;
-  snprintf(pbody, sizeof(pbody), "%.*s", f ? (int)f->body_len : 0, f && f->body ? f->body : "");
-  for (int i = 0; i < fx.n; i++) saves += fx.v[i].kind == FX_CLIENTS_SAVE;
-  fx_free(&fx);
-  return st;
+static void test_skipping_the_countdown_keeps_searching_until_time_is_up(void) {
+  app_boot_window(&app, now, 30000, true);
+  press(BTN_CROSS, 0);  // skip the countdown
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_TRUE(app_boot_searching(&app, now + 1000));  // quietly, like a paired unit
+  app_on_tick(&app, now + 30001, &fx);
+  TEST_ASSERT_FALSE(app_boot_searching(&app, now + 30001));
 }
 
-static void json_field(const char* key, char* out, size_t n) {  // tiny extractor for "key":"value"
-  char pat[32];
-  snprintf(pat, sizeof(pat), "\"%s\":\"", key);
-  const char* p = strstr(pbody, pat);
-  out[0] = 0;
-  if (!p) return;
-  p += strlen(pat);
-  size_t k = 0;
-  while (*p && *p != '"' && k + 1 < n) out[k++] = *p++;
-  out[k] = 0;
+static void test_pairing_window_across_uptime_wraparound(void) {
+  now = 0xFFFFFFFFu - 5000;
+  app_boot_window(&app, now, 30000, true);
+  TEST_ASSERT_TRUE(app_boot_searching(&app, now + 10000));  // wrapped
+  app_on_tick(&app, now + 10000, &fx);
+  TEST_ASSERT_EQUAL(VIEW_BOOT, app.view);
+  app_on_tick(&app, now + 30001, &fx);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_FALSE(app_boot_searching(&app, now + 30001));
 }
 
-// Asks to connect as `name`, approves with ✕, collects the token into tok[33]. Returns the poll status.
-static int pair_and_approve(const char* name, char* tok) {
-  char body[64], id[24], path[48];
-  snprintf(body, sizeof(body), "{\"name\":\"%s\"}", name);
-  TEST_ASSERT_EQUAL_INT(202, pcall("POST", "/api/v1/pair", body, NULL, false));
-  json_field("pair_id", id, sizeof(id));
-  press(BTN_CROSS, 0);
+// ================================================================ SNAKE (in the app; the game itself: test_snake)
+
+static void test_snake_from_the_menu_plays_pauses_and_crashes(void) {
+  open_app(MENU_APP_SNAKE);
+  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);
+  snake_t* g = &app.snake;
+  TEST_ASSERT_EQUAL(SNAKE_READY, g->state);
+  render_golden("snake_ready");
+  g->fx = (uint8_t)(g->x[g->head] + 1);  // food right in front of the head
+  g->fy = g->y[g->head];
+  press(BTN_RIGHT, 0);
+  TEST_ASSERT_EQUAL(SNAKE_PLAYING, g->state);
   fx_free(&fx);
-  snprintf(path, sizeof(path), "/api/v1/pair/%s", id);
-  int st = pcall("GET", path, NULL, NULL, false);
-  json_field("token", tok, 33);
-  return st;
+  app_on_tick(&app, now, &fx);  // the app ticks the game: eating = tiny tick on the controller
+  TEST_ASSERT_EQUAL_INT(1, g->score);
+  TEST_ASSERT_TRUE(rumbled(30));
+  for (int i = 0; i < 3; i++) app_on_tick(&app, now + 1000u * (i + 1), &fx);
+  TEST_ASSERT_EQUAL_INT(5, g->len);  // +2 per bite
+  render_golden("snake_playing");
+  press(BTN_CIRCLE, 0);  // ○ → menu, and the game pauses
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL(SNAKE_PAUSED, g->state);
+  open_app(MENU_APP_SNAKE);  // resumes paused, same game
+  TEST_ASSERT_EQUAL(SNAKE_PAUSED, g->state);
+  TEST_ASSERT_EQUAL_INT(1, g->score);
+  press(BTN_CROSS, 0);  // unpause
+  uint32_t t = now + 10000;
+  snake_press(g, BTN_DOWN, t); snake_tick(g, t += 1000);  // a tight square turn into its own body
+  snake_press(g, BTN_LEFT, t); snake_tick(g, t += 1000);
+  snake_press(g, BTN_UP, t);
+  fx_free(&fx);
+  app_on_tick(&app, t += 1000, &fx);
+  TEST_ASSERT_EQUAL(SNAKE_DEAD, g->state);
+  TEST_ASSERT_TRUE(rumbled(300));  // crash: a thud
+  TEST_ASSERT_EQUAL_INT(1, g->best);
+  render_golden("snake_crashed");
+  press(BTN_CIRCLE, 0);
+  open_app(MENU_APP_SNAKE);  // after a crash the menu starts a new game, best kept
+  TEST_ASSERT_EQUAL(SNAKE_READY, g->state);
+  TEST_ASSERT_EQUAL_INT(0, g->score);
+  TEST_ASSERT_EQUAL_INT(1, g->best);
 }
 
-static void test_pairing_approve_gives_this_computer_its_own_token(void) {
-  snprintf(app.token, sizeof(app.token), "dev-token");  // like the device on WiFi
-  saves = 0;
-  TEST_ASSERT_EQUAL_INT(401, pcall("GET", "/api/v1/state", NULL, NULL, false));
-  TEST_ASSERT_NOT_NULL(strstr((pcall("GET", "/api/v1/health", NULL, NULL, false), pbody), "\"pair\":1"));
-
-  TEST_ASSERT_EQUAL_INT(202, pcall("POST", "/api/v1/pair", "{\"name\":\"Chriss-MacBook-Air\"}", NULL, false));
-  char id[24], code[8], path[48];
-  json_field("pair_id", id, sizeof(id));
-  json_field("code", code, sizeof(code));
-  TEST_ASSERT_EQUAL_INT(16, strlen(id));
-  TEST_ASSERT_EQUAL_INT(4, strlen(code));
-  TEST_ASSERT_TRUE(pair_waiting(&app));
-  render_golden("connect_request");  // on top of whatever was showing
-  // one request at a time
-  TEST_ASSERT_EQUAL_INT(409, pcall("POST", "/api/v1/pair", "{\"name\":\"other\"}", NULL, false));
-  snprintf(path, sizeof(path), "/api/v1/pair/%s", id);
-  TEST_ASSERT_EQUAL_INT(200, pcall("GET", path, NULL, NULL, false));
-  TEST_ASSERT_NOT_NULL(strstr(pbody, "\"state\":\"waiting\""));
-  TEST_ASSERT_EQUAL_INT(404, pcall("GET", "/api/v1/pair/0000000000000000", NULL, NULL, false));  // wrong id
-
-  press(BTN_SQUARE, 0);  // other buttons don't answer it
-  TEST_ASSERT_TRUE(pair_waiting(&app));
-  press(BTN_CROSS, 0);  // ✕ YES
-  fx_free(&fx);
-  TEST_ASSERT_FALSE(pair_waiting(&app));
-  TEST_ASSERT_EQUAL_INT(200, pcall("GET", path, NULL, NULL, false));
-  TEST_ASSERT_NOT_NULL(strstr(pbody, "\"state\":\"approved\""));
-  char tok[40];
-  json_field("token", tok, sizeof(tok));
-  TEST_ASSERT_EQUAL_INT(32, strlen(tok));
-  TEST_ASSERT_EQUAL_INT(1, saves);  // persisted
-  TEST_ASSERT_EQUAL_INT(1, pair_client_count(&app));
-  TEST_ASSERT_EQUAL_STRING("Chriss-MacBook-Air", app.clients[0].name);
-  TEST_ASSERT_EQUAL_INT(404, pcall("GET", path, NULL, NULL, false));  // the token is handed over once
-
-  TEST_ASSERT_EQUAL_INT(200, pcall("GET", "/api/v1/state", NULL, tok, false));  // its own token works
-  TEST_ASSERT_EQUAL_INT(200, pcall("GET", "/api/v1/state", NULL, "dev-token", false));  // dev token still works
-  tok[0] = tok[0] == 'a' ? 'b' : 'a';
-  TEST_ASSERT_EQUAL_INT(401, pcall("GET", "/api/v1/state", NULL, tok, false));
-
-  // the status page lists the computer by name, never a token
-  TEST_ASSERT_EQUAL_INT(200, pcall("GET", "/", NULL, NULL, false));
-  TEST_ASSERT_NULL(strstr(pbody, app.clients[0].token));
+static void test_snake_only_moves_while_on_screen(void) {
+  open_app(MENU_APP_SNAKE);
+  press(BTN_RIGHT, 0);
+  int head = app.snake.head;
+  post("/hooks/decide", "permission_request_bash", "mac-a");  // a prompt takes the screen
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  for (int i = 1; i <= 20; i++) app_on_tick(&app, now + 1000u * i, &fx);
+  TEST_ASSERT_EQUAL_INT(head, app.snake.head);
+  TEST_ASSERT_NOT_EQUAL(SNAKE_DEAD, app.snake.state);
 }
 
-static void test_pairing_no_cooldown_and_expiry(void) {
-  snprintf(app.token, sizeof(app.token), "dev-token");
-  char id[24], path[48];
-  TEST_ASSERT_EQUAL_INT(202, pcall("POST", "/api/v1/pair", "{\"name\":\"stranger\"}", NULL, false));
-  json_field("pair_id", id, sizeof(id));
-  snprintf(path, sizeof(path), "/api/v1/pair/%s", id);
-  press(BTN_CIRCLE, 0);  // ○ NO
-  fx_free(&fx);
-  TEST_ASSERT_EQUAL_INT(200, pcall("GET", path, NULL, NULL, false));
-  TEST_ASSERT_NOT_NULL(strstr(pbody, "\"state\":\"denied\""));
-  TEST_ASSERT_NULL(strstr(pbody, "token"));
-  TEST_ASSERT_EQUAL_INT(0, pair_client_count(&app));
-  TEST_ASSERT_EQUAL_INT(429, pcall("POST", "/api/v1/pair", "{\"name\":\"stranger\"}", NULL, false));  // cooling down
-  now += APP_PAIR_COOLDOWN_MS + 1;
-  TEST_ASSERT_EQUAL_INT(202, pcall("POST", "/api/v1/pair", "{\"name\":\"<b>x</b>\"}", NULL, false));
-  TEST_ASSERT_EQUAL_STRING("bxb", app.pair.name);  // only safe characters kept
-  json_field("pair_id", id, sizeof(id));
-  snprintf(path, sizeof(path), "/api/v1/pair/%s", id);
-  now += APP_PAIR_TTL_MS + 1;  // nobody pressed anything
-  app_on_tick(&app, now, &fx);
-  fx_free(&fx);
-  TEST_ASSERT_FALSE(pair_waiting(&app));
-  TEST_ASSERT_EQUAL_INT(200, pcall("GET", path, NULL, NULL, false));
-  TEST_ASSERT_NOT_NULL(strstr(pbody, "\"state\":\"expired\""));
-  // never from the Tidbyt's setup network
-  TEST_ASSERT_TRUE(pcall("POST", "/api/v1/pair", "{\"name\":\"x\"}", NULL, true) != 202);
-}
+// ================================================================ NETWORK (info only)
 
-static void test_pairing_computers_app_removes_a_computer(void) {
-  snprintf(app.token, sizeof(app.token), "dev-token");
-  char a[40], b[40];
-  TEST_ASSERT_EQUAL_INT(200, pair_and_approve("mac-a", a));
-  TEST_ASSERT_EQUAL_INT(200, pair_and_approve("mac-b", b));
-  press(BTN_PS, 0);
+static void test_network_row_is_info_only(void) {
   menu_item_t items[APP_MENU_MAX];
-  int n = app_menu_items(&app, items, APP_MENU_MAX), at = -1;
-  for (int i = 0; i < n; i++)
-    if (items[i].kind == MENU_APP_COMPUTERS) at = i;
-  TEST_ASSERT_TRUE(at >= 0);
-  render_golden("menu_with_computers");
-  while (app.menu_cursor != at) press(BTN_DOWN, 0);
-  press(BTN_CROSS, 0);
-  TEST_ASSERT_EQUAL(VIEW_COMPUTERS, app.view);
-  render_golden("computers_list");
-  saves = 0;
-  press(BTN_TRIANGLE, 0);
-  TEST_ASSERT_TRUE(app.computers_armed);
-  press(BTN_DOWN, 0);  // any other button cancels
-  TEST_ASSERT_FALSE(app.computers_armed);
-  press(BTN_UP, 0);    // back on mac-a
-  press(BTN_TRIANGLE, 0);
-  press(BTN_TRIANGLE, 0);  // removed
-  for (int i = 0; i < fx.n; i++) saves += fx.v[i].kind == FX_CLIENTS_SAVE;
-  fx_free(&fx);
-  TEST_ASSERT_EQUAL_INT(1, saves);
-  TEST_ASSERT_EQUAL_INT(1, pair_client_count(&app));
-  TEST_ASSERT_EQUAL_INT(401, pcall("GET", "/api/v1/state", NULL, a, false));  // mac-a's token is dead
-  TEST_ASSERT_EQUAL_INT(200, pcall("GET", "/api/v1/state", NULL, b, false));  // mac-b untouched
+  TEST_ASSERT_EQUAL_INT(4, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  app_set_network(&app, "joining", "", "claude-tidbyt.local");
+  TEST_ASSERT_EQUAL_INT(5, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[4].kind);
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
+  render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
+  press(BTN_PS, 0);
+  press(BTN_UP, 0);  // wraps to the last row: network
+  TEST_ASSERT_EQUAL_INT(4, app.menu_cursor);
+  render_golden("claude_menu_network");
+  press(BTN_CROSS, 0);  // ✕ on NETWORK = info screen; never touches the radio or the controller
+  TEST_ASSERT_EQUAL(VIEW_NET, app.view);
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_BT_PAIR));
+  render_golden("network_info");
+  press(BTN_CROSS, 0);  // nothing to do here but go back
+  TEST_ASSERT_EQUAL(VIEW_NET, app.view);
   press(BTN_CIRCLE, 0);
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
 }
 
-static void test_pairing_full_list_replaces_oldest_and_load(void) {
-  char t[40], first[40];
-  for (int i = 0; i < APP_MAX_CLIENTS + 1; i++) {
-    char name[16];
-    snprintf(name, sizeof(name), "mac-%d", i);
-    TEST_ASSERT_EQUAL_INT(200, pair_and_approve(name, i == 0 ? first : t));
-  }
-  TEST_ASSERT_EQUAL_INT(APP_MAX_CLIENTS, pair_client_count(&app));
-  TEST_ASSERT_EQUAL_INT(-1, pair_client_for_token(&app, first));  // mac-0 (oldest) replaced
-  TEST_ASSERT_TRUE(pair_client_for_token(&app, t) >= 0);
-  // boot: the shell hands back what NVS had; junk entries are skipped
-  client_t saved[APP_MAX_CLIENTS];
-  memcpy(saved, app.clients, sizeof(saved));
-  saved[1].token[5] = 0;  // corrupt
-  app_init(&app, now);
-  pair_load(&app, saved, APP_MAX_CLIENTS);
-  TEST_ASSERT_EQUAL_INT(APP_MAX_CLIENTS - 1, pair_client_count(&app));
-  TEST_ASSERT_TRUE(pair_client_for_token(&app, t) >= 0);
-}
+// ================================================================ golden frames (time fixed at t=0)
 
-static void test_router_auth_and_errors(void) {
-  snprintf(app.token, sizeof(app.token), "s3cret");
-  uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
-  TEST_ASSERT_EQUAL_INT(200, reply_for(h)->status);  // health is public
-  uint32_t a = request("POST", "/hooks", "{}", NULL);
-  TEST_ASSERT_EQUAL_INT(401, reply_for(a)->status);
-  uint32_t b = request("POST", "/hooks", "garbage", "s3cret");
-  TEST_ASSERT_EQUAL_INT(400, reply_for(b)->status);
-  uint32_t c = request("GET", "/nope", NULL, "s3cret");
-  TEST_ASSERT_EQUAL_INT(404, reply_for(c)->status);
-  uint32_t d = request("POST", "/api/v1/input", "{\"button\":\"banana\"}", "s3cret");
-  TEST_ASSERT_EQUAL_INT(400, reply_for(d)->status);
-}
-
-static void test_router_input_and_state_and_screen(void) {
-  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
-  uint32_t s = request("GET", "/api/v1/state", NULL, NULL);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(s)->body, "\"kind\":\"permission\""));
-  uint32_t i = request("POST", "/api/v1/input", "{\"button\":\"cross\",\"hold\":[\"r2\"]}", NULL);
-  TEST_ASSERT_EQUAL_INT(200, reply_for(i)->status);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "updatedPermissions"));  // R2 chord via API
-  uint32_t p = request("GET", "/api/v1/screen.ppm", NULL, NULL);
-  TEST_ASSERT_EQUAL_STRING("image/x-portable-pixmap", reply_for(p)->content_type);
-  TEST_ASSERT_EQUAL_MEMORY("P6\n64 32\n255\n", reply_for(p)->body, 13);
-}
-
-// ---------------------------------------------------------------- golden frames (time fixed at t=0 phase)
-
-static void render_golden(const char* name) {
-  fb_t fb;
-  app_render(&app, &fb, 0);
-  golden_check(&fb, name);
-}
-
-static void test_golden_quick_replies(void) {
-  post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_SQUARE, 0);
-  render_golden("claude_home_waiting");  // □ lit in the footer
-  post("/hooks/decide", "stop", "mac-a");
-  render_golden("claude_quick_replies");
-  press(BTN_TRIANGLE, 0);
-  post("/hooks/decide", "permission_request_write", "mac-a");
-  press(BTN_RIGHT, 0);  // focus EDITS
-  render_golden("claude_permission_edits");
-  press(BTN_TRIANGLE, 0);
-  post("/hooks", "user_prompt_submit", "mac-a");
-  post("/hooks", "pre_tool_use_bash", "mac-a");
-  app.focus_session = 0;  // the session that's running Bash
-  app_set_focus(&app, "mac-a", app.sessions[0].id, "tests", now);
-  render_golden("claude_home_focus");
-}
-
-static void test_golden_views(void) {
+static void test_golden_home_permission_question_menu(void) {
   render_golden("claude_empty");
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "user_prompt_submit", "mac-a");
@@ -891,196 +1101,109 @@ static void test_golden_views(void) {
   render_golden("claude_menu");
 }
 
-
-static uint32_t request_trusted(const char* method, const char* path, const char* body) {
-  http_req_t r = {.method = method, .path = path, .body = body, .body_len = body ? strlen(body) : 0,
-                  .req_id = next_id++, .trusted = true};
-  router_handle(&app, &r, now, &fx);
-  return r.req_id;
-}
-
-// Over WiFi (untrusted) a token gates everything but a minimal health; the USB tether is trusted.
-static void test_router_wifi_auth(void) {
-  snprintf(app.token, sizeof(app.token), "s3cret");
-  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(h)->body, "\"authed\":false"));
-  TEST_ASSERT_NULL(strstr(reply_for(h)->body, "sessions"));      // nothing about your sessions
-  TEST_ASSERT_NULL(strstr(reply_for(h)->body, "192.168.1.42"));  // nor the network
-  uint32_t h2 = request("GET", "/api/v1/health", NULL, "s3cret");
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(h2)->body, "\"ip\":\"192.168.1.42\""));
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(h2)->body, "\"sessions\":0"));
-  // a decision without a token: 401 at once, never parked, never shown
-  size_t n;
-  char* body = fixture("permission_request_bash", &n);
-  http_req_t r = {.method = "POST", .path = "/hooks/decide", .body = body, .body_len = n, .host = "evil", .req_id = next_id++};
-  router_handle(&app, &r, now, &fx);
-  free(body);
-  TEST_ASSERT_EQUAL_INT(401, reply_for(r.req_id)->status);
-  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
-  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
-  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
-  // pressing buttons remotely is the dangerous one
-  uint32_t i = request("POST", "/api/v1/input", "{\"button\":\"cross\"}", "S3CRET");
-  TEST_ASSERT_EQUAL_INT(401, reply_for(i)->status);
-  TEST_ASSERT_EQUAL_INT(401, reply_for(request("GET", "/api/v1/state", NULL, "s3cre"))->status);
-  TEST_ASSERT_EQUAL_INT(401, reply_for(request("GET", "/api/v1/screen.ppm", NULL, NULL))->status);
-  TEST_ASSERT_EQUAL_INT(401, reply_for(request("POST", "/api/v1/reset", "", "s3cretX"))->status);
-  // USB tether: trusted without a token
-  TEST_ASSERT_EQUAL_INT(200, reply_for(request_trusted("GET", "/api/v1/state", NULL))->status);
-  uint32_t th = request_trusted("GET", "/api/v1/health", NULL);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(th)->body, "\"authed\":true"));
-}
-
-static void test_network_row_and_boot_address(void) {
-  menu_item_t items[APP_MENU_MAX];
-  TEST_ASSERT_EQUAL_INT(4, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
-  app_set_network(&app, "joining", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(5, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[4].kind);
-  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
-  press(BTN_PS, 0);
-  press(BTN_UP, 0);  // wraps to the last row: network
-  TEST_ASSERT_EQUAL_INT(4, app.menu_cursor);
-  render_golden("claude_menu_network");
-  press(BTN_CROSS, 0);  // ✕ on NETWORK = info screen; never touches the radio or the controller
-  TEST_ASSERT_EQUAL(VIEW_NET, app.view);
-  for (int i = 0; i < fx.n; i++) TEST_ASSERT_FALSE(fx.v[i].kind == FX_WIFI);
-  render_golden("network_info");
-  press(BTN_CIRCLE, 0);
-  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-}
-
-static fx_t* find_wifi_fx(wifi_op_t op) {
-  for (int i = 0; i < fx.n; i++)
-    if (fx.v[i].kind == FX_WIFI && fx.v[i].wifi_op == op) return &fx.v[i];
-  return NULL;
-}
-
-static uint32_t req_link(const char* method, const char* path, const char* body, bool setup_link, bool trusted) {
-  http_req_t r = {.method = method, .path = path, .body = body, .body_len = body ? strlen(body) : 0,
-                  .req_id = next_id++, .setup_link = setup_link, .trusted = trusted};
-  router_handle(&app, &r, now, &fx);
-  return r.req_id;
-}
-
-static void test_wifi_setup_screen_and_join(void) {
-  snprintf(app.token, sizeof(app.token), "secret");  // like the device: token required on the LAN
-  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "", "");
-  app_set_network(&app, "setup", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);  // no WiFi saved → the setup screen comes up by itself
-  render_golden("setup_screen");
-  const char* ssids[] = {"HomeNet", "Cafe"};
-  int8_t rssi[] = {-48, -77};
-  bool secure[] = {true, false};
-  app_set_scan(&app, 2, ssids, rssi, secure);
-
-  // the page and its API answer on the setup network, without a token
-  uint32_t id = req_link("GET", "/", NULL, true, false);
-  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "Claude Tidbyt"));
-  id = req_link("GET", "/api/v1/wifi", NULL, true, false);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"HomeNet\""));
-  TEST_ASSERT_NULL(strstr(reply_for(id)->body, "48271936"));  // never echoes passwords
-  // nothing else is reachable from the setup network
-  id = req_link("GET", "/api/v1/state", NULL, true, false);
-  TEST_ASSERT_EQUAL_INT(403, reply_for(id)->status);
-  id = req_link("POST", "/hooks", "{}", true, false);
-  TEST_ASSERT_EQUAL_INT(403, reply_for(id)->status);
-  // and WiFi can't be changed from the LAN, even with the token
-  http_req_t lan = {.method = "POST", .path = "/api/v1/wifi", .body = "{\"ssid\":\"Evil\",\"password\":\"12345678\"}",
-                    .req_id = next_id++, .token = "secret"};
-  lan.body_len = strlen(lan.body);
-  router_handle(&app, &lan, now, &fx);
-  TEST_ASSERT_EQUAL_INT(403, reply_for(lan.req_id)->status);
-  TEST_ASSERT_NULL(find_wifi_fx(WIFI_JOIN));
-  id = req_link("GET", "/setup", NULL, false, false);
-  TEST_ASSERT_EQUAL_INT(403, reply_for(id)->status);
-
-  // bad input
-  id = req_link("POST", "/api/v1/wifi", "{\"ssid\":\"HomeNet\",\"password\":\"short\"}", true, false);
-  TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
-  // join: the password goes to the effect only
-  id = req_link("POST", "/api/v1/wifi", "{\"ssid\":\"HomeNet\",\"password\":\"correct horse\"}", true, false);
-  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
-  fx_t* j = find_wifi_fx(WIFI_JOIN);
-  TEST_ASSERT_NOT_NULL(j);
-  TEST_ASSERT_EQUAL_STRING("HomeNet", j->ssid);
-  TEST_ASSERT_EQUAL_STRING("correct horse", j->body);
-  TEST_ASSERT_EQUAL_STRING("joining", app.join_state);
-  TEST_ASSERT_NULL(memmem(&app, sizeof(app), "correct horse", 13));  // not kept anywhere in app state
-  render_golden("setup_joining");
-  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "failed", "HomeNet");
-  render_golden("setup_failed");
-  // success: the shell reports the new network; setup closes → home shows the address
-  app_set_setup(&app, "", "", "", "HomeNet", "ok", "HomeNet");
-  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
-}
-
-static void test_circle_on_setup_screen(void) {
-  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "", "");
-  app_set_network(&app, "setup", "", "claude-tidbyt.local");
-  press(BTN_CIRCLE, 0);  // ○ closes the app: setup network off (it's only up while the app is open)
-  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  TEST_ASSERT_NOT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
-  fx_free(&fx);
-  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "HomeNet", "", "");
-  app_wifi_setup(&app, true, &fx);
-  press(BTN_CIRCLE, 0);  // WiFi saved: ○ cancels setup
-  TEST_ASSERT_NOT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
+static void test_golden_wait_for_me_quick_replies_edits_focus(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_SQUARE, 0);
+  render_golden("claude_home_waiting");  // □ lit in the footer
+  post("/hooks/decide", "stop", "mac-a");
+  render_golden("claude_quick_replies");
+  press(BTN_TRIANGLE, 0);
+  post("/hooks/decide", "permission_request_write", "mac-a");
+  press(BTN_RIGHT, 0);  // focus EDITS
+  render_golden("claude_permission_edits");
+  press(BTN_TRIANGLE, 0);
+  post("/hooks", "user_prompt_submit", "mac-a");
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  app.focus_session = 0;  // the session that's running Bash
+  app_set_focus(&app, "mac-a", app.sessions[0].id, "tests", now);
+  render_golden("claude_home_focus");
 }
 
 int main(void) {
   UNITY_BEGIN();
-  RUN_TEST(test_status_flow_replies_immediately);
+  // sessions & status hooks
+  RUN_TEST(test_status_hooks_drive_the_session_through_a_turn);
+  RUN_TEST(test_bash_description_is_shown_instead_of_the_command);
   RUN_TEST(test_same_session_id_on_two_machines_is_two_sessions);
-  RUN_TEST(test_permission_is_parked_then_allowed_with_cross);
-  RUN_TEST(test_permission_deny_with_triangle);
-  RUN_TEST(test_permission_always_allow_with_r2_cross);
-  RUN_TEST(test_arrows_move_focus_and_cross_presses_it);
-  RUN_TEST(test_ps_backs_out_and_cross_reopens);
-  RUN_TEST(test_queue_of_prompts_across_machines);
-  RUN_TEST(test_timeout_answers_empty_so_terminal_asks);
-  RUN_TEST(test_client_closed_clears_without_reply);
+  RUN_TEST(test_long_machine_name_stays_one_session);
+  RUN_TEST(test_overlong_session_id_stays_one_session);
+  RUN_TEST(test_unknown_hook_event_is_answered_and_ignored);
+  RUN_TEST(test_subagent_count_never_goes_negative);
+  RUN_TEST(test_full_session_table_evicts_the_least_recent_session);
+  RUN_TEST(test_eviction_never_drops_a_session_waiting_on_you);
   RUN_TEST(test_session_end_releases_its_prompts);
-  RUN_TEST(test_question_picker_two_questions);
-  RUN_TEST(test_question_decline_with_triangle);
-  RUN_TEST(test_decide_endpoint_ignores_non_decisions);
   RUN_TEST(test_reset_clears_sessions_and_releases_prompts);
-  RUN_TEST(test_ps_opens_home_menu_with_sessions_and_apps);
-  RUN_TEST(test_prompt_interrupts_menu_and_controller_test);
-  RUN_TEST(test_circle_while_working_stops_at_next_hook);
+  // permission prompts
+  RUN_TEST(test_permission_is_parked_then_allowed_with_cross);
+  RUN_TEST(test_triangle_denies_a_permission);
+  RUN_TEST(test_r2_cross_is_always_allow);
+  RUN_TEST(test_arrows_move_the_underline_and_cross_presses_it);
+  RUN_TEST(test_prompt_without_a_suggestion_offers_only_yes_and_no);
+  RUN_TEST(test_always_on_a_file_write_is_edits_for_the_session);
+  RUN_TEST(test_prompts_from_several_machines_are_answered_oldest_first);
+  RUN_TEST(test_l1_r1_flip_between_waiting_prompts);
+  RUN_TEST(test_cross_on_home_opens_this_sessions_prompt_first);
+  RUN_TEST(test_full_prompt_table_answers_the_extra_prompt_at_once);
+  RUN_TEST(test_timeout_answers_empty_so_the_terminal_asks);
+  RUN_TEST(test_each_prompt_times_out_on_its_own_deadline);
+  RUN_TEST(test_prompt_timeout_survives_uptime_wraparound);
+  RUN_TEST(test_client_hangup_clears_the_prompt_without_a_reply);
+  // AskUserQuestion
+  RUN_TEST(test_question_picker_answers_two_questions);
+  RUN_TEST(test_multi_select_sends_only_with_something_chosen);
+  RUN_TEST(test_triangle_declines_a_question);
+  RUN_TEST(test_question_without_questions_is_not_parked);
+  RUN_TEST(test_decide_endpoint_ignores_non_decisions);
+  // button grammar
+  RUN_TEST(test_circle_is_back_on_every_screen);
+  RUN_TEST(test_ps_opens_the_menu_from_every_screen);
+  RUN_TEST(test_ps_menu_lists_sessions_then_apps);
+  RUN_TEST(test_menu_cursor_moves_wraps_and_remembers_the_session);
+  RUN_TEST(test_menu_survives_a_session_ending_under_the_cursor);
+  RUN_TEST(test_controller_test_keeps_every_button_but_ps);
+  RUN_TEST(test_unused_buttons_do_nothing_anywhere);
+  RUN_TEST(test_ps_backs_out_of_a_prompt_and_cross_reopens_it);
+  RUN_TEST(test_circle_on_a_prompt_is_back_and_it_keeps_waiting);
+  RUN_TEST(test_a_new_prompt_interrupts_the_menu_and_apps);
+  RUN_TEST(test_cross_stop_screen_then_cross_stops_at_the_next_hook);
   RUN_TEST(test_stop_on_pre_tool_use_also_denies_the_tool);
-  RUN_TEST(test_new_prompt_cancels_a_pending_stop);
-  RUN_TEST(test_circle_on_a_prompt_is_back);
+  RUN_TEST(test_stop_on_a_permission_request_denies_with_interrupt);
+  RUN_TEST(test_text_only_turn_finishes_before_the_stop_lands);
+  RUN_TEST(test_stop_screen_after_claude_finished_stops_nothing);
   RUN_TEST(test_cross_with_nothing_to_do_shows_a_hint);
-  RUN_TEST(test_ps_leaves_prompt_unanswered);
+  RUN_TEST(test_hint_shows_for_a_moment_then_clears);
+  RUN_TEST(test_hint_shows_across_uptime_wraparound);
+  // wait for me + quick replies
   RUN_TEST(test_stop_finishes_normally_unless_waiting);
-  RUN_TEST(test_square_waits_and_quick_reply_continues);
+  RUN_TEST(test_square_waits_and_a_quick_reply_continues);
+  RUN_TEST(test_quick_replies_list_and_their_instructions);
   RUN_TEST(test_thats_all_and_triangle_let_claude_finish);
-  RUN_TEST(test_stop_not_held_while_a_prompt_is_open);
-  RUN_TEST(test_always_on_a_file_write_switches_to_accept_edits);
-  RUN_TEST(test_focus_word_replaces_spinner_word);
-  RUN_TEST(test_focus_creates_unknown_session_and_rejects_bad_input);
-  RUN_TEST(test_quiet_session_stops_pretending);
-  RUN_TEST(test_wifi_setup_screen_and_join);
-  RUN_TEST(test_circle_on_setup_screen);
-  RUN_TEST(test_snake_plays_eats_and_crashes);
+  RUN_TEST(test_circle_on_quick_replies_is_back_and_the_turn_stays_held);
+  RUN_TEST(test_stop_is_not_held_while_a_prompt_is_open);
+  // focus word
+  RUN_TEST(test_focus_word_replaces_the_spinner_word);
+  RUN_TEST(test_focus_word_keeps_only_printable_ascii);
+  RUN_TEST(test_focus_creates_an_unknown_session);
+  // quiet sessions + timers
+  RUN_TEST(test_quiet_session_shows_no_news);
+  RUN_TEST(test_quiet_is_wrap_safe_and_not_fooled_by_an_earlier_now);
+  RUN_TEST(test_elapsed_timer_counts_across_uptime_wraparound);
+  // lightbar + rumble
+  RUN_TEST(test_lightbar_follows_the_focused_session);
+  RUN_TEST(test_rumble_tells_allow_deny_and_stop_apart);
+  // pair controller + power-on window
   RUN_TEST(test_pair_app_searches_only_while_open);
-  RUN_TEST(test_status_page_is_open_and_shallow);
-  RUN_TEST(test_mcp_server_handshake_and_tools);
+  RUN_TEST(test_circle_while_forget_is_armed_leaves_without_forgetting);
+  RUN_TEST(test_leaving_pair_controller_any_way_turns_the_search_off);
   RUN_TEST(test_power_on_pairing_window);
-  RUN_TEST(test_pairing_approve_gives_this_computer_its_own_token);
-  RUN_TEST(test_pairing_no_cooldown_and_expiry);
-  RUN_TEST(test_pairing_computers_app_removes_a_computer);
-  RUN_TEST(test_pairing_full_list_replaces_oldest_and_load);
-  RUN_TEST(test_router_auth_and_errors);
-  RUN_TEST(test_golden_quick_replies);
-  RUN_TEST(test_router_input_and_state_and_screen);
-  RUN_TEST(test_golden_views);
-  RUN_TEST(test_router_wifi_auth);
-  RUN_TEST(test_network_row_and_boot_address);
+  RUN_TEST(test_skipping_the_countdown_keeps_searching_until_time_is_up);
+  RUN_TEST(test_pairing_window_across_uptime_wraparound);
+  // apps
+  RUN_TEST(test_snake_from_the_menu_plays_pauses_and_crashes);
+  RUN_TEST(test_snake_only_moves_while_on_screen);
+  RUN_TEST(test_network_row_is_info_only);
+  // goldens
+  RUN_TEST(test_golden_home_permission_question_menu);
+  RUN_TEST(test_golden_wait_for_me_quick_replies_edits_focus);
   return UNITY_END();
 }

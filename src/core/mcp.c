@@ -93,7 +93,7 @@ static int calling_session(const app_t* app, const char* host, const char* tool)
       const session_t* s = &app->sessions[i];
       if (!s->used || strncmp(s->tool, tool, strlen(s->tool) < strlen(tool) ? strlen(s->tool) : strlen(tool)) || !s->tool[0])
         continue;
-      if (!pass && host[0] && strcmp(s->host, host)) continue;
+      if (!pass && host[0] && strncmp(s->host, host, sizeof(s->host) - 1)) continue;  // stored host is truncated
       if (best < 0 || s->updated_ms > app->sessions[best].updated_ms) best = i;
     }
   }

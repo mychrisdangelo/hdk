@@ -255,9 +255,9 @@ anything else      → {}   (200, empty = no opinion)
   <h2 id="testing">Testing architecture</h2>
   <table>
     <tr><th>Layer</th><th>Tool</th><th>Where</th><th>What</th></tr>
-    <tr><td>Unit</td><td>Unity, <code>pio test -e native</code></td><td>Mac + CI</td><td>reducer tables, hook parsing, reply JSON, router, input edges, fonts</td></tr>
+    <tr><td>Unit</td><td>Unity, <code>pio test -e native</code>: <code>test_app</code> (reducer + screens), <code>test_router</code> (HTTP API, MCP, status page, WiFi setup), <code>test_snake</code>, <code>test_hooks</code>, <code>test_tether</code>, <code>test_jsontrim</code>, <code>test_diag_pad</code>; shared driver <code>test/harness.h</code></td><td>Mac + CI</td><td>button grammar on every screen, prompts, full tables, timers across the 2<sup>32</sup> ms wrap, auth per link, malformed / hostile input, reply JSON</td></tr>
     <tr><td>Golden frames</td><td>Unity + PPM in <code>test/golden/</code></td><td>Mac + CI (+ device via <code>/screen.ppm</code>)</td><td>each view, pixel-exact</td></tr>
-    <tr><td>Integration</td><td>pytest → simulator, params <code>direct</code> · <code>tether</code> · <code>wifi</code> (+ <code>device</code> via <code>TIDBYT_URL</code>)</td><td>Mac + CI</td><td>recorded real hook payloads, parking, timeouts, two parked sessions, hang-up, 413, trimming, token gating, <code>tb.py connect</code></td></tr>
+    <tr><td>Integration</td><td>pytest → simulator, params <code>direct</code> · <code>tether</code> · <code>wifi</code> (+ <code>device</code> via <code>TIDBYT_URL</code>)</td><td>Mac + CI</td><td>recorded real hook payloads, parking, timeouts, two parked sessions, hang-up, 413, trimming, token gating, MCP, a full prompt table, the exact <code>curl</code> hook commands <code>tb.py</code> writes, <code>tb.py connect</code>, <code>repoint.py</code></td></tr>
     <tr><td>End-to-end</td><td><code>claude -p</code> + hooks → sim</td><td>Mac</td><td>Claude Code actually obeys our replies</td></tr>
     <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + same pytest vs device IP</td><td>USB Tidbyt</td><td>boot, heap trend, WiFi+BT coexistence, latency</td></tr>
   </table>

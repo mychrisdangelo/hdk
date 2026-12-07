@@ -243,9 +243,9 @@
   <h2>Testing pyramid</h2>
   <table>
     <tr><th>layer</th><th>tool</th><th>proves</th></tr>
-    <tr><td>Unit</td><td>Unity · <code>pio test -e native</code></td><td>reducer, parsing, reply JSON, input</td></tr>
+    <tr><td>Unit</td><td>Unity · <code>pio test -e native</code></td><td>reducer, every button on every screen, parsing, reply JSON, router auth, timers across wraparound</td></tr>
     <tr><td>Golden frames</td><td>PPM snapshots</td><td>every screen, pixel-exact (on hardware too, via <code>/screen.ppm</code>)</td></tr>
-    <tr><td>Integration</td><td>pytest → simulator (direct · tether · wifi) and the device</td><td>real recorded hook payloads, parking, timeouts, token gating, 413</td></tr>
+    <tr><td>Integration</td><td>pytest → simulator (direct · tether · wifi) and the device</td><td>real recorded hook payloads, parking, timeouts, token gating, 413, MCP, the hook commands themselves</td></tr>
     <tr><td>End-to-end</td><td><code>claude -p</code> → sim</td><td>Claude Code obeys our answers</td></tr>
     <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + pytest</td><td>boot, heap, radio coexistence</td></tr>
   </table>

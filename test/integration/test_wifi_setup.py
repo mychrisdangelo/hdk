@@ -53,6 +53,8 @@ def test_setup_network_reaches_nothing_else(setup_sim):
     assert call(setup + "/api/v1/state")[0] == 403
     assert call(setup + "/hooks", "POST", {"hook_event_name": "Stop"})[0] == 403
     assert call(setup + "/api/v1/input", "POST", {"button": "cross"})[0] == 403
+    assert call(setup + "/mcp", "POST", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[0] == 403
+    assert call(setup + "/status")[0] == 403  # the LAN status page (sessions, hosts) isn't on the setup network
 
 
 def test_lan_cannot_change_wifi_even_with_token(setup_sim):
