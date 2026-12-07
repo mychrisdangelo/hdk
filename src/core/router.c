@@ -11,6 +11,8 @@
 #include "core/setup_page.h"
 
 #include <cJSON.h>
+
+#include "core/jsontrim.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,7 +79,7 @@ static void handle_hook(app_t* app, const http_req_t* req, bool decide, uint32_t
 }
 
 static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
-  cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+  cJSON* root = json_parse_bounded(req->body, req->body_len);
   const cJSON* b = cJSON_GetObjectItemCaseSensitive(root, "button");
   uint32_t bit = router_button_from_name(cJSON_IsString(b) ? b->valuestring : NULL);
   uint32_t held = bit;
@@ -101,7 +103,7 @@ static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_lis
 // `tb.py display --order brg` (USB). "brg" = the wires get (blue, red, green) of each pixel.
 static void handle_display(app_t* app, const http_req_t* req, bool post, fx_list_t* fx) {
   if (post) {
-    cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+    cJSON* root = json_parse_bounded(req->body, req->body_len);
     const cJSON* v = cJSON_GetObjectItemCaseSensitive(root, "order");
     int k = -1;
     for (int i = 0; cJSON_IsString(v) && i < DISPLAY_ORDER_COUNT; i++)
@@ -121,7 +123,7 @@ static void handle_display(app_t* app, const http_req_t* req, bool post, fx_list
 }
 
 static void handle_focus(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
-  cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+  cJSON* root = json_parse_bounded(req->body, req->body_len);
   const cJSON* id = cJSON_GetObjectItemCaseSensitive(root, "session_id");
   const cJSON* label = cJSON_GetObjectItemCaseSensitive(root, "label");
   if (!cJSON_IsString(id) || !id->valuestring[0] || !cJSON_IsString(label)) {
@@ -146,7 +148,7 @@ static void handle_focus(app_t* app, const http_req_t* req, uint32_t now, fx_lis
 
 // POST /api/v1/wifi {"ssid": "...", "password": "..."} — setup network or USB only. Never logs the password.
 static void handle_wifi_join(app_t* app, const http_req_t* req, fx_list_t* fx) {
-  cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+  cJSON* root = json_parse_bounded(req->body, req->body_len);
   const cJSON* ssid = cJSON_GetObjectItemCaseSensitive(root, "ssid");
   const cJSON* pw = cJSON_GetObjectItemCaseSensitive(root, "password");
   size_t sl = cJSON_IsString(ssid) ? strlen(ssid->valuestring) : 0;
@@ -208,7 +210,7 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   }
   // Pairing (no token: this is how a computer gets one). Never from the setup network.
   if (!strcmp(req->path, "/api/v1/pair") && post && !req->setup_link) {
-    cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+    cJSON* root = json_parse_bounded(req->body, req->body_len);
     const char* name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "name"));
     char out[160];
     int st = pair_start(app, name ? name : (req->host ? req->host : ""), now, out, sizeof(out));

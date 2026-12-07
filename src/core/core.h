@@ -27,3 +27,9 @@
 #include "core/fx.h"
 #include "core/pairing.h"
 #include "core/router.h"
+
+// The owning task's stack, in bytes. Device: the shell task (platform/esp32/shell.c). The simulator runs every core
+// call on a stack exactly this big with a guard page under it (src/host/core_stack.c), so a path that would overflow
+// the device crashes the sim in tests too; `python3 tools/tb.py stack` estimates the device's worst static path.
+// 8 KB overflowed on hooks (router + log printf); watch stack_free_shell in /api/v1/health.
+#define SHELL_STACK_BYTES 10240

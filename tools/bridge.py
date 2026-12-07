@@ -113,7 +113,9 @@ class Bridge:
             return body
         try:
             doc = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):  # not JSON, or nested past Python's limit: the device answers 400
+            return body
+        if not isinstance(doc, dict):  # e.g. a bare array: not a hook; pass it through, the device answers 400
             return body
 
         def walk(v):
@@ -127,7 +129,11 @@ class Bridge:
 
         if doc.get("tool_name") == "AskUserQuestion":
             return body  # echoed back verbatim in the answer: never alter it
-        out = json.dumps(walk(doc), separators=(",", ":")).encode()
+        try:
+            out = json.dumps(walk(doc), separators=(",", ":")).encode()
+        except RecursionError:
+            log.warning("hook nested too deep to trim (%d bytes): sent as is", len(body))
+            return body
         if len(out) < len(body):
             self.stats["compacted_bytes"] += len(body) - len(out)
             log.info("trimmed hook %d → %d bytes", len(body), len(out))

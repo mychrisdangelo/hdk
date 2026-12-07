@@ -25,3 +25,18 @@ bool hook_body_is_verbatim(const char* buf, size_t len);
 
 // The transports' entry point: trims unless hook_body_is_verbatim(). Returns the new length.
 size_t hook_body_compact(char* buf, size_t len, size_t max_field, jsontrim_stats_t* stats);
+
+// ---- nesting depth (stack safety)
+// cJSON parses recursively: every [ or { level costs a parse_value + parse_array/parse_object frame on the shell
+// task's 10 KB stack (~100-150 bytes per level). Its own limit (CJSON_NESTING_LIMIT 1000) is far past what that
+// stack holds: a hook nested ~45 deep, or `[[[[…` to the unauthenticated POST /api/v1/pair, overflowed it (found by
+// the sim's device-sized core stack). Every body the core parses goes through json_parse_bounded(): deeper than
+// JSON_MAX_DEPTH = NULL (callers already answer 400 "invalid JSON"). Real Claude Code hooks nest ~6 deep.
+#define JSON_MAX_DEPTH 24
+
+// Deepest [ / { nesting in buf (brackets inside strings don't count). Iterative: safe on any input.
+int json_max_depth(const char* buf, size_t len);
+
+typedef struct cJSON cJSON;
+// cJSON_ParseWithLength, or NULL (logged) when the text nests deeper than JSON_MAX_DEPTH. buf NULL = "".
+cJSON* json_parse_bounded(const char* buf, size_t len);

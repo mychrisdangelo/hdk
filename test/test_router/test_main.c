@@ -70,6 +70,25 @@ static void test_dev_sim_without_a_token_is_open(void) {
 
 // ================================================================ errors: bad input never crashes or parks
 
+// cJSON recurses per [ / { level; on the shell task's 10 KB stack ~45 levels overflowed (found by the sim's
+// device-sized core stack). Deeper than JSON_MAX_DEPTH is refused before parsing, on every endpoint that parses.
+static void test_deeply_nested_bodies_are_refused_before_parsing(void) {
+  static char deep[2 * 400 + 64];
+  char* p = deep + sprintf(deep, "{\"hook_event_name\":\"Stop\",\"session_id\":\"s\",\"x\":");
+  for (int i = 0; i < 300; i++) *p++ = '[';
+  for (int i = 0; i < 300; i++) *p++ = ']';
+  strcpy(p, "}");
+  TEST_ASSERT_EQUAL_INT(400, status_of(post_json("/hooks", deep, "mac-a")));
+  TEST_ASSERT_EQUAL_INT(400, status_of(post_json("/hooks/decide", deep, "mac-a")));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request_trusted("POST", "/api/v1/input", deep)));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request_trusted("POST", "/api/v1/focus", deep)));
+  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
+  // within the limit it's an ordinary hook
+  TEST_ASSERT_EQUAL_INT(200, status_of(post_json("/hooks", "{\"hook_event_name\":\"Stop\",\"session_id\":\"s\","
+                                                 "\"x\":[[[[[[[[[[]]]]]]]]]]}", "mac-a")));
+  TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
+}
+
 static void test_malformed_hook_bodies_are_400(void) {
   static const char* const bodies[] = {
       "garbage", "", "[]", "\"str\"", "{}", "{\"hook_event_name\":42,\"session_id\":\"s\"}",
@@ -403,6 +422,7 @@ int main(void) {
   RUN_TEST(test_dev_sim_without_a_token_is_open);
   // errors
   RUN_TEST(test_malformed_hook_bodies_are_400);
+  RUN_TEST(test_deeply_nested_bodies_are_refused_before_parsing);
   RUN_TEST(test_hook_body_is_read_only_up_to_its_length);
   RUN_TEST(test_unknown_paths_and_methods_are_404);
   RUN_TEST(test_input_rejects_unknown_buttons_and_ignores_bad_holds);

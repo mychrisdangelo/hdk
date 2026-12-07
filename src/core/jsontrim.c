@@ -1,5 +1,6 @@
 #include "core/jsontrim.h"
 
+#include <cJSON.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -97,4 +98,37 @@ size_t hook_body_compact(char* buf, size_t len, size_t max_field, jsontrim_stats
   if (st.strings_trimmed) LOG_I(TAG, "trimmed %u string(s): %u -> %u bytes", (unsigned)st.strings_trimmed, (unsigned)len, (unsigned)n);
   if (stats) *stats = st;
   return n;
+}
+
+int json_max_depth(const char* buf, size_t len) {
+  int d = 0, max = 0;
+  bool in_str = false;
+  for (size_t i = 0; buf && i < len; i++) {
+    char c = buf[i];
+    if (in_str) {
+      if (c == '\\') i++;  // skip the escaped character (\" doesn't end the string)
+      else if (c == '"') in_str = false;
+    } else if (c == '"') {
+      in_str = true;
+    } else if (c == '[' || c == '{') {
+      if (++d > max) max = d;
+    } else if ((c == ']' || c == '}') && d > 0) {
+      d--;
+    }
+  }
+  return max;
+}
+
+cJSON* json_parse_bounded(const char* buf, size_t len) {
+  if (!buf) {
+    buf = "";
+    len = 0;
+  }
+  int d = json_max_depth(buf, len);
+  if (d > JSON_MAX_DEPTH) {
+    LOG_W(TAG, "JSON nested %d deep (> %d): refused before parsing (cJSON recursion would overflow the stack)", d,
+          JSON_MAX_DEPTH);
+    return NULL;
+  }
+  return cJSON_ParseWithLength(buf, len);
 }

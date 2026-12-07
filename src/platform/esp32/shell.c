@@ -447,7 +447,7 @@ int shell_start(const char* token, const char* transport_label) {
   frame_dedupe_reset(&s_shown);
   // Above httpd (prio 5, also core 1): rendering + the reducer are short; a large hook body being read/trimmed by
   // httpd must not delay a frame.
-  if (xTaskCreatePinnedToCore(shell_task, "shell", 10240, NULL, 6, NULL, 1)  /* 8 KB overflowed on hooks (router + log printf); watch stack_free_shell */ != pdPASS) {
+  if (xTaskCreatePinnedToCore(shell_task, "shell", SHELL_STACK_BYTES, NULL, 6, NULL, 1) != pdPASS) {
     ESP_LOGE(TAG, "failed to start shell task");
     return 1;
   }
