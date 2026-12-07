@@ -106,7 +106,14 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
   bool working = s->status == SESS_THINKING || s->status == SESS_TOOL || s->status == SESS_NEEDS_YOU;
 
   // row 0: spinner / state
-  if (working) {
+  if (app_session_quiet(s, now)) {  // working, but nothing heard for minutes: don't fake a live spinner
+    glyph_draw(fb, 0, 0, GLYPH_SPARK, C_FAINT);
+    char ago[24];
+    fmt_elapsed(now - s->updated_ms, ago, sizeof(ago));
+    int aw = text_width(ago);
+    text_draw(fb, 64 - aw, 0, ago, C_DIM);
+    text_draw_clip(fb, 7, 0, "NO NEWS", C_DIM, 7, 62 - aw);
+  } else if (working) {
     rgb_t sc = s->status == SESS_NEEDS_YOU ? C_MAGENTA : C_ORANGE;
     glyph_draw(fb, 0, 0, s->status == SESS_NEEDS_YOU ? GLYPH_BANG : GLYPH_SPARK, (now / 300) % 2 ? rgb_dim(sc, 55) : sc);
     char el[16];
@@ -176,7 +183,7 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
   if (s->wait_for_me) glyph_draw(fb, 59, 24, GLYPH_SQUARE, C_PINK);
 
   // "esc to interrupt" → "○ STOP" while working, when there's room (like the terminal footer)
-  if (working && !s->stop_requested) {
+  if (working && !s->stop_requested && !app_session_quiet(s, now)) {
     int hx = 64 - 21 - (s->wait_for_me ? 7 : 0);
     bool room = true;
     if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
@@ -308,6 +315,7 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       bool needs = session_needs_you(app, items[i].session);
       g = needs ? GLYPH_BANG : s->status == SESS_DONE ? GLYPH_CHECK : s->status == SESS_IDLE ? GLYPH_CHEVRON : GLYPH_SPARK;
       gc = needs ? C_MAGENTA : s->status == SESS_DONE ? C_GREEN : s->status == SESS_IDLE ? C_DIM : C_ORANGE;
+      if (!needs && app_session_quiet(s, now)) gc = C_FAINT;  // no news for minutes
       if (s->focus[0]) snprintf(label, sizeof(label), "%s - %s @ %s", s->focus, s->project[0] ? s->project : "?", s->host);
       else snprintf(label, sizeof(label), "%s @ %s", s->project[0] ? s->project : "?", s->host);
     }

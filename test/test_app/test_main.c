@@ -443,6 +443,17 @@ static void test_focus_creates_unknown_session_and_rejects_bad_input(void) {
   TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
 }
 
+static void test_quiet_session_stops_pretending(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  TEST_ASSERT_FALSE(app_session_quiet(&app.sessions[0], now + 60000));
+  TEST_ASSERT_TRUE(app_session_quiet(&app.sessions[0], now + APP_QUIET_MS + 1));
+  fb_t fb;
+  app_render(&app, &fb, now + 5 * 60000);  // 5 minutes of silence
+  golden_check(&fb, "claude_home_quiet");
+  post("/hooks/decide", "permission_request_bash", "mac-a");  // waiting on you is not "quiet"
+  TEST_ASSERT_FALSE(app_session_quiet(&app.sessions[0], now + 10 * 60000));
+}
+
 // ---------------------------------------------------------------- router
 
 static void test_router_auth_and_errors(void) {
@@ -610,6 +621,7 @@ int main(void) {
   RUN_TEST(test_always_on_a_file_write_switches_to_accept_edits);
   RUN_TEST(test_focus_word_replaces_spinner_word);
   RUN_TEST(test_focus_creates_unknown_session_and_rejects_bad_input);
+  RUN_TEST(test_quiet_session_stops_pretending);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);

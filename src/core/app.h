@@ -12,6 +12,9 @@
 #define APP_MAX_PENDING 8
 #define APP_VERSION "0.4.0-wifi"
 #define APP_DEFAULT_DECIDE_TIMEOUT_MS 240000u  // < hook timeout (300s) so we always answer first
+// A working session with no hook for this long may be gone (bridge stopped, WiFi dropped, laptop asleep) or
+// just busy in one long step: the screen says "NO NEWS" instead of pretending it's still spinning.
+#define APP_QUIET_MS 180000u
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_FOCUS_MAX 16
@@ -141,6 +144,8 @@ bool app_always_is_accept_edits(const pending_t* p);
 // Set (or clear, with "") the focus word of a session, found by Claude Code session_id on any machine;
 // creates the session if the device hasn't seen it yet. Returns the session index, or -1.
 int app_set_focus(app_t* app, const char* host, const char* session_id, const char* label, uint32_t now);
+
+bool app_session_quiet(const session_t* s, uint32_t now);  // working, but no hook for APP_QUIET_MS
 
 int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps, then NETWORK (if any)
 // Shell → app: WiFi state changed (state "off"/"joining"/"up", ip "" unless up). Logs transitions.

@@ -249,6 +249,10 @@ static const quick_reply_t QUICK_REPLIES[] = {
 };
 #define N_QUICK_REPLIES ((int)(sizeof(QUICK_REPLIES) / sizeof(QUICK_REPLIES[0])))
 
+bool app_session_quiet(const session_t* s, uint32_t now) {
+  return s->used && (s->status == SESS_THINKING || s->status == SESS_TOOL) && now - s->updated_ms > APP_QUIET_MS;
+}
+
 int app_set_focus(app_t* app, const char* host, const char* session_id, const char* label, uint32_t now) {
   if (!session_id || !session_id[0]) return -1;
   int si = -1;
