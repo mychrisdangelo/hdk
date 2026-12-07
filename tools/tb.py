@@ -27,6 +27,7 @@ Override the serial port with TIDBYT_PORT=/dev/cu.xxx.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import datetime as dt
 import glob
 import logging
@@ -295,11 +296,62 @@ def cmd_ip(a: argparse.Namespace) -> None:
     sys.exit(1)
 
 
-def cmd_backup(_: argparse.Namespace) -> None:
+def chip_mac(port: str) -> str:
+    """Read the ESP32's MAC (names the backup so units never mix up)."""
+    out = subprocess.run(["esptool.py", "--port", port, "read_mac"], cwd=ROOT, capture_output=True, text=True).stdout
+    m = re.search(r"MAC: ([0-9a-f:]{17})", out)
+    return m.group(1).replace(":", "") if m else "unknown"
+
+
+def cmd_backup(a: argparse.Namespace) -> None:
+    """Full 8MB flash backup, read in verified chunks so a flaky USB link only costs one chunk.
+
+    Chunks are kept in backups/.partial-<mac>/ between runs: re-running resumes. esptool checks each
+    chunk's MD5 against the chip, so a chunk on disk is a good chunk."""
     BACKUP_DIR.mkdir(exist_ok=True)
-    out = BACKUP_DIR / f"flash-{dt.datetime.now():%Y%m%d-%H%M%S}.bin"
-    run(["esptool.py", "--port", find_port(), "--baud", "921600", "read_flash", "0", "0x800000", str(out)])
-    log.info("backup written: %s (%d bytes). NOTE: contains device WiFi creds/keys — never commit.", out, out.stat().st_size)
+    port = find_port()
+    mac = chip_mac(port)
+    log.info("backing up unit %s on %s (chunk %dKB, baud %d)", mac, port, a.chunk // 1024, a.baud)
+    part_dir = BACKUP_DIR / f".partial-{mac}"
+    part_dir.mkdir(exist_ok=True)
+    total, n_chunks = 0x800000, 0x800000 // a.chunk
+    t0 = time.time()
+    for i in range(n_chunks):
+        f = part_dir / f"{i:03d}.bin"
+        if f.exists() and f.stat().st_size == a.chunk:
+            continue
+        for attempt in range(1, a.retries + 1):
+            baud = a.baud if attempt < 3 else 115200  # slow down after repeated failures
+            port = find_port()  # the USB device may have re-enumerated
+            tmp = f.with_suffix(".tmp")
+            rc = subprocess.call(["esptool.py", "--port", port, "--baud", str(baud), "read_flash",
+                                  hex(i * a.chunk), hex(a.chunk), str(tmp)], cwd=ROOT,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if rc == 0 and tmp.exists() and tmp.stat().st_size == a.chunk:
+                tmp.rename(f)
+                done = sum(1 for x in part_dir.glob("*.bin"))
+                log.info("chunk %d/%d ok (0x%06x, baud %d, try %d) — %d%% after %.0fs", i + 1, n_chunks,
+                         i * a.chunk, baud, attempt, done * 100 // n_chunks, time.time() - t0)
+                break
+            tmp.unlink(missing_ok=True)
+            log.warning("chunk %d/%d failed (rc %d, try %d/%d); retrying in 2s", i + 1, n_chunks, rc, attempt, a.retries)
+            time.sleep(2)
+        else:
+            log.error("chunk %d failed %d times; progress kept in %s — re-run to resume", i + 1, a.retries, part_dir)
+            sys.exit(1)
+    out = BACKUP_DIR / f"{a.name or 'flash'}-{mac}-{dt.datetime.now():%Y%m%d-%H%M%S}.bin"
+    with open(out, "wb") as w:
+        for i in range(n_chunks):
+            w.write((part_dir / f"{i:03d}.bin").read_bytes())
+    data = out.read_bytes()
+    if len(data) != total or data.count(0xFF) == total:
+        log.error("backup looks wrong (size %d, blank=%s); keeping chunks in %s", len(data), data.count(0xFF) == total, part_dir)
+        sys.exit(1)
+    for x in part_dir.iterdir():
+        x.unlink()
+    part_dir.rmdir()
+    log.info("backup written: %s (%d bytes, sha256 %s). Contains device WiFi creds/keys — never commit.",
+             out, len(data), hashlib.sha256(data).hexdigest()[:16])
 
 
 def cmd_restore(a: argparse.Namespace) -> None:
@@ -637,7 +689,12 @@ def main() -> None:
     m = sub.add_parser("monitor"); m.add_argument("--seconds", type=float, default=15)
     m.add_argument("--no-reset", action="store_true"); m.add_argument("--grep"); m.set_defaults(fn=cmd_monitor)
     i = sub.add_parser("ip"); i.add_argument("--seconds", type=float, default=20); i.set_defaults(fn=cmd_ip)
-    sub.add_parser("backup").set_defaults(fn=cmd_backup)
+    b = sub.add_parser("backup", help="full flash backup (chunked, resumable, verified)")
+    b.add_argument("--name", help="label for the file, e.g. stock-factory2")
+    b.add_argument("--baud", type=int, default=230400)
+    b.add_argument("--chunk", type=lambda v: int(v, 0), default=0x40000)
+    b.add_argument("--retries", type=int, default=6)
+    b.set_defaults(fn=cmd_backup)
     r = sub.add_parser("restore"); r.add_argument("--image", required=True)
     r.add_argument("--yes", action="store_true"); r.set_defaults(fn=cmd_restore)
     t = sub.add_parser("test"); t.add_argument("suite", nargs="?", default="all",
