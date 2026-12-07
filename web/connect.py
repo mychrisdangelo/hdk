@@ -15,7 +15,7 @@ computer saw AND the key the Tidbyt has, so a machine in the middle can't make t
   … | python3 - --status              (what is installed here, read-only)
   … | python3 - --remove --yes        (disconnect)
 """
-import argparse, base64, difflib, hashlib, http.client, json, os, re, secrets, shlex, shutil, socket, ssl, sys, tempfile, time
+import argparse, base64, difflib, hashlib, hmac, http.client, json, os, re, secrets, shlex, shutil, socket, ssl, sys, tempfile, time
 import urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
@@ -216,12 +216,67 @@ def pair_code(pin, nc, nd):
     return f"{int.from_bytes(d[:4], 'big') % 10000:04d}"
 
 
-def pair_pinned(base, name, wait=75, say=print):
+CODE_WAIT = 120  # seconds to wait for the code shown on the Tidbyt (typed, or written to the code file)
+
+
+def read_tidbyt_code(code_file=None, wait=CODE_WAIT, say=print):
+    """The 4 digits the TIDBYT shows, from the person, never from the network. In order:
+      --code-file PATH   poll that file (written by whoever reads the Tidbyt's screen)
+      a terminal         ask on /dev/tty (stdin is this script itself in `curl … | python3 -`)
+      neither            (Claude Code's Bash tool) make a private dir, print `ENTER CODE <path>`, poll <path>
+    Returns the 4 digits, or None on timeout."""
+    def poll(path):
+        end = time.time() + wait
+        while time.time() < end:
+            try:
+                txt = Path(path).read_text().strip()
+            except OSError:
+                txt = ""
+            if re.fullmatch(r"\d{4}", txt):
+                return txt
+            if txt and len(txt) >= 4:
+                log("the code file holds something that isn't 4 digits; waiting for 4 digits")
+            time.sleep(0.3)
+        return None
+
+    if code_file:
+        log(f"waiting up to {wait} s for the Tidbyt's code in {code_file}")
+        return poll(code_file)
+    try:
+        tty = open("/dev/tty", "r+")
+    except OSError:
+        tty = None
+    if tty:
+        with tty:
+            for _ in range(3):
+                tty.write("Type the 4-digit code the TIDBYT shows (look at its screen), then Enter: ")
+                tty.flush()
+                txt = tty.readline().strip()
+                if re.fullmatch(r"\d{4}", txt):
+                    return txt
+                tty.write("  that's not 4 digits.\n")
+        return None
+    d = tempfile.mkdtemp(prefix="tidbyt-code-")  # mode 700: only this user can write the answer
+    path = os.path.join(d, "code")
+    try:
+        say(f"ENTER CODE {path}")
+        say("(Ask the person: \"What 4-digit code does the Tidbyt show?\" and write their answer to that file. "
+            "Never guess it.)")
+        sys.stdout.flush()
+        return poll(path)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def pair_pinned(base, name, wait=75, say=print, code_file=None):
     """Pair over HTTPS, binding the code to the key this computer sees. Returns (token, pin). Never prints the token.
       1. learn the key (any key, for now) from the TLS handshake
       2. commit to a random nonce nc (send only its SHA-256), get the Tidbyt's nonce nd
-      3. reveal nc; both ends compute the code from (the key each one has / saw, nc, nd)
-      4. you compare the codes and press ✕; the token comes back over a connection with the same key."""
+      3. reveal nc; the TIDBYT computes the code from ITS key + nc + nd and shows it; this computer computes it from
+         the key IT saw (and doesn't show it)
+      4. the person reads the code off the Tidbyt into this computer: equal → the key we saw is the Tidbyt's.
+         Different → someone in between presented their own key: stop, send nothing, write nothing.
+      5. only then wait for ✕ and take the token, over a connection with that same key."""
     st, data, pin = pinned_request(base + "/api/v1/health", None)
     if st != 200:
         raise OSError(f"health over HTTPS: HTTP {st}")
@@ -232,21 +287,37 @@ def pair_pinned(base, name, wait=75, say=print):
     if st != 202:
         sys.exit(f"[tidbyt-connect] the Tidbyt refused to pair: HTTP {st} {data.decode(errors='replace')[:160]}")
     r = json.loads(data)
-    pid, nd = r["pair_id"], r["nonce"]
-    if not re.fullmatch(r"[0-9a-f]{32}", nd or ""):
-        sys.exit("[tidbyt-connect] the Tidbyt's nonce is malformed: not pairing")
-    code = pair_code(pin, nc, nd)
+    pid, nd = r.get("pair_id", ""), r.get("nonce", "")
+    if not re.fullmatch(r"[0-9a-f]{16}", pid) or not re.fullmatch(r"[0-9a-f]{32}", nd):
+        sys.exit("[tidbyt-connect] the Tidbyt's answer is malformed: not pairing")
+    mine = pair_code(pin, nc, nd)  # never printed: the person must bring the Tidbyt's code here, not the other way
     st, data, _ = pinned_request(f"{base}/api/v1/pair/{pid}", pin, "POST", json.dumps({"reveal": nc}).encode(), hdr)
     if st != 200:
         sys.exit(f"[tidbyt-connect] pairing failed at the reveal: HTTP {st} {data.decode(errors='replace')[:160]}")
-    theirs = json.loads(data).get("code")
-    if theirs != code:  # the Tidbyt (or whatever answered) has a different key than the one we see
-        sys.exit("[tidbyt-connect] STOP: the code the Tidbyt computed doesn't match this computer's. Something between "
-                 "this computer and the Tidbyt is presenting its own key. Press ○ on the Tidbyt; nothing was written.")
-    say(f"\nThe Tidbyt shows: CONNECT {name.upper()}?  CODE {code}  (TLS)\n"
-        f"If the code on the Tidbyt is {code}, press {r.get('yes', '✕')} on the controller ({r.get('no', '○')} refuses). "
-        f"If it is different, press {r.get('no', '○')}. Waiting up to {r.get('expires_s', 60)} s…\n")
-    log(f"pairing over HTTPS; the Tidbyt's key pin is {pin} (the code is bound to it)")
+
+    def withdraw(why):
+        try:
+            pinned_request(f"{base}/api/v1/pair/{pid}", pin, "DELETE", None, hdr, timeout=4)
+        except OSError:
+            pass
+        sys.exit(why)
+
+    yes, no = r.get("yes", "✕"), r.get("no", "○")
+    say(f"\nThe Tidbyt shows: CONNECT {name.upper()}?  CODE ????  (TLS)\n"
+        f"Read the 4-digit CODE off the Tidbyt's screen and give it to this computer. If they match, press {yes} on "
+        f"the controller as well ({no} refuses).\n")
+    log(f"pairing over HTTPS; the key this computer sees has pin {pin}; waiting for the code shown on the Tidbyt")
+    typed = read_tidbyt_code(code_file, say=say)
+    if typed is None:
+        withdraw("[tidbyt-connect] no code from the Tidbyt's screen in time: nothing written. Press "
+                 f"{no} on the Tidbyt and run again.")
+    if not hmac.compare_digest(typed, mine):
+        log("the code from the Tidbyt's screen does NOT match the code for the key this computer sees")
+        withdraw("[tidbyt-connect] STOP: the code on the Tidbyt is not the code this computer expects. Someone may be "
+                 "impersonating your Tidbyt on this network (presenting their own key). Nothing was written and no key "
+                 f"was sent. Press {no} on the Tidbyt. If you mistyped, run again.")
+    log("the Tidbyt's code matches: the key this computer sees is the Tidbyt's own")
+    say(f"Code matches. Press {yes} on the Tidbyt if you haven't. Waiting up to {r.get('expires_s', 60)} s…", )
     end = time.time() + wait
     while time.time() < end:
         try:
@@ -346,6 +417,25 @@ def found_tokens_and_urls(cfg):
                     if t and u and (u.group(1), t.group(1)) not in out:
                         out.append((u.group(1), t.group(1)))
     return out
+
+
+def pinned_hosts(files):
+    """{hostname: pin} for every Tidbyt this computer already reaches over pinned HTTPS (its hooks say so)."""
+    out = {}
+    for f in files:
+        cfg = load(f) or {}
+        for gs in (cfg.get("hooks") or {}).values():
+            for g in gs:
+                for h in g.get("hooks", []):
+                    c = h.get("command", "") if isinstance(h, dict) else ""
+                    m = re.search(r"--pinnedpubkey sha256//([A-Za-z0-9+/=]{44})", c)
+                    u = re.search(r"'?(https://[^ /']+)/hooks", c)
+                    if is_tidbyt(h) and m and u:
+                        out.setdefault(urllib.parse.urlparse(u.group(1)).hostname, m.group(1))
+    return out
+
+
+HTTPS_WAIT = int(os.environ.get("TIDBYT_HTTPS_WAIT", "30"))  # a Tidbyt that just booted starts HTTPS within ~10 s
 
 
 def found_pin(cfg, url):
@@ -474,6 +564,8 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="show the exact changes (diff, key hidden); write nothing, don't pair")
     p.add_argument("--status", action="store_true", help="read-only: list Tidbyt hooks on this computer and check them")
     p.add_argument("--http", action="store_true", help="plain HTTP even if the Tidbyt has HTTPS (not recommended)")
+    p.add_argument("--code-file", help="read the code shown on the Tidbyt from this file (default: ask on the terminal, "
+                                        "or print ENTER CODE <path> and wait for it there)")
     p.add_argument("--home", default=str(Path.home()), help=argparse.SUPPRESS)  # tests
     a = p.parse_args()
     base = a.url.rstrip("/")
@@ -518,6 +610,26 @@ def main():
         sys.exit(f"[tidbyt-connect] {base} is not a Claude Tidbyt that can pair (firmware too old?)")
     log(f"found Claude Tidbyt {health.get('unit') or ''} {health.get('version')} at {base}")
     hb = https_base(base, health) if health.get("pinned_pair") else None
+    known = pinned_hosts(files).get(urllib.parse.urlparse(base).hostname)
+    if known and (a.http or not hb):
+        # This computer already trusts this Tidbyt's key. A Tidbyt that now answers "no HTTPS" over plain HTTP is
+        # either restarting (HTTPS starts a few seconds after boot) or someone pretending: never fall back to HTTP.
+        if a.http:
+            sys.exit("[tidbyt-connect] this computer is connected to that Tidbyt over pinned HTTPS: not going back to "
+                     "plain HTTP. Run --remove first if you really mean it.")
+        end = time.time() + HTTPS_WAIT
+        while not hb and time.time() < end:
+            log("the Tidbyt answers without HTTPS, but this computer has its key: waiting (restarting?)")
+            time.sleep(2)
+            try:
+                health = get(base + "/api/v1/health")
+                hb = https_base(base, health) if health.get("pinned_pair") else None
+            except OSError:
+                pass
+        if not hb:
+            sys.exit("[tidbyt-connect] STOP: this computer knows that Tidbyt's HTTPS key, but whatever answers at "
+                     f"{base} offers no HTTPS. It may still be starting up (try again in a minute), or something on "
+                     "the network is impersonating it. Not falling back to plain HTTP; nothing was sent or written.")
     if hb and not a.http:
         if hb != base:
             log(f"the Tidbyt has HTTPS: using {hb} (hooks pinned to its key)")
@@ -552,7 +664,7 @@ def main():
     pin = None
     if base.startswith("https://"):
         try:
-            token, pin = pair_pinned(base, a.host)
+            token, pin = pair_pinned(base, a.host, code_file=a.code_file)
         except PinMismatch as e:
             sys.exit(f"[tidbyt-connect] STOP: {e}")
         except OSError as e:
@@ -561,7 +673,9 @@ def main():
         token = pair(base, a.host)
     if not get(base + "/api/v1/health", token, pin=pin).get("authed"):
         sys.exit("[tidbyt-connect] the new token was not accepted (removed on the Tidbyt already?)")
-    old = []  # this computer's older keys for the same Tidbyt (e.g. its plain-HTTP connection): retire them
+    # Only now (the code from the Tidbyt's screen matched AND you pressed ✕): this computer's older keys for the same
+    # Tidbyt (e.g. its plain-HTTP connection) are retired, over the verified pinned link.
+    old = []
     host = urllib.parse.urlparse(base).hostname
     for f in files:
         cfg = load(f) or {}

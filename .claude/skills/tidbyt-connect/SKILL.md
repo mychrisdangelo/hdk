@@ -20,8 +20,17 @@ Nothing is installed on the Mac: connecting = HTTP hooks in a Claude Code settin
    - `--pin-ip` writes the current IP instead of `.local` (only with a DHCP reservation; for networks that block mDNS).
    - "does not accept our token" → the device was flashed from another checkout: re-flash with `tb.py flash`.
    - **Pairing (no token on this Mac, or `--pair`):** `tb.py connect --url … --yes` asks the Tidbyt; it shows
-     CONNECT <THIS MAC>? CODE 1234 and tb.py prints the same code. Tell the user to check the code and press ✕ on
-     the controller (○ refuses). The computer gets its own token, written straight into the hooks (never printed).
+     CONNECT <THIS MAC>? CODE 1234. Over HTTPS (current firmware) tb.py does **not** print the code: it prints
+     `ENTER CODE <path>`. Ask the user *"What 4-digit code does the Tidbyt show?"* and write just their answer to
+     that file (`printf 1234 > <path>`), or pass `--code-file PATH` up front. **Never guess or derive the code**
+     (not from logs, the sim, the network): the person reading the Tidbyt's screen is the man-in-the-middle check.
+     Wrong code → tb.py says STOP (someone may be impersonating the Tidbyt), writes nothing and sends no token:
+     relay that, don't retry on your own. The user also presses ✕ on the controller (○ refuses). The computer
+     gets its own token, written straight into the hooks (never printed). Old firmware (plain HTTP) still prints
+     the code on both sides: tell the user to compare it.
+     If this Mac already has the Tidbyt's key pinned and the Tidbyt answers without HTTPS, tb.py waits ~30 s and
+     stops: it never falls back to plain HTTP, and on plain HTTP it only ever tries tokens that already go there
+     in cleartext.
      Remove a computer: Admin page → Remove, or PS → COMPUTERS, △ △. (There is no MCP server any more; connect
      removes a leftover `tidbyt` MCP entry.)
    - **Other computers, no repo:** the Tidbyt's Admin page gives a one-line Terminal command

@@ -18,6 +18,9 @@ int pair_start(app_t* app, const char* name, uint32_t now, char* out, size_t n);
 // nonce blind: the two screens match only by a 1-in-10000 guess, and ○ on the Tidbyt ends the attempt.
 int pair_start_pinned(app_t* app, const char* name, const char* commit, uint32_t now, char* out, size_t n);
 int pair_reveal(app_t* app, const char* id, const char* reveal, uint32_t now, char* out, size_t n);
+// DELETE /api/v1/pair/<pair_id> (HTTPS): the computer withdraws its request (the code it was given didn't match, or
+// it gave up). The CONNECT? screen goes away. 200, or 404 for an unknown / finished request.
+int pair_cancel(app_t* app, const char* id, char* out, size_t n);
 // "tidbyt-pair-v1|<pin>|<nc>|<nd>" → SHA-256 → first 4 bytes big-endian mod 10000, as 4 digits (out: 5 bytes).
 void pair_code_pinned(const char* pin, const char* nc, const char* nd, char out[5]);
 int pair_poll(app_t* app, const char* id, uint32_t now, char* out, size_t n, fx_list_t* fx);

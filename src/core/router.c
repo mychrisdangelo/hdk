@@ -456,8 +456,9 @@ static void handle_tls(app_t* app, const http_req_t* req, bool post, uint32_t no
   reply_json(fx, req->req_id, 200, api_tls_json(app));
 }
 
-// POST /api/v1/tls/rotate {"confirm": "rotate"}: a new key. Every computer's hooks pin the old one and stop working
-// until it re-runs connect (pairing again, on the controller): the page asks first, and so does this API.
+// POST /api/v1/tls/rotate {"confirm": "rotate"}: a new key, and every computer's key revoked. Every computer's hooks
+// pin the old key and stop working until it re-runs connect (pairing again, on the controller): the page asks first,
+// and so does this API.
 static void handle_tls_rotate(app_t* app, const http_req_t* req, fx_list_t* fx) {
   cJSON* root = json_parse_bounded(req->body, req->body_len);
   const char* c = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "confirm"));
@@ -477,9 +478,19 @@ static void handle_tls_rotate(app_t* app, const http_req_t* req, fx_list_t* fx) 
   }
   app->tls.rotating = true;
   fx_tls(fx, TLS_ROTATE, app->tls.https_only);
-  LOG_W(TAG, "req %u: HTTPS key rotation asked (from %s); old pin %.12s…", (unsigned)req->req_id,
-        req->trusted ? "USB" : req->secure ? "HTTPS" : "HTTP", app->tls.pin);
-  reply_json(fx, req->req_id, 202, dup_str("{\"ok\":true,\"rotating\":true}"));
+  // A new key means the old one may have leaked; whoever had it could also have read the computers' keys on those
+  // connections. Every computer pairs again (its pin breaks anyway), so every computer key is revoked now.
+  int n = 0;
+  for (int i = 0; i < APP_MAX_CLIENTS; i++)
+    if (app->clients[i].used) {
+      pair_forget(app, i, fx);
+      n++;
+    }
+  LOG_W(TAG, "req %u: HTTPS key rotation asked (from %s); old pin %.12s…; %d computer key(s) revoked", (unsigned)req->req_id,
+        req->trusted ? "USB" : req->secure ? "HTTPS" : "HTTP", app->tls.pin, n);
+  char out[64];
+  snprintf(out, sizeof(out), "{\"ok\":true,\"rotating\":true,\"revoked\":%d}", n);
+  reply_json(fx, req->req_id, 202, dup_str(out));
 }
 
 void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
@@ -494,6 +505,19 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   // HTTPS ONLY (POST /api/v1/tls): plain HTTP from the LAN carries no key and gets no answer beyond "are you there"
   // and a pointer to https://. USB (trusted) and the setup network are not the LAN and are unaffected.
   const bool plain_lan = !req->trusted && !req->setup_link && !req->secure;
+  if (plain_lan && app->tls.https_only && req->token) {
+    // A computer's key just crossed the WiFi in cleartext: anyone listening has it now. It stops working here; that
+    // computer pairs again over HTTPS (connect). The developer token baked into the firmware can't be revoked: logged.
+    int slot = pair_client_for_token(app, req->token);
+    if (slot >= 0) {
+      LOG_W(TAG, "req %u: computer '%s' sent its key over plain HTTP while HTTPS ONLY is on → key revoked (pair again "
+            "over HTTPS)", (unsigned)req->req_id, app->clients[slot].name);
+      pair_forget(app, slot, fx);
+    } else if (authed) {
+      LOG_W(TAG, "req %u: the firmware's developer token came over plain HTTP while HTTPS ONLY is on (it can't be "
+            "revoked here: re-flash with a new one if this network isn't yours)", (unsigned)req->req_id);
+    }
+  }
   if (plain_lan && app->tls.https_only && !(get && !strcmp(req->path, "/api/v1/health"))) {
     https_only_refuse(app, req, get, fx);
     return;
@@ -554,6 +578,13 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
                        out, sizeof(out));
       cJSON_Delete(root);
     }
+    reply_json(fx, req->req_id, st, dup_str(out));
+    return;
+  }
+  if (!strncmp(req->path, "/api/v1/pair/", 13) && !strcmp(req->method, "DELETE") && !req->setup_link) {
+    char out[96];
+    int st = req->secure ? pair_cancel(app, req->path + 13, out, sizeof(out)) : 400;
+    if (!req->secure) snprintf(out, sizeof(out), "{\"error\":\"pinned pairing needs https://\"}");
     reply_json(fx, req->req_id, st, dup_str(out));
     return;
   }

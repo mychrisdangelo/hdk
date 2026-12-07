@@ -2,10 +2,13 @@
 P-256 key) in front of the sim's --secure-port; connect.py / tb.py pair over it with the code bound to the key, write
 curl --pinnedpubkey hooks that really reach the sim, refuse a machine in the middle, and HTTPS ONLY shuts plain HTTP.
 Nothing here touches a device or the real Claude Code settings (every --home / --dir is a temp dir)."""
+import http.client
+import http.server
 import json
 import os
 import re
 import shlex
+import ssl
 import subprocess
 import sys
 import threading
@@ -92,20 +95,30 @@ def tls_sim(tmp_path):
     s.close()
 
 
-def approve_when_code_shows(s: TlsSim, out: dict, timeout=30):
-    """Like you at the Tidbyt: wait for CONNECT …? to show a code, note it, press ✕."""
+def approve_when_code_shows(s: TlsSim, out: dict, code_file: Path | None = None, timeout=30, press=True, wrong=False):
+    """Like you at the Tidbyt: wait for CONNECT …? to show a code, read it off the screen (the sim's state = the
+    Tidbyt's screen), type it into the computer (code_file), press ✕. wrong=True: you mistype it."""
     def run():
         end = time.time() + timeout
         while time.time() < end:
             c = s.state().get("connect")
             if c and c.get("code"):
                 out["code"], out["pinned"] = c["code"], c["pinned"]
-                s.https("POST", "/api/v1/input", json.dumps({"button": "cross"}).encode())
+                if code_file:
+                    code = f"{(int(c['code']) + 1) % 10000:04d}" if wrong else c["code"]
+                    code_file.write_text(code + "\n")
+                if press:
+                    s.https("POST", "/api/v1/input", json.dumps({"button": "cross"}).encode())
                 return
             time.sleep(0.1)
     t = threading.Thread(target=run)
     t.start()
     return t
+
+
+def own_code_printed(text: str) -> bool:
+    """Did the computer print a code of its own? It must not: the code goes from the Tidbyt's screen to the computer."""
+    return re.search(r"CODE \d{4}", text) is not None
 
 
 def test_front_serves_the_pinned_key_and_curl_checks_it(tls_sim):
@@ -130,14 +143,16 @@ def test_connect_py_pairs_over_https_and_writes_pinned_hooks(tls_sim, tmp_path):
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     seen = {}
-    t = approve_when_code_shows(tls_sim, seen)
+    code_file = tmp_path / "typed-code"
+    t = approve_when_code_shows(tls_sim, seen, code_file)
     # given the plain http:// address, it moves to https:// by itself
     r = subprocess.run([sys.executable, str(script), "--url", tls_sim.http_base, "--home", str(home), "--dir",
-                        str(tmp_path / "cwd"), "--host", "mac-tls", "--yes"], capture_output=True, text=True, timeout=90,
-                       cwd=tmp_path)
+                        str(tmp_path / "cwd"), "--host", "mac-tls", "--yes", "--code-file", str(code_file)],
+                       capture_output=True, text=True, timeout=90, cwd=tmp_path)
     t.join()
     assert r.returncode == 0, r.stdout[-800:] + r.stderr[-800:]
-    assert seen["pinned"] is True and f"CODE {seen['code']}" in r.stdout  # the computer and the Tidbyt agree
+    assert seen["pinned"] is True and "matches" in r.stderr + r.stdout
+    assert not own_code_printed(r.stdout + r.stderr)  # the computer never shows its own code
     cfg = json.loads((home / ".claude" / "settings.json").read_text())
     text = json.dumps(cfg)
     tok = re.search(r"X-Tidbyt-Token: ([0-9a-f]{32})", text).group(1)
@@ -179,13 +194,147 @@ def test_machine_in_the_middle_is_caught(tls_sim, tmp_path):
     script = ROOT / "web" / "connect.py"
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
+    code_file = tmp_path / "typed-code"
+    seen = {}
+    t = approve_when_code_shows(tls_sim, seen, code_file, press=False)  # you type what the REAL Tidbyt shows
     r = subprocess.run([sys.executable, str(script), "--url", f"https://127.0.0.1:{mitm_port}", "--home", str(home),
-                        "--dir", str(tmp_path / "cwd"), "--host", "victim", "--yes"], capture_output=True, text=True, timeout=60)
+                        "--dir", str(tmp_path / "cwd"), "--host", "victim", "--yes", "--code-file", str(code_file)],
+                       capture_output=True, text=True, timeout=60)
+    t.join()
     assert r.returncode != 0 and "STOP" in r.stderr + r.stdout, r.stdout + r.stderr
+    assert "impersonating" in r.stderr + r.stdout
     assert not (home / ".claude" / "settings.json").exists()
-    c = tls_sim.state().get("connect")  # the Tidbyt still waits; its code is not the one the victim computed
-    assert c and c["pinned"] and c["code"]
-    tls_sim.https("POST", "/api/v1/input", json.dumps({"button": "circle"}).encode())  # ○: you say no on the Tidbyt
+    assert tls_sim.state().get("connect") is None  # the computer withdrew its request: CONNECT? is gone
+
+
+class Impostor(http.server.ThreadingHTTPServer):
+    """A smarter machine in the middle: its own TLS key, relays pairing to the real Tidbyt (so the real one shows
+    CONNECT? and a code), but answers the reveal with the code the VICTIM expects (computed from the impostor's own
+    key) and says "approved" with a token of its own. Records every key (X-Tidbyt-Token) and path it is sent."""
+
+    def __init__(self, keys: Path, sim_secure_port: int):
+        self.pin = subprocess.run([sys.executable, str(ROOT / "tools" / "tls_front.py"), "--to", "x:1", "--keys", str(keys),
+                                   "--print-pin"], capture_output=True, text=True, check=True).stdout.strip()
+        self.real = sim_secure_port
+        self.seen_tokens, self.seen = [], []
+        self.nonce = {}
+        super().__init__(("127.0.0.1", 0), ImpostorHandler)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(str(keys / "cert.pem"), str(keys / "key.pem"))
+        self.socket = ctx.wrap_socket(self.socket, server_side=True)
+        self.base = f"https://127.0.0.1:{self.server_address[1]}"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def relay(self, method, path, body):
+        c = http.client.HTTPConnection("127.0.0.1", self.real, timeout=10)  # the sim's "came over TLS" port
+        c.request(method, path, body=body, headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        return r.status, r.read()
+
+
+class ImpostorHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def answer(self, st, data):
+        self.send_response(st)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_any(self):
+        srv: Impostor = self.server
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) or None
+        srv.seen.append((self.command, self.path))
+        if self.headers.get("X-Tidbyt-Token"):
+            srv.seen_tokens.append(self.headers["X-Tidbyt-Token"])
+        if self.path == "/api/v1/health" or self.command == "DELETE":
+            return self.answer(*srv.relay(self.command, self.path, body))
+        if self.path == "/api/v1/pair":
+            st, data = srv.relay("POST", self.path, body)
+            r = json.loads(data)
+            srv.nonce[r["pair_id"]] = r["nonce"]
+            return self.answer(st, data)
+        if self.path.startswith("/api/v1/pair/") and self.command == "POST":
+            pid = self.path.rsplit("/", 1)[1]
+            nc = json.loads(body)["reveal"]
+            srv.relay("POST", self.path, body)  # the real Tidbyt shows ITS code
+            fake = cp.pair_code(srv.pin, nc, srv.nonce[pid])  # what the victim computes for the impostor's key
+            return self.answer(200, json.dumps({"state": "waiting", "code": fake}).encode())
+        if self.path.startswith("/api/v1/pair/"):
+            return self.answer(200, json.dumps({"state": "approved", "token": "e" * 32}).encode())
+        return self.answer(200, b'{"authed":true,"ok":true}')
+
+    do_GET = do_POST = do_DELETE = handle_any
+
+
+def test_impostor_echoing_the_expected_code_cannot_win(tls_sim, tmp_path):
+    """The impostor says the code the victim expects and "approved". The victim's computer never trusts the network
+    for the code: you type what the REAL Tidbyt shows, it doesn't match the impostor's key, so the computer stops
+    before asking for a token: nothing written, its older key (plain-HTTP hooks to the same host) never sent."""
+    imp = Impostor(tmp_path / "imp-keys", tls_sim.sport)
+    try:
+        home = tmp_path / "home"
+        (home / ".claude").mkdir(parents=True)
+        old_token = "0123456789abcdef0123456789abcdef"
+        before = {"hooks": cp.hooks_config("http://127.0.0.1:9", "victim", old_token)}  # same host, plain HTTP
+        settings = home / ".claude" / "settings.json"
+        settings.write_text(json.dumps(before))
+        code_file = tmp_path / "typed-code"
+        seen = {}
+        t = approve_when_code_shows(tls_sim, seen, code_file)  # you type the REAL code and even press ✕
+        r = subprocess.run([sys.executable, str(ROOT / "web" / "connect.py"), "--url", imp.base, "--home", str(home),
+                            "--dir", str(tmp_path / "cwd"), "--host", "victim", "--yes", "--code-file", str(code_file)],
+                           capture_output=True, text=True, timeout=60)
+        t.join()
+        out = r.stdout + r.stderr
+        assert r.returncode != 0 and "STOP" in out and "impersonating" in out, out
+        assert not own_code_printed(out)
+        assert json.loads(settings.read_text()) == before  # nothing written
+        assert old_token not in imp.seen_tokens and imp.seen_tokens == []  # no key sent at all
+        assert not any(m == "GET" and p.startswith("/api/v1/pair/") for m, p in imp.seen)  # never asked for a token
+        assert ("DELETE", imp.seen[-1][1]) == imp.seen[-1]  # it withdrew the request
+    finally:
+        imp.shutdown()
+
+
+def test_wrong_code_aborts_and_withdraws(tls_sim, tmp_path):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    code_file = tmp_path / "typed-code"
+    t = approve_when_code_shows(tls_sim, {}, code_file, press=False, wrong=True)
+    r = subprocess.run([sys.executable, str(ROOT / "web" / "connect.py"), "--url", tls_sim.base, "--home", str(home),
+                        "--dir", str(tmp_path / "cwd"), "--host", "typo", "--yes", "--code-file", str(code_file)],
+                       capture_output=True, text=True, timeout=60)
+    t.join()
+    assert r.returncode != 0 and "STOP" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert not (home / ".claude" / "settings.json").exists()
+    assert tls_sim.state().get("connect") is None
+    assert not any(c["name"] == "typo" for c in json.loads(tls_sim.https("GET", "/api/v1/tls")[1])["computers"])
+
+
+def test_without_a_terminal_it_asks_through_a_file(tls_sim, tmp_path):
+    """What Claude Code sees (no terminal): `ENTER CODE <path>`; it asks you and writes your answer there."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    p = subprocess.Popen([sys.executable, str(ROOT / "web" / "connect.py"), "--url", tls_sim.base, "--home", str(home),
+                          "--dir", str(tmp_path / "cwd"), "--host", "mac-file", "--yes"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)  # no tty
+    try:
+        line = _wait_line(p, "ENTER CODE ")
+        path = Path(line.split("ENTER CODE ", 1)[1].strip())
+        assert oct(path.parent.stat().st_mode & 0o777) == "0o700"
+        c = tls_sim.state()["connect"]
+        path.write_text(c["code"])  # the person read it off the Tidbyt
+        tls_sim.https("POST", "/api/v1/input", json.dumps({"button": "cross"}).encode())
+        rest = p.communicate(timeout=60)[0]
+        assert p.returncode == 0, rest[-800:]
+        assert not path.parent.exists()  # cleaned up
+        assert "--pinnedpubkey" in (home / ".claude" / "settings.json").read_text()
+    finally:
+        if p.poll() is None:
+            p.kill()
 
 
 def test_tb_connect_pairs_pinned_and_reuses_only_with_the_same_key(tls_sim, tmp_path):
@@ -198,14 +347,15 @@ def test_tb_connect_pairs_pinned_and_reuses_only_with_the_same_key(tls_sim, tmp_
                                      "--dir", str(proj), "--host", "mac-tb", *a], cwd=proj, env=env,
                                     capture_output=True, text=True, timeout=90)
     seen = {}
-    t = approve_when_code_shows(tls_sim, seen)
-    r = run("--yes")
+    code_file = tmp_path / "typed-code"
+    t = approve_when_code_shows(tls_sim, seen, code_file)
+    r = run("--yes", "--code-file", str(code_file))
     t.join()
     assert r.returncode == 0, r.stdout[-800:] + r.stderr[-800:]
     path = proj / ".claude" / "settings.local.json"
     text = path.read_text()
     assert f"--pinnedpubkey sha256//{tls_sim.pin}" in text and "https://localhost.:" in text
-    assert seen.get("code") and f"CODE {seen['code']}" in r.stdout
+    assert seen.get("code") and not own_code_printed(r.stdout + r.stderr)
     # again: the hooks' pin still matches the Tidbyt's key → the token is reused, no pairing
     again = run("--yes")
     assert again.returncode == 0 and "reusing it" in again.stderr, again.stderr[-600:]
@@ -258,3 +408,105 @@ def test_hooks_for_https_need_a_pin_and_allow_the_handshake():
                 assert ct == (4 if argv[-1].endswith("/hooks/decide") else 2)  # room for the ESP32's handshake
                 assert argv[-1].startswith("https://claude-tidbyt.local/hooks")
                 assert tb.hook_pin(h) == pin
+
+
+class FakePlainTidbyt(http.server.ThreadingHTTPServer):
+    """Something answering plain HTTP as a Claude Tidbyt WITHOUT HTTPS (a restarting Tidbyt, or someone pretending).
+    Records every key it is sent; accepts only `accept`."""
+
+    def __init__(self, accept=None):
+        self.accept, self.seen_tokens = accept, []
+        super().__init__(("127.0.0.1", 0), FakePlainHandler)
+        self.url = f"http://localhost.:{self.server_address[1]}"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+
+class FakePlainHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        srv: FakePlainTidbyt = self.server
+        tok = self.headers.get("X-Tidbyt-Token")
+        if tok:
+            srv.seen_tokens.append(tok)
+        data = json.dumps({"name": "claude-tidbyt", "version": "fake", "api": 1, "pair": True,
+                           "authed": bool(tok and tok == srv.accept)}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+PIN_X = "X" * 43 + "="
+
+
+def _settings_with(path: Path, *hooks):
+    cfg = {"hooks": {}}
+    for url, host, tok, pin in hooks:
+        for ev, gs in tb.hooks_config(url, host, tok, pin=pin)["hooks"].items():
+            cfg["hooks"].setdefault(ev, []).extend(gs)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(cfg))
+    return cfg
+
+
+def test_tb_never_downgrades_a_pinned_tidbyt_to_plain_http(tmp_path):
+    fake = FakePlainTidbyt()
+    try:
+        home = tmp_path / "home"
+        port = fake.server_address[1]
+        pinned_tok = "a" * 32
+        _settings_with(home / ".claude" / "settings.json", (f"https://localhost.:{port + 1}", "m", pinned_tok, PIN_X))
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        env = {**os.environ, "HOME": str(home), "TIDBYT_TOKEN": "dev-not-sent-either", "TIDBYT_HTTPS_WAIT": "2"}
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "tb.py"), "connect", "--url", fake.url, "--dir",
+                            str(proj), "--host", "m", "--yes"], cwd=proj, env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0 and "STOP" in r.stderr and "Not falling back" in r.stderr, r.stderr[-800:]
+        assert fake.seen_tokens == []
+        assert not (proj / ".claude" / "settings.local.json").exists()
+        h = subprocess.run([sys.executable, str(ROOT / "tools" / "tb.py"), "connect", "--url", fake.url, "--dir",
+                            str(proj), "--host", "m", "--http"], cwd=proj, env=env, capture_output=True, text=True, timeout=60)
+        assert h.returncode != 0 and "not going back to plain HTTP" in h.stderr and fake.seen_tokens == []
+    finally:
+        fake.shutdown()
+
+
+def test_tb_on_plain_http_only_tries_cleartext_tokens_for_that_host(tmp_path):
+    plain_same, plain_other, pinned_other = "1" * 32, "2" * 32, "3" * 32
+    fake = FakePlainTidbyt(accept=plain_same)
+    try:
+        home = tmp_path / "home"
+        port = fake.server_address[1]
+        _settings_with(home / ".claude" / "settings.json",
+                       ("https://192.0.2.7", "m", pinned_other, PIN_X),        # another Tidbyt, pinned HTTPS
+                       ("http://192.0.2.8", "m", plain_other, None),           # another Tidbyt, plain HTTP
+                       (f"http://localhost.:{port}", "m", plain_same, None))   # this one, plain HTTP
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        env = {**os.environ, "HOME": str(home), "TIDBYT_TOKEN": ""}
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "tb.py"), "connect", "--url", fake.url, "--dir",
+                            str(proj), "--host", "m"], cwd=proj, env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0 and "reusing it" in r.stderr, r.stderr[-800:]
+        assert pinned_other not in fake.seen_tokens and plain_other not in fake.seen_tokens
+        assert set(fake.seen_tokens) == {plain_same}  # (sent twice: the check, then the authed health)
+    finally:
+        fake.shutdown()
+
+
+def test_connect_py_never_downgrades_a_pinned_tidbyt(tmp_path):
+    fake = FakePlainTidbyt()
+    try:
+        home = tmp_path / "home"
+        port = fake.server_address[1]
+        before = _settings_with(home / ".claude" / "settings.json", (f"https://localhost.:{port + 1}", "m", "b" * 32, PIN_X))
+        env = {**os.environ, "TIDBYT_HTTPS_WAIT": "2"}
+        r = subprocess.run([sys.executable, str(ROOT / "web" / "connect.py"), "--url", fake.url, "--home", str(home),
+                            "--dir", str(tmp_path / "cwd"), "--host", "m", "--yes"], env=env, capture_output=True,
+                           text=True, timeout=60)
+        assert r.returncode != 0 and "STOP" in r.stderr + r.stdout, r.stdout + r.stderr
+        assert fake.seen_tokens == []
+        assert json.loads((home / ".claude" / "settings.json").read_text()) == before
+    finally:
+        fake.shutdown()

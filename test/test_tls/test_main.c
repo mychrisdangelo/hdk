@@ -237,6 +237,57 @@ static void test_connect_screen_waits_for_the_code(void) {
   TEST_ASSERT_EQUAL_STRING("", app.pair.code);
 }
 
+static void test_the_computer_can_withdraw_its_request(void) {
+  with_key();
+  TEST_ASSERT_EQUAL_INT(202, call("POST", "/api/v1/pair", "{\"name\":\"mac-a\",\"commit\":\"" NC_COMMIT "\"}", NULL, true, false, false));
+  char id[24], path[64];
+  field("pair_id", id, sizeof(id));
+  snprintf(path, sizeof(path), "/api/v1/pair/%s", id);
+  TEST_ASSERT_EQUAL_INT(200, call("POST", path, "{\"reveal\":\"" NC "\"}", NULL, true, false, false));
+  TEST_ASSERT_EQUAL_INT(400, call("DELETE", path, NULL, NULL, false, false, false));  // not over plain HTTP
+  TEST_ASSERT_TRUE(pair_waiting(&app));
+  TEST_ASSERT_EQUAL_INT(404, call("DELETE", "/api/v1/pair/0000000000000000", NULL, NULL, true, false, false));
+  TEST_ASSERT_TRUE(pair_waiting(&app));
+  TEST_ASSERT_EQUAL_INT(200, call("DELETE", path, NULL, NULL, true, false, false));  // the code didn't match
+  TEST_ASSERT_FALSE(pair_waiting(&app));  // CONNECT? is gone: ✕ can't approve it any more
+  press(BTN_CROSS, 0);
+  fx_free(&fx);
+  TEST_ASSERT_EQUAL_INT(0, pair_client_count(&app));
+  TEST_ASSERT_EQUAL_INT(404, call("GET", path, NULL, NULL, true, false, false));
+}
+
+static void test_https_only_revokes_a_key_sent_in_cleartext(void) {
+  with_key();
+  client_t c[2] = {{.used = true, .name = "old-mac", .token = "0123456789abcdef0123456789abcdef", .seq = 1},
+                   {.used = true, .name = "new-mac", .token = "fedcba9876543210fedcba9876543210", .seq = 2}};
+  pair_load(&app, c, 2);
+  TEST_ASSERT_EQUAL_INT(200, call("POST", "/api/v1/tls", "{\"https_only\":true}", "dev-token", true, false, false));
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/health", NULL, "0123456789abcdef0123456789abcdef", false, false, false));
+  TEST_ASSERT_EQUAL_INT(1, pair_client_count(&app));  // old-mac's key crossed the WiFi readable: revoked
+  TEST_ASSERT_EQUAL_INT(401, call("GET", "/api/v1/state", NULL, "0123456789abcdef0123456789abcdef", true, false, false));
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "fedcba9876543210fedcba9876543210", true, false, false));
+  // a wrong token over plain HTTP revokes nothing; the firmware's developer token can't be revoked (logged)
+  call("GET", "/api/v1/state", NULL, "ffffffffffffffffffffffffffffffff", false, false, false);
+  call("GET", "/api/v1/state", NULL, "dev-token", false, false, false);
+  TEST_ASSERT_EQUAL_INT(1, pair_client_count(&app));
+  // with HTTPS ONLY off, plain HTTP keys keep working (nothing revoked)
+  TEST_ASSERT_EQUAL_INT(200, call("POST", "/api/v1/tls", "{\"https_only\":false}", NULL, false, true, false));
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "fedcba9876543210fedcba9876543210", false, false, false));
+  TEST_ASSERT_EQUAL_INT(1, pair_client_count(&app));
+}
+
+static void test_rotation_revokes_every_computer(void) {
+  with_key();
+  client_t c[2] = {{.used = true, .name = "mac-a", .token = "0123456789abcdef0123456789abcdef", .seq = 1},
+                   {.used = true, .name = "mac-b", .token = "fedcba9876543210fedcba9876543210", .seq = 2}};
+  pair_load(&app, c, 2);
+  TEST_ASSERT_EQUAL_INT(202, call("POST", "/api/v1/tls/rotate", "{\"confirm\":\"rotate\"}", "fedcba9876543210fedcba9876543210", true, false, false));
+  TEST_ASSERT_NOT_NULL(strstr(body, "\"revoked\":2"));
+  TEST_ASSERT_EQUAL_INT(0, pair_client_count(&app));
+  TEST_ASSERT_EQUAL_INT(401, call("GET", "/api/v1/state", NULL, "fedcba9876543210fedcba9876543210", true, false, false));
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "dev-token", true, false, false));  // the firmware's own
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_sha256_and_base64_vectors);
@@ -249,5 +300,8 @@ int main(void) {
   RUN_TEST(test_rotation_needs_confirm);
   RUN_TEST(test_health_reports_tls);
   RUN_TEST(test_connect_screen_waits_for_the_code);
+  RUN_TEST(test_the_computer_can_withdraw_its_request);
+  RUN_TEST(test_https_only_revokes_a_key_sent_in_cleartext);
+  RUN_TEST(test_rotation_revokes_every_computer);
   return UNITY_END();
 }

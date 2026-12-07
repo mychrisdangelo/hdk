@@ -178,9 +178,9 @@ kbd{font:12px ui-monospace,Menlo,monospace;background:#22222e;border:1px solid v
 <p id=tls-state></p>
 <p class="dim small">Key fingerprint (pin): <code id=tls-pin class=mono></code></p>
 <div id=tls-http></div>
-<div class=row style="margin-top:10px"><label><input type=checkbox id=tls-only> HTTPS only</label> <span class="dim small">plain HTTP from your network gets nothing (the USB cable and the WiFi setup network still work)</span></div>
+<div class=row style="margin-top:10px"><label><input type=checkbox id=tls-only> HTTPS only</label> <span class="dim small">plain HTTP from your network gets nothing, and a computer key that arrives over it is revoked (the USB cable and the WiFi setup network still work)</span></div>
 <div class=row style="margin-top:10px"><button id=tls-rotate>New key…</button><span id=tls-note class="dim small"></span></div>
-<p class="dim small" style="margin-top:8px">Every computer's hooks check this key (curl <code>--pinnedpubkey</code>), so nothing in between can read or answer them. A new key stops every computer until it connects again (pairing on the controller): use it only if you think the key leaked. Handshakes: <span id=tls-stats class=mono></span></p>
+<p class="dim small" style="margin-top:8px">Every computer's hooks check this key (curl <code>--pinnedpubkey</code>), so nothing in between can read or answer them. A new key disconnects every computer until it connects again (pairing on the controller): use it only if you think the key leaked. With HTTPS only on, a computer that still sends its key over plain HTTP is disconnected too (that key crossed the network readable). Handshakes: <span id=tls-stats class=mono></span></p>
 </div>
 </section>
 
@@ -656,14 +656,14 @@ function show(){
 function say(t){note={t,until:Date.now()+8000};show()}
 $('tls-only').onchange=async()=>{
   const on=$('tls-only').checked,still=info&&info.still_http||[];
-  if(on&&!confirm('Turn on HTTPS only?\n\nPlain HTTP from your network will get nothing'+(still.length?', so these computers stop showing until they connect again over HTTPS: '+still.join(', '):'')+'.\n\nThe USB cable can always turn it off again.')){$('tls-only').checked=false;return}
+  if(on&&!confirm('Turn on HTTPS only?\n\nPlain HTTP from your network will get nothing, and a computer that still sends its key over plain HTTP is disconnected (that key crossed the network readable)'+(still.length?'. These computers stop showing until they connect again over HTTPS: '+still.join(', '):'')+'.\n\nThe USB cable can always turn it off again.')){$('tls-only').checked=false;return}
   const r=await api('/api/v1/tls',{method:'POST',body:JSON.stringify({https_only:on})});
   console.log('[tidbyt] tls POST https_only='+on+' → '+r.s,r.b);
   if(r.s===200){info=r.b;home.tls.https_only=r.b.https_only;say(on?'HTTPS only ✓':'Plain HTTP allowed again')}
   else{$('tls-only').checked=!on;say((r.b&&r.b.error)||('The Tidbyt said '+r.s))}
 };
 $('tls-rotate').onclick=async()=>{
-  if(!confirm('Make a new key for this Tidbyt?\n\nEvery computer connected over HTTPS stops showing until it runs the connect command again and you approve it on the controller. Only do this if you think the key leaked.'))return;
+  if(!confirm('Make a new key for this Tidbyt?\n\nEvery computer is disconnected (its key is revoked) and stops showing until it runs the connect command again and you approve it on the controller. Only do this if you think the key leaked.'))return;
   const r=await api('/api/v1/tls/rotate',{method:'POST',body:JSON.stringify({confirm:'rotate'})});
   console.log('[tidbyt] tls rotate → '+r.s,r.b);
   say(r.s===202?'Making a new key… (this page reconnects by itself; your browser will warn about the new certificate)':(r.b&&r.b.error)||('The Tidbyt said '+r.s));

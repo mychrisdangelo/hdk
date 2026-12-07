@@ -156,6 +156,18 @@ int pair_reveal(app_t* app, const char* id, const char* reveal, uint32_t now, ch
   return 200;
 }
 
+int pair_cancel(app_t* app, const char* id, char* out, size_t n) {
+  pair_req_t* p = &app->pair;
+  if (!id || p->state != PAIR_WAITING || strcmp(id, p->id)) {
+    snprintf(out, n, "{\"error\":\"unknown or finished request\"}");
+    return 404;
+  }
+  LOG_W(TAG, "'%s' withdrew its connect request (its code didn't match, or it gave up)", p->name);
+  memset(p, 0, sizeof(*p));
+  snprintf(out, n, "{\"ok\":true}");
+  return 200;
+}
+
 int pair_poll(app_t* app, const char* id, uint32_t now, char* out, size_t n, fx_list_t* fx) {
   pair_tick(app, now);
   if (!id || app->pair.state == PAIR_NONE || strcmp(id, app->pair.id)) {

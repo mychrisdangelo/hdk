@@ -934,9 +934,20 @@ def known_pins() -> "dict[str, str]":
     return out
 
 
-def known_tokens() -> list[str]:
+def pinned_host(url: str) -> str | None:
+    """The key pin this Mac's hooks hold for the Tidbyt at `url`'s host (any scheme/port), or None."""
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname
+    return next((p for u, p in known_pins().items() if urlparse(u).hostname == host), None)
+
+
+def known_tokens(url: str | None = None, plain_only: bool = False) -> list[str]:
     """Tokens this Mac already has for a Tidbyt: from Tidbyt hooks in Claude Code settings,
-    then the developer token (.device-token / $TIDBYT_TOKEN). Order = preference."""
+    then the developer token (.device-token / $TIDBYT_TOKEN). Order = preference.
+    url: only hooks for that host. plain_only: only hooks that already send their token over plain HTTP (a token
+    from pinned-HTTPS hooks must never be tried in cleartext: anyone on the WiFi would read it)."""
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname if url else None
     out: list[str] = []
     files = [Path.home() / ".claude" / "settings.json", _settings_path("local", None), _settings_path("project", None)]
     for f in files:
@@ -948,8 +959,13 @@ def known_tokens() -> list[str]:
             for g in gs:
                 for h in g.get("hooks", []):
                     t = hook_target(h) if _is_tidbyt_hook(h) else None
-                    if t and t[1] and not t[1].startswith("$") and t[1] not in out:
-                        out.append(t[1])
+                    if not (t and t[1] and not t[1].startswith("$") and t[1] not in out):
+                        continue
+                    if host and urlparse(t[0]).hostname != host:
+                        continue
+                    if plain_only and (t[0].startswith("https://") or hook_pin(h)):
+                        continue
+                    out.append(t[1])
     dev = device_token()
     if dev and dev not in out:
         out.append(dev)
@@ -1016,6 +1032,9 @@ def drop_old_mcp(yes: bool) -> None:
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
     log.info("removed the old 'tidbyt' MCP server from %s", path)
+
+
+CONNECT_HTTPS_WAIT = int(os.environ.get("TIDBYT_HTTPS_WAIT", "30"))  # HTTPS starts ~4-10 s after the Tidbyt boots
 
 
 def https_upgrade(url: str, public: dict) -> str:
@@ -1147,8 +1166,30 @@ def cmd_connect(a: argparse.Namespace) -> None:
     pin: str | None = None
     if not _is_local(url) or a.pair:
         health = discover(url, need_token=False)
-        if not a.http and not _is_local(url):
-            up = https_upgrade(url, health)
+        known_pin = None if _is_local(url) else pinned_host(url)
+        if not _is_local(url):
+            up = url if a.http else https_upgrade(url, health)
+            if known_pin and not up.startswith("https://"):
+                # This Mac already trusts this Tidbyt's key: "no HTTPS" over unauthenticated plain HTTP means it is
+                # restarting (HTTPS starts a few seconds after boot / after a new key) or someone is pretending.
+                # Never fall back to plain HTTP (that would put tokens on the WiFi in cleartext).
+                if a.http:
+                    die("this Mac is connected to that Tidbyt over pinned HTTPS: not going back to plain HTTP "
+                        "(disconnect first if you really mean it)")
+                end = time.time() + CONNECT_HTTPS_WAIT
+                while not up.startswith("https://") and time.time() < end:
+                    log.warning("the Tidbyt answers without HTTPS, but this Mac has its key (pin %.12s…): waiting "
+                                "(restarting?)", known_pin)
+                    time.sleep(2)
+                    try:
+                        health = discover(url, need_token=False)
+                        up = https_upgrade(url, health)
+                    except SystemExit:
+                        pass
+                if not up.startswith("https://"):
+                    die(f"STOP: this Mac knows that Tidbyt's HTTPS key, but whatever answers at {url} offers no HTTPS. "
+                        "It may still be starting (try again in a minute), or something is impersonating it. Not "
+                        "falling back to plain HTTP; no token was sent.")
             if up != url:
                 log.info("the Tidbyt has HTTPS: using %s (hooks pinned to its key)", up)
             url = up
@@ -1162,9 +1203,12 @@ def cmd_connect(a: argparse.Namespace) -> None:
                 log.warning("the Tidbyt's key changed since this Mac paired (rotated on the Tidbyt, or someone in the "
                             "middle): pairing again to trust the new key (old %.12s…, now %.12s…)", old, seen)
             pin = old if old == seen else None
-            token = "" if a.pair or not pin else next((t for t in known_tokens() if token_works(url, t, pin)), "")
+            token = "" if a.pair or not pin else next((t for t in known_tokens(url) if token_works(url, t, pin)), "")
         else:
-            token = "" if a.pair else next((t for t in known_tokens() if token_works(url, t)), "")
+            # plain HTTP: only tokens that already travel in cleartext to this same Tidbyt (and the developer token)
+            cands = known_tokens(url, plain_only=True)
+            log.info("plain HTTP: trying %d token(s) this Mac already sends to %s in cleartext", len(cands), url)
+            token = "" if a.pair else next((t for t in cands if token_works(url, t)), "")
         if token:
             log.info("token accepted: this Mac already has one the Tidbyt accepts (reusing it, not shown)")
         elif health.get("pair"):
@@ -1175,7 +1219,8 @@ def cmd_connect(a: argparse.Namespace) -> None:
                 return
             if url.startswith("https://"):
                 try:
-                    token, pin = connect_py().pair_pinned(url.rstrip("/"), host, say=lambda s: print(s, flush=True))
+                    token, pin = connect_py().pair_pinned(url.rstrip("/"), host, say=lambda s: print(s, flush=True),
+                                                          code_file=a.code_file)
                 except connect_py().PinMismatch as e:
                     die(f"STOP: {e}")
             else:
@@ -1303,6 +1348,8 @@ def main() -> None:
         c.add_argument("--yes", action="store_true", help="write (default: show diff only)")
         c.add_argument("--pair", action="store_true", help="get this computer its own token: approve with ✕ on the Tidbyt")
         c.add_argument("--http", action="store_true", help="plain HTTP even if the Tidbyt has HTTPS (not recommended)")
+        c.add_argument("--code-file", help="HTTPS pairing: read the code SHOWN ON THE TIDBYT from this file (default: ask "
+                                            "on the terminal, else print ENTER CODE <path> and wait for it there)")
         c.set_defaults(fn=fn)
     wh = sub.add_parser("where", help="which settings files connect Claude Code to the Tidbyt")
     wh.add_argument("--dir"); wh.set_defaults(fn=cmd_where)
