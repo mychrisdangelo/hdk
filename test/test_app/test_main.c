@@ -622,12 +622,12 @@ static void test_mcp_server_handshake_and_tools(void) {
 }
 
 static void test_power_on_pairing_window(void) {
-  app_boot_window(&app, now, 10000);
+  app_boot_window(&app, now, 30000);
   TEST_ASSERT_EQUAL(VIEW_BOOT, app.view);
   render_golden("boot_pairing");
   app_on_tick(&app, now + 5000, &fx);
   TEST_ASSERT_EQUAL(VIEW_BOOT, app.view);
-  app_on_tick(&app, now + 10001, &fx);  // time up → normal program
+  app_on_tick(&app, now + 30001, &fx);  // time up → normal program
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
   app_boot_window(&app, now, 10000);
   app.pad.connected = true;  // a controller connected → done early

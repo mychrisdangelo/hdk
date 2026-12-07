@@ -162,9 +162,9 @@ One picture everything else hangs off; new features say which part they are.
   - **Storage** (NVS on the ESP32's flash): WiFi network, setup password, "a controller has paired", later per-machine tokens.
   - **Controllers** (Bluetooth): paired ones reconnect with PS; searching only inside Pair controller.
 - **The radio is one resource** (BT and WiFi share it on the ESP32). One owner rule in one place — not "don't do X while Y" spread around:
-  normal = WiFi station + paired controllers; **power-on 10 s window** / Pair controller / never-paired = + BT search;
+  normal = WiFi station + paired controllers; **power-on 30 s window** / Pair controller / never-paired = + BT search;
   WiFi setup network = WiFi only (BT paused). Code: `sync_net()` in shell.c is the one place.
-- **Pairing without a button** (user, 2026-12-06): every power-on shows PAIR? with a 10 s countdown while searching;
+- **Pairing without a button** (user, 2026-12-06): every power-on shows PAIR? with a 30 s countdown while searching;
   a paired controller connecting (PS) ends it early. Forget-all in Pair controller keeps listening.
 - **Getting the WiFi settings in** — now: from your Mac over USB, `TIDBYT_WIFI_SSID` / `TIDBYT_WIFI_PASSWORD` in your shell or `.env`
   (gitignored) → `python3 tools/tb.py wifi` → saved in the Tidbyt's storage only if the join works. Never in chat, never logged.

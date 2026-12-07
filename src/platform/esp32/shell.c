@@ -317,7 +317,7 @@ int shell_start(const char* token, const char* transport_label) {
   cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
   cJSON_InitHooks(&hooks);
   app_init(&s_app, now_ms());
-  app_boot_window(&s_app, now_ms(), 10000);  // no button on the Tidbyt: power-on = pairing window
+  app_boot_window(&s_app, now_ms(), 30000);  // no button on the Tidbyt: power-on = pairing window
   snprintf(s_app.transport, sizeof(s_app.transport), "%s", transport_label ? transport_label : "usb");
   s_wifi_configured = transport_label && strstr(transport_label, "wifi");
   if (token && token[0]) {
