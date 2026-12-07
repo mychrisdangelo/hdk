@@ -26,6 +26,7 @@ typedef struct {
   char mode[20];        // Claude Code permission mode (last seen)
   int16_t bg_tasks;     // background tasks at last Stop; -1 unknown
   uint32_t turn_ms;     // when the current turn started (UserPromptSubmit), for the elapsed timer
+  bool stop_requested;  // ○ pressed while working: the session's next hook answers "stop"
   uint32_t created_ms, updated_ms;
 } session_t;
 

@@ -91,13 +91,13 @@
   <h2>One button grammar, everywhere</h2>
   <div class="cols">
     <table>
-      <tr><td><span class="btn x">✕</span></td><td>select · <b>allow</b> · choose</td></tr>
-      <tr><td><span class="btn o">○</span></td><td>back (prompt stays pending)</td></tr>
-      <tr><td><span class="btn t">△</span></td><td><b>deny</b></td></tr>
-      <tr><td><span class="btn s">□</span></td><td>details: full command, scroll</td></tr>
+      <tr><td><span class="btn x">✕</span></td><td>press the underlined button · open · choose</td></tr>
+      <tr><td><span class="btn o">○</span></td><td><b>Esc</b>: stop Claude · on a prompt "no, and stop"</td></tr>
+      <tr><td><span class="btn t">△</span></td><td><b>no</b> (Claude keeps going)</td></tr>
+      <tr><td class="mono">← →</td><td>move the underline · switch sessions</td></tr>
       <tr><td class="mono">L1 R1</td><td>previous / next session</td></tr>
       <tr><td class="mono">R2+✕</td><td>always allow</td></tr>
-      <tr><td class="mono">PS</td><td>home</td></tr>
+      <tr><td class="mono">PS</td><td>Home: sessions + apps</td></tr>
     </table>
     <div>
       <p class="big">The controller talks back:</p>
@@ -317,6 +317,9 @@ tidbyt-docs     plan + these docs</pre>
     { q: "You press △ on a permission prompt. What does the device reply?",
       o: ["{\"continue\": false}", "hookSpecificOutput.decision.behavior = \"deny\" (with a message)", "HTTP 403", "Nothing; it closes the socket"],
       a: 1, why: "Deny with a message tells Claude why. A non-2xx would just be a non-blocking error, and the terminal would ask instead." },
+    { q: "Claude is busy running tools and you press ○. What happens?",
+      o: ["The Tidbyt sends an Esc keypress to the terminal", "The session's next hook (PreToolUse/PostToolUse) is answered with continue:false, so Claude stops at its next step", "Nothing: hooks can't stop Claude", "The bridge kills the claude process"],
+      a: 1, why: "Hooks can't type into the terminal, but continue:false makes Claude stop after that hook. On a permission prompt, ○ is deny + interrupt:true instead." },
     { q: "How do golden-frame tests also run on real hardware?",
       o: ["A camera photographs the LEDs", "GET /api/v1/screen.ppm returns the framebuffer for the same comparison", "They don't", "Serial port screenshots"],
       a: 1, why: "The same PPM goldens are used on the sim and the device." },

@@ -238,6 +238,8 @@ static void remove_session(app_t* app, int si, fx_list_t* fx) {
 
 // ------------------------------------------------------------------ public API
 
+#define STOP_REASON "Stopped from the Tidbyt controller (○)"
+
 void app_init(app_t* app, uint32_t now_ms) {
   memset(app, 0, sizeof(*app));
   app->focus_session = -1;
@@ -260,6 +262,28 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
   s->updated_ms = now;
   if (h->cwd_base[0]) str_copy(s->project, sizeof(s->project), h->cwd_base);
   LOG_I(TAG, "hook %s%s %s/%.8s tool=%s", h->event_name, decide ? " (decide)" : "", host, h->session_id, h->tool_name);
+
+  // ○ was pressed while this session was working: the first hook that can stop Claude does.
+  if (s->stop_requested) {
+    bool can_stop = h->kind == HOOK_PRE_TOOL_USE || h->kind == HOOK_POST_TOOL_USE ||
+                    h->kind == HOOK_POST_TOOL_USE_FAILURE || h->kind == HOOK_PERMISSION_REQUEST;
+    if (can_stop) {
+      s->stop_requested = false;
+      s->status = SESS_IDLE;
+      s->tool[0] = 0;
+      str_copy(s->detail, sizeof(s->detail), "stopped from the Tidbyt");
+      LOG_I(TAG, "STOP delivered to %s/%.8s via %s", host, h->session_id, h->event_name);
+      fx_reply(fx, req_id, 200,
+               h->kind == HOOK_PERMISSION_REQUEST ? hook_reply_permission_deny(STOP_REASON, true)
+                                                  : hook_reply_stop(h->kind, STOP_REASON));
+      update_lightbar(app, fx);
+      return;
+    }
+    if (h->kind == HOOK_USER_PROMPT_SUBMIT || h->kind == HOOK_STOP || h->kind == HOOK_SESSION_END) {
+      LOG_I(TAG, "stop request for %.8s dropped: turn ended / new prompt (%s)", h->session_id, h->event_name);
+      s->stop_requested = false;
+    }
+  }
 
   if (decide) {
     if (h->kind == HOOK_PERMISSION_REQUEST) park(app, h, si, req_id, PEND_PERMISSION, now, fx);
@@ -376,9 +400,15 @@ perm_button_t app_permission_button(const pending_t* p, int i) {
 static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
   int pi = app->focus_pending;
   pending_t* p = &app->pending[pi];
-  if (b == BTN_CIRCLE) {
-    app->view = VIEW_HOME;
-    LOG_I(TAG, "back to home; prompt #%u stays pending", (unsigned)p->seq);
+  if (b == BTN_CIRCLE) {  // ○ = Esc: "no, and stop" (PS leaves a prompt without answering)
+    session_t* s = &app->sessions[p->session];
+    s->status = SESS_IDLE;
+    str_copy(s->detail, sizeof(s->detail), "stopped from the Tidbyt");
+    resolve(app, pi,
+            p->kind == PEND_PERMISSION ? hook_reply_permission_deny(STOP_REASON, true)
+                                       : hook_reply_stop(HOOK_PRE_TOOL_USE, STOP_REASON),
+            "STOP (○)", fx);
+    fx_pad(fx, 0xff2030, 250);
     return;
   }
   if (b == BTN_L1 || b == BTN_R1) {
@@ -401,7 +431,7 @@ static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
               pick == PB_ALWAYS ? "ALWAYS allow" : "allow", fx);
       fx_pad(fx, app->lightbar, 60);
     } else if (pick == PB_NO) {
-      resolve(app, pi, hook_reply_permission_deny("Denied from the Tidbyt controller"), "deny", fx);
+      resolve(app, pi, hook_reply_permission_deny("Denied from the Tidbyt controller", false), "deny", fx);
       fx_pad(fx, app->lightbar, 200);
     }
     return;
@@ -498,7 +528,13 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     if (b == BTN_CIRCLE) app->view = VIEW_MENU;  // back, cursor still on Controller test; other buttons are just being tested
   } else {
     app->view = VIEW_HOME;
-    if (b == BTN_CIRCLE) open_menu(app);
+    session_t* fs = app->focus_session >= 0 && app->sessions[app->focus_session].used ? &app->sessions[app->focus_session] : NULL;
+    bool working = fs && (fs->status == SESS_THINKING || fs->status == SESS_TOOL);
+    if (b == BTN_CIRCLE && working && !fs->stop_requested) {  // ○ = Esc: stop at Claude's next step
+      fs->stop_requested = true;
+      LOG_I(TAG, "STOP requested for %s/%.8s (delivered on its next hook)", fs->host, fs->id);
+      fx_pad(fx, 0xff2030, 250);
+    } else if (b == BTN_CIRCLE) open_menu(app);
     else if (b == BTN_LEFT || b == BTN_L1) cycle_session(app, -1);
     else if (b == BTN_RIGHT || b == BTN_R1) cycle_session(app, 1);
     else if (b == BTN_CROSS) {

@@ -206,18 +206,20 @@ anything else      → {}   (200, empty = no opinion)
     <div class="card"><canvas data-view="done" data-scale="5"></canvas><div class="cap">done · ✕ continue (couch mode)</div></div>
   </div>
 
-  <h2 id="input">Button grammar</h2>
+  <h2 id="input">Button grammar <span class="badge now">built</span></h2>
   <table>
-    <tr><th>Button</th><th>Everywhere</th><th>On a prompt</th></tr>
-    <tr><td>D-pad / left stick</td><td>move focus</td><td>move between options</td></tr>
-    <tr><td>✕ Cross</td><td>select / enter</td><td><b>Allow</b> / choose option</td></tr>
-    <tr><td>○ Circle</td><td>back</td><td>back to carousel (request stays pending)</td></tr>
-    <tr><td>△ Triangle</td><td>—</td><td><b>Deny</b></td></tr>
-    <tr><td>□ Square</td><td>details (full text, scroll)</td><td>details</td></tr>
-    <tr><td>L1 / R1</td><td>previous / next session</td><td>previous / next pending request</td></tr>
-    <tr><td>R2 held + ✕</td><td>—</td><td><b>Always allow</b> (applies <code>permission_suggestions</code>)</td></tr>
-    <tr><td>Options · PS</td><td>menu (pair, network, brightness, machines) · home</td><td>—</td></tr>
+    <tr><th>Button</th><th>Session screen</th><th>On a prompt</th><th>Home (PS)</th></tr>
+    <tr><td>✕ Cross</td><td>open the waiting prompt</td><td>press the <b>underlined</b> button (YES / ALWAYS / NO) · choose option</td><td>open</td></tr>
+    <tr><td>←/→ (↑/↓)</td><td>previous / next session</td><td>move the underline · move between options</td><td>↑/↓ move</td></tr>
+    <tr><td>○ Circle = <b>Esc</b></td><td>Claude working → <b>stop at its next step</b> (<code>continue:false</code>; screen shows STOPPING) · otherwise Home</td><td><b>No, and stop</b> (deny + <code>interrupt:true</code>; question → <code>continue:false</code>)</td><td>back to the session</td></tr>
+    <tr><td>△ Triangle</td><td>—</td><td><b>No</b> (Claude keeps going and adapts) · question: let the terminal ask</td><td>—</td></tr>
+    <tr><td>□ Square</td><td>—</td><td>multi-select: send</td><td>—</td></tr>
+    <tr><td>L1 / R1</td><td>previous / next session</td><td>previous / next waiting prompt</td><td>—</td></tr>
+    <tr><td>R2 held + ✕</td><td>—</td><td><b>Always allow</b> (applies <code>permission_suggestions</code>)</td><td>—</td></tr>
+    <tr><td>PS</td><td colspan="3">Home: sessions + apps. Leaves a prompt <b>unanswered</b> (it stays waiting, marked !)</td></tr>
+    <tr><td>Create</td><td colspan="3">Controller test on/off</td></tr>
   </table>
+  <p class="dim">○ while working can't cut Claude off mid-sentence like Esc: hooks only fire at tool boundaries, so the stop lands on the next PreToolUse / PostToolUse (usually seconds). Verified with real <code>claude -p</code>: ○ prevents later tool calls. A control run shows △ lets Claude try its fallback, while ○ does not.</p>
   <p>Feedback: the <b>lightbar</b> shows the focused session's status (blue idle · amber working · magenta needs you · green done). A short <b>rumble</b> fires when any session starts needing you.</p>
 
   <h2 id="testing">Testing architecture</h2>

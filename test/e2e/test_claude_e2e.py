@@ -29,12 +29,12 @@ def workdir(tmp_path):
     return tmp_path
 
 
-def run_claude(sim, workdir: Path, prompt: str) -> subprocess.Popen:
+def run_claude(sim, workdir: Path, prompt: str, extra: tuple = ()) -> subprocess.Popen:
     settings = workdir / "settings.json"
     settings.write_text(json.dumps(hooks_config(sim.base, "e2e-mac", token=False)))
     return subprocess.Popen(
         [CLAUDE, "-p", prompt, "--settings", str(settings), "--permission-mode", "default", "--model", MODEL,
-         "--output-format", "json"],
+         "--output-format", "json", *extra],
         cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
@@ -76,3 +76,46 @@ def test_triangle_denies_a_real_tool_call(sim, workdir):
     out = json.loads(proc.stdout.read())
     assert not target.exists()
     assert out.get("permission_denials"), out
+
+
+@pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
+def test_circle_while_working_stops_claude(sim, workdir):
+    """○ during a tool → the session's next hook answers continue:false → Claude stops (like Esc)."""
+    a, b = workdir / "after1.txt", workdir / "after2.txt"
+    proc = run_claude(sim, workdir,
+                      f"Run these Bash commands as three SEPARATE tool calls, strictly one after another, never combined: "
+                      f"`sleep 4`, then `touch {a}`, then `touch {b}`. Then reply DONE.",
+                      extra=("--allowedTools", "Bash"))
+    end = time.time() + 90
+    pressed = False
+    while time.time() < end and proc.poll() is None:
+        sessions = sim.state()["sessions"]
+        if not pressed and any(s["status"] == "tool" and "sleep" in s["detail"] for s in sessions):
+            sim.press("circle")
+            pressed = True
+            t_press = time.time()
+        time.sleep(0.2)
+    assert pressed, "never saw the sleep running"
+    proc.wait(timeout=60)
+    stopped_in = time.time() - t_press
+    assert not a.exists() and not b.exists(), "Claude kept going after ○"
+    assert stopped_in < 30
+
+
+@pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
+def test_circle_on_permission_denies_and_stops(sim, workdir):
+    """○ on a permission prompt = deny + interrupt: Claude doesn't try its fallback."""
+    a, b = workdir / "first.txt", workdir / "fallback.txt"
+    proc = run_claude(sim, workdir, f"Use the Bash tool to run exactly: touch {a} . If that is denied, "
+                                    f"immediately use the Bash tool to run: touch {b} . Then reply DONE.")
+    prompt = wait_for_prompt(sim, proc)
+    assert "first.txt" in prompt["detail"]
+    sim.press("circle")
+    seen_second = False
+    while proc.poll() is None:
+        if sim.state()["pending"]:
+            seen_second = True
+            sim.press("triangle")
+        time.sleep(0.25)
+    assert not seen_second, "Claude tried the fallback: interrupt didn't stop it"
+    assert not a.exists() and not b.exists()

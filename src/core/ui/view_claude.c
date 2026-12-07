@@ -90,7 +90,8 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     fmt_elapsed(now > s->turn_ms ? now - s->turn_ms : 0, el, sizeof(el));
     int ew = text_width(el);
     text_draw(fb, 64 - ew, 0, el, C_DIM);
-    text_ticker(fb, 7, 0, 57 - ew - 2, s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : spinner_word(s->turn_ms), sc, now);
+    if (s->stop_requested) text_draw(fb, 7, 0, "STOPPING", (now / 250) % 2 ? C_RED : rgb_dim(C_RED, 50));
+    else text_ticker(fb, 7, 0, 57 - ew - 2, s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : spinner_word(s->turn_ms), sc, now);
   } else if (s->status == SESS_DONE) {
     glyph_draw(fb, 0, 0, GLYPH_CHECK, C_GREEN);
     text_draw(fb, 7, 0, "DONE", C_GREEN);
@@ -141,6 +142,18 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
     }
     snprintf(buf, sizeof(buf), "%d SHELL%s", s->bg_tasks, s->bg_tasks == 1 ? "" : "S");
     text_draw(fb, x, 24, buf, C_CYAN);
+  }
+
+  // "esc to interrupt" → "○ STOP" while working, when there's room (like the terminal footer)
+  if (working && !s->stop_requested) {
+    int hx = 64 - 21;
+    bool room = true;
+    if (badge) room = 6 + text_width(badge) + (s->bg_tasks > 0 ? 5 + 8 * 4 : 0) < hx - 2;
+    else if (s->bg_tasks > 0) room = 8 * 4 < hx - 2;
+    if (room) {
+      glyph_draw(fb, hx, 24, GLYPH_CIRCLE, C_FAINT);
+      text_draw(fb, hx + 6, 24, "STOP", C_FAINT);
+    }
   }
 
   // bottom: which session you're on — only when there is more than one

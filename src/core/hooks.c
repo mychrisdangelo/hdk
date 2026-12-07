@@ -167,11 +167,24 @@ char* hook_reply_permission_allow(const char* suggestions_json) {
   return print_and_free(root);
 }
 
-char* hook_reply_permission_deny(const char* message) {
+char* hook_reply_permission_deny(const char* message, bool interrupt) {
   cJSON* root = cJSON_CreateObject();
   cJSON* d = cJSON_AddObjectToObject(hso(root, "PermissionRequest"), "decision");
   cJSON_AddStringToObject(d, "behavior", "deny");
   cJSON_AddStringToObject(d, "message", message ? message : "Denied from the Tidbyt");
+  if (interrupt) cJSON_AddBoolToObject(d, "interrupt", true);
+  return print_and_free(root);
+}
+
+char* hook_reply_stop(hook_kind_t kind, const char* reason) {
+  cJSON* root = cJSON_CreateObject();
+  cJSON_AddBoolToObject(root, "continue", false);
+  cJSON_AddStringToObject(root, "stopReason", reason);
+  if (kind == HOOK_PRE_TOOL_USE) {
+    cJSON* h = hso(root, "PreToolUse");
+    cJSON_AddStringToObject(h, "permissionDecision", "deny");
+    cJSON_AddStringToObject(h, "permissionDecisionReason", reason);
+  }
   return print_and_free(root);
 }
 

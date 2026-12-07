@@ -56,6 +56,9 @@ const char* hook_kind_name(hook_kind_t k);
 // Replies (malloc'd, caller frees). NULL on OOM.
 char* hook_reply_empty(void);
 char* hook_reply_permission_allow(const char* suggestions_json_or_null);  // non-NULL → "always allow"
-char* hook_reply_permission_deny(const char* message);
+char* hook_reply_permission_deny(const char* message, bool interrupt);  // interrupt → Claude stops (like Esc)
+// "Stop now" for a status hook (○ while Claude works): {continue:false, stopReason}; for PreToolUse the
+// tool call is also denied (continue:false alone doesn't block it).
+char* hook_reply_stop(hook_kind_t kind, const char* reason);
 // answers[i] = comma-joined labels for question i (same order as questions in tool_input).
 char* hook_reply_question(const char* tool_input_json, const char* const* answers, int n_answers);

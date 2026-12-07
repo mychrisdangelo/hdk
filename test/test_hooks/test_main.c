@@ -96,7 +96,7 @@ static void test_reply_allow_and_always(void) {
 }
 
 static void test_reply_deny_has_message(void) {
-  char* s = hook_reply_permission_deny("nope");
+  char* s = hook_reply_permission_deny("nope", false);
   cJSON* r = decision(s);
   cJSON* d = cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision");
   TEST_ASSERT_EQUAL_STRING("deny", cJSON_GetObjectItem(d, "behavior")->valuestring);

@@ -134,12 +134,12 @@ static void test_arrows_move_focus_and_cross_presses_it(void) {
   TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "updatedPermissions"));
 }
 
-static void test_circle_backs_out_and_cross_reopens(void) {
+static void test_ps_backs_out_and_cross_reopens(void) {
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
-  press(BTN_CIRCLE, 0);
-  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  press(BTN_PS, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   TEST_ASSERT_NULL(reply_for(id));
-  press(BTN_CROSS, 0);  // reopen from home
+  press(BTN_CROSS, 0);  // the session (marked !) → its prompt
   TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
   press(BTN_CROSS, 0);  // allow
   TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
@@ -268,6 +268,70 @@ static void test_prompt_interrupts_menu_and_controller_test(void) {
   TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
 }
 
+static cJSON* parse(const fx_t* r) { return cJSON_Parse(r->body); }
+
+static void test_circle_while_working_stops_at_next_hook(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_TRUE(app.sessions[0].stop_requested);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // stays on the session, shows STOPPING
+  uint32_t id = post("/hooks", "post_tool_use_bash", "mac-a");
+  cJSON* r = parse(reply_for(id));
+  TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(r, "continue")));
+  TEST_ASSERT_NOT_NULL(cJSON_GetObjectItem(r, "stopReason"));
+  cJSON_Delete(r);
+  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  TEST_ASSERT_EQUAL(SESS_IDLE, app.sessions[0].status);
+  id = post("/hooks", "pre_tool_use_bash", "mac-a");  // delivered once only
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+}
+
+static void test_stop_on_pre_tool_use_also_denies_the_tool(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_CIRCLE, 0);
+  uint32_t id = post("/hooks", "pre_tool_use_bash", "mac-a");
+  cJSON* r = parse(reply_for(id));
+  TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(r, "continue")));
+  TEST_ASSERT_EQUAL_STRING("deny", cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "permissionDecision")->valuestring);
+  cJSON_Delete(r);
+}
+
+static void test_new_prompt_cancels_a_pending_stop(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  press(BTN_CIRCLE, 0);
+  post("/hooks", "stop", "mac-a");  // turn ended before any tool
+  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  press(BTN_CIRCLE, 0);  // done → ○ is just "back"
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+}
+
+static void test_circle_on_permission_is_deny_and_interrupt(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CIRCLE, 0);
+  cJSON* r = parse(reply_for(id));
+  cJSON* d = cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision");
+  TEST_ASSERT_EQUAL_STRING("deny", cJSON_GetObjectItem(d, "behavior")->valuestring);
+  TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(d, "interrupt")));
+  cJSON_Delete(r);
+  id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_TRIANGLE, 0);  // △ = plain no: Claude keeps going
+  TEST_ASSERT_NULL(strstr(reply_for(id)->body, "interrupt"));
+}
+
+static void test_circle_on_question_stops(void) {
+  uint32_t id = post("/hooks/decide", "pre_tool_use_ask", "mac-a");
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"continue\":false"));
+}
+
+static void test_ps_leaves_prompt_unanswered(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_PS, 0);
+  TEST_ASSERT_NULL(reply_for(id));
+  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+}
+
 // ---------------------------------------------------------------- router
 
 static void test_router_auth_and_errors(void) {
@@ -336,7 +400,7 @@ int main(void) {
   RUN_TEST(test_permission_deny_with_triangle);
   RUN_TEST(test_permission_always_allow_with_r2_cross);
   RUN_TEST(test_arrows_move_focus_and_cross_presses_it);
-  RUN_TEST(test_circle_backs_out_and_cross_reopens);
+  RUN_TEST(test_ps_backs_out_and_cross_reopens);
   RUN_TEST(test_queue_of_prompts_across_machines);
   RUN_TEST(test_timeout_answers_empty_so_terminal_asks);
   RUN_TEST(test_client_closed_clears_without_reply);
@@ -347,6 +411,12 @@ int main(void) {
   RUN_TEST(test_reset_clears_sessions_and_releases_prompts);
   RUN_TEST(test_ps_opens_home_menu_with_sessions_and_apps);
   RUN_TEST(test_prompt_interrupts_menu_and_controller_test);
+  RUN_TEST(test_circle_while_working_stops_at_next_hook);
+  RUN_TEST(test_stop_on_pre_tool_use_also_denies_the_tool);
+  RUN_TEST(test_new_prompt_cancels_a_pending_stop);
+  RUN_TEST(test_circle_on_permission_is_deny_and_interrupt);
+  RUN_TEST(test_circle_on_question_stops);
+  RUN_TEST(test_ps_leaves_prompt_unanswered);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_router_input_and_state_and_screen);
   RUN_TEST(test_golden_views);
