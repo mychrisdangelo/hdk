@@ -46,6 +46,8 @@ import sys
 import time
 from pathlib import Path
 
+TETHER_BAUD = 921600  # the Tidbyt's console / USB tether (sdkconfig CONFIG_ESP_CONSOLE_UART_BAUDRATE)
+
 ROOT = Path(__file__).resolve().parent.parent
 LOG_DIR = ROOT / "logs"
 BACKUP_DIR = ROOT / "backups"
@@ -158,7 +160,7 @@ def open_serial(port: str, timeout: float = 0.2):
     """
     import serial
     s = serial.Serial()
-    s.port, s.baudrate, s.timeout = port, 115200, timeout
+    s.port, s.baudrate, s.timeout = port, TETHER_BAUD, timeout
     s.dtr = True
     s.rts = True
     s.open()

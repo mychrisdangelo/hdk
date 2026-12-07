@@ -14,6 +14,8 @@ import time
 import zlib
 from dataclasses import dataclass, field
 
+TETHER_BAUD = 921600  # the Tidbyt's console / USB tether (sdkconfig CONFIG_ESP_CONSOLE_UART_BAUDRATE)
+
 MAGIC = "@TB1 "
 CHUNK = 192
 log = logging.getLogger("tether")
@@ -119,7 +121,7 @@ def open_port(port: str, timeout: float = 0.1):
     """Open the UART without resetting the ESP32 (assert DTR+RTS before open; see tb.py open_serial)."""
     import serial  # pyserial
     s = serial.Serial()
-    s.port, s.baudrate, s.timeout = port, 115200, timeout
+    s.port, s.baudrate, s.timeout = port, TETHER_BAUD, timeout
     s.dtr = True
     s.rts = True
     s.open()

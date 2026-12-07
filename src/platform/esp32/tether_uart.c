@@ -2,7 +2,7 @@
 //  * we install the UART driver and route stdio through it (one TX path for logs and frames);
 //  * every frame line is written with a single uart_write_bytes call (atomic under the driver's TX
 //    lock), so log lines can only land *between* our lines, never inside them; CRCs catch anything else;
-//  * replies are encoded on a dedicated TX task so a large answer (screen.ppm ≈ 0.7s at 115200) never
+//  * replies are encoded on a dedicated TX task so a large answer (screen.ppm ≈ 0.7s at 115200, 0.09s at 921600) never
 //    stalls rendering or the app.
 #include "tether_uart.h"
 
@@ -40,8 +40,21 @@ static tether_rx_t s_rx;
 
 void tether_uart_stats(tether_stats_t* out) { *out = s_stats; }
 
+// Bulk answers (screen.ppm ≈ 8 KB of lines) must never fill the TX ring: the shell task logs through the same
+// driver, and a log write into a full ring blocks until it drains (≈0.7 s at 115200) — a frozen frame on the
+// panel. So the TX task leaves TX_HEADROOM free for log lines, waiting a tick at a time (measured 2026-12-06:
+// 32% late frames with the page's live mirror open over USB, 0.7% without).
+#define TX_HEADROOM 2048
+static uint32_t s_tx_waits;
+
 static void emit(void* ctx, const char* line, size_t len) {
-  (void)ctx;
+  if (ctx) {  // from the TX task: bulk; keep room for logs
+    size_t free_b = 0;
+    while (uart_get_tx_buffer_free_size(UART, &free_b) == ESP_OK && free_b < len + TX_HEADROOM) {
+      s_tx_waits++;
+      vTaskDelay(1);
+    }
+  }
   // One driver call per line: uart_write_bytes holds the TX lock for the whole call, so log output
   // (which also goes through the driver after uart_vfs_dev_use_driver) lands between lines, not inside.
   uart_write_bytes(UART, line, len);
@@ -82,9 +95,11 @@ static void tx_task(void* arg) {
   tx_item_t it;
   for (;;) {
     if (xQueueReceive(s_txq, &it, portMAX_DELAY) != pdTRUE) continue;
-    int lines = tether_encode('A', it.tag, it.msg, it.len, emit, NULL);
+    uint32_t waits0 = s_tx_waits;
+    int lines = tether_encode('A', it.tag, it.msg, it.len, emit, (void*)1);
     s_stats.tx_answers++;
-    ESP_LOGI(TAG, "answered tag %u (%u bytes, %d lines)", (unsigned)it.tag, (unsigned)it.len, lines);
+    ESP_LOGI(TAG, "answered tag %u (%u bytes, %d lines, paced %u ticks for log headroom)", (unsigned)it.tag,
+             (unsigned)it.len, lines, (unsigned)(s_tx_waits - waits0));
     free(it.msg);
   }
 }
@@ -180,7 +195,7 @@ int tether_uart_start(void) {
     ESP_LOGE(TAG, "failed to start tether tasks");
     return 1;
   }
-  ESP_LOGI(TAG, "USB tether up on UART0 @115200 (boot id %08x)", (unsigned)s_boot_id);
+  ESP_LOGI(TAG, "USB tether up on UART0 @%d (boot id %08x)", CONFIG_ESP_CONSOLE_UART_BAUDRATE, (unsigned)s_boot_id);
   say_hello();
   return 0;
 }
