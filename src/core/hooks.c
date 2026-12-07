@@ -99,6 +99,8 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
   const cJSON* in = cJSON_GetObjectItemCaseSensitive(root, "tool_input");
   if (cJSON_IsObject(in)) {
     summarize_tool_input(in, h->detail, sizeof(h->detail));
+    const char* d = jstr(in, "description");  // e.g. Bash: "Run unit tests" for a long pipeline
+    if (d && *d && strcmp(d, h->detail)) str_copy(h->summary, sizeof(h->summary), d);
     h->tool_input_json = cJSON_PrintUnformatted(in);
     if (!strcmp(h->tool_name, "AskUserQuestion")) parse_questions(in, h);
   }

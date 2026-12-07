@@ -85,6 +85,11 @@ static void run_effects(fx_list_t* fx) {
       pad_feedback(f->r, f->g, f->b, f->rumble_ms);
       continue;
     }
+    if (f->kind == FX_WIFI) {  // §4c setup network isn't on the device yet: say so, don't strand the setup screen
+      ESP_LOGW(TAG, "wifi op %d (ssid '%s') not implemented on device yet; back to menu", (int)f->wifi_op, f->ssid);
+      if (s_app.view == VIEW_SETUP) s_app.view = VIEW_MENU;
+      continue;
+    }
     inflight_t* in = NULL;
     for (int k = 0; k < MAX_INFLIGHT && !in; k++)
       if (s_inflight[k].used && s_inflight[k].req_id == f->req_id) in = &s_inflight[k];

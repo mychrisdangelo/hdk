@@ -37,6 +37,7 @@ typedef struct {
   char cwd_base[32];          // basename(cwd) → project name
   char tool_name[32];
   char detail[160];           // human summary: command / file / prompt / message
+  char summary[96];           // Claude's own short description of the tool call (Bash "description"), or ""
   char notification_type[24];
   char permission_mode[20];   // "default" "auto" "acceptEdits" "plan" "bypassPermissions"…; "" if absent
   int background_tasks;       // Stop: length of background_tasks[]; -1 when the event doesn't say

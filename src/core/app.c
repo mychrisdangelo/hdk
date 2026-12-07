@@ -47,9 +47,32 @@ void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* conte
 }
 
 void fx_free(fx_list_t* fx) {
-  for (int i = 0; i < fx->n; i++)
-    if (fx->v[i].kind == FX_REPLY) free(fx->v[i].body);
+  for (int i = 0; i < fx->n; i++) {
+    if (fx->v[i].kind == FX_WIFI && fx->v[i].body) {  // a WiFi password: wipe before freeing
+      volatile char* p = fx->v[i].body;
+      for (size_t k = 0; k < fx->v[i].body_len; k++) p[k] = 0;
+    }
+    if (fx->v[i].kind == FX_REPLY || fx->v[i].kind == FX_WIFI) free(fx->v[i].body);
+    fx->v[i].body = NULL;
+  }
   fx->n = 0;
+}
+
+static void fx_wifi(fx_list_t* fx, wifi_op_t op, const char* ssid, const char* password) {
+  if (fx->n >= FX_MAX) {
+    LOG_E(TAG, "effect list full; dropping wifi op %d", (int)op);
+    return;
+  }
+  fx_t* f = &fx->v[fx->n++];
+  memset(f, 0, sizeof(*f));
+  f->kind = FX_WIFI;
+  f->wifi_op = op;
+  if (ssid) str_copy(f->ssid, sizeof(f->ssid), ssid);
+  if (password) {
+    f->body_len = strlen(password);
+    f->body = malloc(f->body_len + 1);
+    if (f->body) memcpy(f->body, password, f->body_len + 1);
+  }
 }
 
 // ------------------------------------------------------------------ helpers
@@ -212,6 +235,7 @@ static void park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kind
   p->kind = kind;
   str_copy(p->tool, sizeof(p->tool), kind == PEND_STOP ? "Stop" : h->tool_name);
   str_copy(p->detail, sizeof(p->detail), h->detail);
+  str_copy(p->summary, sizeof(p->summary), h->summary);
   if (h->tool_input_json) p->tool_input_json = strdup(h->tool_input_json);
   if (h->suggestions_json) p->suggestions_json = strdup(h->suggestions_json);
   p->n_questions = h->n_questions;
@@ -375,7 +399,8 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     case HOOK_PRE_TOOL_USE:
       if (!waiting) s->status = SESS_TOOL;
       str_copy(s->tool, sizeof(s->tool), h->tool_name);
-      str_copy(s->detail, sizeof(s->detail), h->detail);
+      // the session screen shows Claude's short description when there is one; prompts keep the real command
+      str_copy(s->detail, sizeof(s->detail), h->summary[0] ? h->summary : h->detail);
       break;
     case HOOK_POST_TOOL_USE:
     case HOOK_POST_TOOL_USE_FAILURE:
@@ -477,7 +502,7 @@ static void press_quick_reply(app_t* app, int pi, button_t b, fx_list_t* fx) {
     str_copy(s->detail, sizeof(s->detail), q->label);
     resolve(app, pi, hook_reply_continue(reason), q->label, fx);
     fx_pad(fx, app->lightbar, 60);
-  } else if (b == BTN_CROSS || b == BTN_TRIANGLE || b == BTN_CIRCLE) {
+  } else if (b == BTN_CROSS || b == BTN_TRIANGLE) {
     s->status = SESS_DONE;
     resolve(app, pi, hook_reply_empty(), "that's all → Claude finishes", fx);
   }
@@ -486,20 +511,13 @@ static void press_quick_reply(app_t* app, int pi, button_t b, fx_list_t* fx) {
 static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
   int pi = app->focus_pending;
   pending_t* p = &app->pending[pi];
-  if (p->kind == PEND_STOP) {
-    press_quick_reply(app, pi, b, fx);
+  if (b == BTN_CIRCLE) {  // ○ = back: the prompt stays waiting (marked ! in Home), nothing is answered
+    app->view = VIEW_HOME;
+    LOG_I(TAG, "back from prompt #%u; it stays waiting", (unsigned)p->seq);
     return;
   }
-  if (b == BTN_CIRCLE) {  // ○ = Esc: "no, and stop" (PS leaves a prompt without answering)
-    session_t* s = &app->sessions[p->session];
-    s->status = SESS_IDLE;
-    s->stop_outcome = STOP_DONE;
-    str_copy(s->detail, sizeof(s->detail), "stopped from the Tidbyt");
-    resolve(app, pi,
-            p->kind == PEND_PERMISSION ? hook_reply_permission_deny(STOP_REASON, true)
-                                       : hook_reply_stop(HOOK_PRE_TOOL_USE, STOP_REASON),
-            "STOP (○)", fx);
-    fx_pad(fx, 0xff2030, 250);
+  if (p->kind == PEND_STOP) {
+    press_quick_reply(app, pi, b, fx);
     return;
   }
   if (b == BTN_L1 || b == BTN_R1) {
@@ -557,6 +575,9 @@ const char* app_view_name(view_t v) {
     case VIEW_PROMPT: return "prompt";
     case VIEW_MENU: return "menu";
     case VIEW_DIAG: return "diag";
+    case VIEW_SETUP: return "setup";
+    case VIEW_STOP: return "stop";
+    case VIEW_SNAKE: return "snake";
   }
   return "?";
 }
@@ -566,7 +587,8 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
   for (int i = 0; i < APP_MAX_SESSIONS && n < max; i++)
     if (app->sessions[i].used) out[n++] = (menu_item_t){.kind = MENU_SESSION, .session = i};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_CONTROLLER, .session = -1};
-  if (app->net_state[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_INFO_NETWORK, .session = -1};
+  if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_SNAKE, .session = -1};
+  if (app->net_state[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_INFO_NETWORK, .session = -1};  // ✕ = WiFi setup
   return n;
 }
 
@@ -576,9 +598,63 @@ void app_set_network(app_t* app, const char* state, const char* ip, const char* 
   if (!host) host = "";
   if (!strcmp(app->net_state, state) && !strcmp(app->net_ip, ip) && !strcmp(app->net_host, host)) return;
   LOG_I(TAG, "network %s -> %s%s%s", app->net_state[0] ? app->net_state : "-", state[0] ? state : "-", ip[0] ? " " : "", ip);
+  bool was_setup = !strcmp(app->net_state, "setup"), is_setup = !strcmp(state, "setup");
+  if (is_setup && !was_setup && app->view != VIEW_PROMPT) {
+    app->view = VIEW_SETUP;  // show the setup network + password the moment it's up
+    LOG_I(TAG, "WiFi setup is on: showing the setup screen");
+  } else if (was_setup && !is_setup && app->view == VIEW_SETUP) {
+    app->view = VIEW_HOME;   // joined (the home screen shows the new address) or setup cancelled
+  }
   str_copy(app->net_state, sizeof(app->net_state), state);
   str_copy(app->net_ip, sizeof(app->net_ip), ip);
   str_copy(app->net_host, sizeof(app->net_host), host);
+}
+
+void app_set_setup(app_t* app, const char* setup_ssid, const char* setup_pass, const char* setup_ip,
+                   const char* wifi_ssid, const char* join_state, const char* join_ssid) {
+  if (strcmp(app->join_state, join_state ? join_state : ""))
+    LOG_I(TAG, "wifi join %s -> %s (%s)", app->join_state[0] ? app->join_state : "-", join_state && join_state[0] ? join_state : "-",
+          join_ssid && join_ssid[0] ? join_ssid : "-");
+  if (strcmp(app->wifi_ssid, wifi_ssid ? wifi_ssid : ""))
+    LOG_I(TAG, "saved WiFi network: '%s'", wifi_ssid && wifi_ssid[0] ? wifi_ssid : "(none)");
+  str_copy(app->setup_ssid, sizeof(app->setup_ssid), setup_ssid ? setup_ssid : "");
+  str_copy(app->setup_pass, sizeof(app->setup_pass), setup_pass ? setup_pass : "");
+  str_copy(app->setup_ip, sizeof(app->setup_ip), setup_ip ? setup_ip : "");
+  str_copy(app->wifi_ssid, sizeof(app->wifi_ssid), wifi_ssid ? wifi_ssid : "");
+  str_copy(app->join_state, sizeof(app->join_state), join_state ? join_state : "");
+  str_copy(app->join_ssid, sizeof(app->join_ssid), join_ssid ? join_ssid : "");
+}
+
+void app_set_scan(app_t* app, int n, const char* const* ssid, const int8_t* rssi, const bool* secure) {
+  if (n > APP_SCAN_MAX) n = APP_SCAN_MAX;
+  if (n < 0) n = 0;
+  for (int i = 0; i < n; i++) {
+    str_copy(app->scan[i].ssid, sizeof(app->scan[i].ssid), ssid[i]);
+    app->scan[i].rssi = rssi[i];
+    app->scan[i].secure = secure[i];
+  }
+  if (n != app->n_scan) LOG_I(TAG, "wifi scan: %d network(s)", n);
+  app->n_scan = n;
+}
+
+void app_wifi_setup(app_t* app, bool on, fx_list_t* fx) {
+  LOG_I(TAG, "WiFi setup %s requested", on ? "ON" : "OFF");
+  fx_wifi(fx, on ? WIFI_SETUP_ON : WIFI_SETUP_OFF, NULL, NULL);
+  if (on) app->view = VIEW_SETUP;
+  else if (app->view == VIEW_SETUP) app->view = VIEW_MENU;
+}
+
+void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t* fx) {
+  LOG_I(TAG, "WiFi join requested for '%s' (password %s, not logged)", ssid, password && password[0] ? "given" : "empty");
+  str_copy(app->join_ssid, sizeof(app->join_ssid), ssid);
+  str_copy(app->join_state, sizeof(app->join_state), "joining");
+  fx_wifi(fx, WIFI_JOIN, ssid, password ? password : "");
+}
+
+static void set_hint(app_t* app, const char* text, uint32_t now) {
+  str_copy(app->hint, sizeof(app->hint), text);
+  app->hint_until = now + 2500;
+  LOG_I(TAG, "hint: %s", text);
 }
 
 static void open_menu(app_t* app) {
@@ -591,7 +667,7 @@ static void open_menu(app_t* app) {
   LOG_I(TAG, "menu open (%d items, cursor %d)", n, app->menu_cursor);
 }
 
-static void press_menu(app_t* app, button_t b) {
+static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(app, items, APP_MENU_MAX);
   if (app->menu_cursor >= n) app->menu_cursor = n - 1;
@@ -603,8 +679,14 @@ static void press_menu(app_t* app, button_t b) {
     if (it->kind == MENU_APP_CONTROLLER) {
       app->view = VIEW_DIAG;
       LOG_I(TAG, "menu → controller test");
+    } else if (it->kind == MENU_APP_SNAKE) {
+      if (!app->snake.len || app->snake.state == SNAKE_DEAD) snake_reset(&app->snake, app->snake.rng ^ 0x5eed1234u ^ app->now_ms);
+      else if (app->snake.state == SNAKE_PLAYING) app->snake.state = SNAKE_PAUSED;  // resume where you left it
+      app->view = VIEW_SNAKE;
+      LOG_I(TAG, "menu → snake (score %d)", app->snake.score);
     } else if (it->kind == MENU_INFO_NETWORK) {
-      LOG_I(TAG, "menu → network row (info only): wifi=%s ip=%s", app->net_state, app->net_ip[0] ? app->net_ip : "-");
+      LOG_I(TAG, "menu → NETWORK: WiFi setup (wifi=%s ip=%s)", app->net_state, app->net_ip[0] ? app->net_ip : "-");
+      app_wifi_setup(app, true, fx);
     } else {
       app->focus_session = it->session;
       app->view = VIEW_HOME;
@@ -617,7 +699,7 @@ static void press_menu(app_t* app, button_t b) {
 }
 
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
-  (void)now;
+  app->now_ms = now;
   app->held = held;
   LOG_I(TAG, "press 0x%05x held=0x%05x view=%s", (unsigned)b, (unsigned)held, app_view_name(app->view));
   if (b == BTN_PS) {
@@ -628,9 +710,36 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   } else if (app->view == VIEW_PROMPT && app->focus_pending >= 0 && app->pending[app->focus_pending].used) {
     press_prompt(app, b, held, fx);
   } else if (app->view == VIEW_MENU) {
-    press_menu(app, b);
+    press_menu(app, b, fx);
+  } else if (app->view == VIEW_STOP) {
+    session_t* fs = app->focus_session >= 0 && app->sessions[app->focus_session].used ? &app->sessions[app->focus_session] : NULL;
+    if (b == BTN_CROSS && fs && (fs->status == SESS_THINKING || fs->status == SESS_TOOL)) {
+      fs->stop_requested = true;
+      LOG_I(TAG, "STOP confirmed for %s/%.8s (delivered on its next hook)", fs->host, fs->id);
+      fx_pad(fx, 0xff2030, 250);
+      app->view = VIEW_HOME;
+    } else if (b == BTN_CROSS || b == BTN_CIRCLE) {
+      LOG_I(TAG, "stop screen: %s", b == BTN_CIRCLE ? "back, nothing stopped" : "Claude already finished");
+      app->view = VIEW_HOME;
+    }
+  } else if (app->view == VIEW_SNAKE) {
+    if (b == BTN_CIRCLE) {  // ○ = back to the menu; the game pauses
+      if (app->snake.state == SNAKE_PLAYING) app->snake.state = SNAKE_PAUSED;
+      LOG_I(TAG, "snake → menu (score %d)", app->snake.score);
+      open_menu(app);
+    } else {
+      snake_press(&app->snake, b, now);
+    }
   } else if (app->view == VIEW_DIAG) {
-    if (b == BTN_CIRCLE) app->view = VIEW_MENU;  // back, cursor still on Controller test; other buttons are just being tested
+    // Controller test: every button (○ too) is just being tested. Only PS (or Create) leaves.
+  } else if (app->view == VIEW_SETUP) {
+    if (b == BTN_CIRCLE) {  // back to Home; keep the setup network up if there's no WiFi to fall back to
+      if (app->wifi_ssid[0] && strcmp(app->join_state, "joining")) app_wifi_setup(app, false, fx);
+      else {
+        LOG_I(TAG, "leaving the setup screen; setup network stays on (%s)", app->wifi_ssid[0] ? "joining" : "no WiFi saved");
+        app->view = VIEW_MENU;
+      }
+    }
   } else {
     app->view = VIEW_HOME;
     session_t* fs = app->focus_session >= 0 && app->sessions[app->focus_session].used ? &app->sessions[app->focus_session] : NULL;
@@ -639,23 +748,31 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
       fs->wait_for_me = !fs->wait_for_me;
       LOG_I(TAG, "session %s/%.8s: wait for me when done %s", fs->host, fs->id, fs->wait_for_me ? "ON" : "off");
       fx_pad(fx, app->lightbar, fs->wait_for_me ? 120 : 40);
-    } else if (b == BTN_CIRCLE && working && !fs->stop_requested) {  // ○ = Esc: stop at Claude's next step
-      fs->stop_requested = true;
-      LOG_I(TAG, "STOP requested for %s/%.8s (delivered on its next hook)", fs->host, fs->id);
-      fx_pad(fx, 0xff2030, 250);
-    } else if (b == BTN_CIRCLE) open_menu(app);
+    } else if (b == BTN_CIRCLE) open_menu(app);  // ○ = back, always (never stops Claude)
     else if (b == BTN_LEFT || b == BTN_L1) cycle_session(app, -1);
     else if (b == BTN_RIGHT || b == BTN_R1) cycle_session(app, 1);
     else if (b == BTN_CROSS) {
       int pi = oldest_pending(app, app->focus_session);
       if (pi < 0) pi = oldest_pending(app, -1);
       if (pi >= 0) open_prompt(app, pi);
+      else if (working && !fs->stop_requested) {  // a deliberate second screen: STOP CLAUDE? ✕ stop · ○ back
+        app->view = VIEW_STOP;
+        LOG_I(TAG, "stop screen for %s/%.8s", fs->host, fs->id);
+      } else if (fs) {
+        set_hint(app, fs->wait_for_me ? "WAITING FOR CLAUDE" : "SQUARE = WAIT FOR ME", now);
+      }
     }
   }
   update_lightbar(app, fx);
 }
 
 void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
+  app->now_ms = now;
+  if (app->view == VIEW_SNAKE) {
+    int r = snake_tick(&app->snake, now);
+    if (r > 0) fx_pad(fx, app->lightbar, 30);       // tiny tick when it eats
+    else if (r < 0) fx_pad(fx, 0xff2030, 300);      // thud on a crash
+  }
   for (int i = 0; i < APP_MAX_PENDING; i++)
     if (app->pending[i].used && time_reached(now, app->pending[i].deadline_ms))
       resolve(app, i, hook_reply_empty(), "device timeout → terminal will ask", fx);

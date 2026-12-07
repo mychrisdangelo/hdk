@@ -90,7 +90,8 @@ def test_large_bash_hook_is_trimmed_and_parsed(sim):
     status, data = sim.request("POST", "/hooks", json.dumps(big).encode(), host="mac-a", timeout=60)
     assert (status, json.loads(data)) == (200, {})
     s = sim.state()["sessions"][0]
-    assert s["tool"] == "Bash" and s["detail"].startswith("echo yyy")
+    # the session screen shows Claude's short description; it survived trimming the 400KB command
+    assert s["tool"] == "Bash" and s["detail"] == big["tool_input"]["description"]
 
 
 def test_long_ask_user_question_is_echoed_verbatim(sim):

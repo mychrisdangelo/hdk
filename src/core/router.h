@@ -1,6 +1,9 @@
 // HTTP API v1, transport-agnostic: the shell (sim sockets, esp_http_server, USB bridge) builds an
 // http_req_t, calls router_handle, then executes fx (replies may arrive later for parked requests).
 //
+// Setup network (req->setup_link): only GET /setup (also /), GET+POST /api/v1/wifi and health; no token —
+// joining it needed the password shown on the Tidbyt's screen. Changing WiFi is never possible from the LAN.
+//
 // Auth: when app->token is set, every untrusted request except GET /api/v1/health needs X-Tidbyt-Token.
 // Without it: 401 at once (hooks are never parked or shown), and health is reduced to {ok,name,api,version}.
 #pragma once
@@ -19,6 +22,7 @@ typedef struct {
   const char* host;    // X-Tidbyt-Host header (machine label), NULL if absent
   uint32_t req_id;     // unique per request, assigned by the shell
   bool trusted;        // came over a trusted link (USB tether): no token needed. WiFi/LAN is never trusted.
+  bool setup_link;     // came over the Tidbyt's own WiFi setup network (§4c): only /setup + /api/v1/wifi answer
 } http_req_t;
 
 // Largest request body a transport accepts (bigger → 413; hook bodies are trimmed first, see core/jsontrim.h).

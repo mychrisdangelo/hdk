@@ -7,6 +7,7 @@
 #include "core/hooks.h"
 #include "core/input.h"
 #include "core/ui/fb.h"
+#include "core/snake.h"
 
 #define APP_MAX_SESSIONS 12
 #define APP_MAX_PENDING 8
@@ -18,6 +19,7 @@
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_FOCUS_MAX 16
+#define APP_SCAN_MAX 12
 typedef enum { SESS_IDLE, SESS_THINKING, SESS_TOOL, SESS_NEEDS_YOU, SESS_DONE } sess_status_t;
 
 typedef struct {
@@ -56,6 +58,7 @@ typedef struct {
   pend_kind_t kind;
   char tool[24];
   char detail[160];
+  char summary[96];        // Claude's short description ("Run unit tests"); the real command stays in detail
   char* tool_input_json;   // owned
   char* suggestions_json;  // owned, may be NULL
   int n_questions;
@@ -67,10 +70,12 @@ typedef struct {
 } pending_t;
 
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG } view_t;
+// VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
+// VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE } view_t;
 
 // One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_INFO_NETWORK } menu_kind_t;
+typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_SNAKE, MENU_INFO_NETWORK } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // MENU_SESSION: index into sessions
@@ -91,16 +96,35 @@ typedef struct {
   char transport[12];  // "sim" | "wifi" | "usb"
   uint32_t lightbar;   // last lightbar colour sent (0xRRGGBB), to avoid resending
   int menu_cursor;     // VIEW_MENU selection
+  snake_t snake;       // the SNAKE app (PS menu)
+  uint32_t now_ms;     // last time the shell gave us (seeds games)
+  char hint[32];       // short on-screen tip until hint_until
+  uint32_t hint_until;
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
   uint32_t pad_hz;     // controller reports/s
   char health_extra[768];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
   // Network, kept fresh by the shell. net_state "" = this build/sim has no WiFi (no NETWORK row, no IP shown).
-  char net_state[12];  // "off" | "joining" | "up"
+  char net_state[12];  // "off" | "joining" | "up" | "setup" (the Tidbyt's own setup network is on)
   char net_ip[16];     // dotted quad while up, else ""
   char net_host[32];   // mDNS name, e.g. "claude-tidbyt.local"
+  // WiFi setup (§4c). The password typed on the setup page is never stored here: it goes straight to an
+  // FX_WIFI effect and the shell's network code (NVS), and is never logged or returned.
+  char wifi_ssid[33];  // network the Tidbyt is set up to join ("" = none saved)
+  char setup_ssid[33]; // the Tidbyt's own setup network, e.g. "CLAUDE-TIDBYT-2374"
+  char setup_pass[20]; // its password (shown on screen: seeing it = permission)
+  char setup_ip[16];   // "192.168.4.1"
+  char join_state[12]; // "" | "joining" | "ok" | "failed"
+  char join_ssid[33];  // network being tried / last tried
+  int n_scan;
+  struct {
+    char ssid[33];
+    int8_t rssi;
+    bool secure;
+  } scan[APP_SCAN_MAX];
 } app_t;
 
-typedef enum { FX_REPLY, FX_PAD } fx_kind_t;
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI } fx_kind_t;
+typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
 typedef struct {
   fx_kind_t kind;
   // FX_REPLY
@@ -112,6 +136,9 @@ typedef struct {
   // FX_PAD
   uint8_t r, g, b;
   uint16_t rumble_ms;
+  // FX_WIFI: op; for WIFI_JOIN, ssid + password in body (malloc'd, NUL-terminated; wiped by fx_free; never log)
+  wifi_op_t wifi_op;
+  char ssid[33];
 } fx_t;
 
 #define FX_MAX 16
@@ -150,6 +177,15 @@ bool app_session_quiet(const session_t* s, uint32_t now);  // working, but no ho
 int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps, then NETWORK (if any)
 // Shell → app: WiFi state changed (state "off"/"joining"/"up", ip "" unless up). Logs transitions.
 void app_set_network(app_t* app, const char* state, const char* ip, const char* host);
+// Shell → app: WiFi setup details (own network name/password/IP, saved network, join progress).
+void app_set_setup(app_t* app, const char* setup_ssid, const char* setup_pass, const char* setup_ip,
+                   const char* wifi_ssid, const char* join_state, const char* join_ssid);
+// Shell → app: networks found by the last scan (setup page list). n ≤ APP_SCAN_MAX.
+void app_set_scan(app_t* app, int n, const char* const* ssid, const int8_t* rssi, const bool* secure);
+// Start / stop WiFi setup (menu NETWORK ✕, ○ on the setup screen). Emits FX_WIFI.
+void app_wifi_setup(app_t* app, bool on, fx_list_t* fx);
+// Setup page: join this network. Emits FX_WIFI(WIFI_JOIN) with the password (not kept in app_t).
+void app_wifi_join(app_t* app, const char* ssid, const char* password, fx_list_t* fx);
 const char* app_view_name(view_t v);
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);

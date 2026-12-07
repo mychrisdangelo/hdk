@@ -1,4 +1,5 @@
 #include "core/router.h"
+#include "core/setup_page.h"
 
 #include <cJSON.h>
 #include <stdio.h>
@@ -176,6 +177,46 @@ static void handle_focus(app_t* app, const http_req_t* req, uint32_t now, fx_lis
   reply_json(fx, req->req_id, 200, body);
 }
 
+// GET /api/v1/wifi — setup page status: no secrets (the saved password is never readable).
+static char* wifi_json(const app_t* app) {
+  cJSON* root = cJSON_CreateObject();
+  cJSON_AddStringToObject(root, "state", app->net_state);
+  cJSON_AddStringToObject(root, "ip", app->net_ip);
+  cJSON_AddStringToObject(root, "host", app->net_host);
+  cJSON_AddStringToObject(root, "saved", app->wifi_ssid);
+  cJSON_AddStringToObject(root, "join", app->join_state);
+  cJSON_AddStringToObject(root, "join_ssid", app->join_ssid);
+  cJSON* nets = cJSON_AddArrayToObject(root, "networks");
+  for (int i = 0; i < app->n_scan; i++) {
+    cJSON* o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "ssid", app->scan[i].ssid);
+    cJSON_AddNumberToObject(o, "rssi", app->scan[i].rssi);
+    cJSON_AddBoolToObject(o, "secure", app->scan[i].secure);
+    cJSON_AddItemToArray(nets, o);
+  }
+  char* s = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  return s;
+}
+
+// POST /api/v1/wifi {"ssid": "...", "password": "..."} — setup network or USB only. Never logs the password.
+static void handle_wifi_join(app_t* app, const http_req_t* req, fx_list_t* fx) {
+  cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+  const cJSON* ssid = cJSON_GetObjectItemCaseSensitive(root, "ssid");
+  const cJSON* pw = cJSON_GetObjectItemCaseSensitive(root, "password");
+  size_t sl = cJSON_IsString(ssid) ? strlen(ssid->valuestring) : 0;
+  size_t pl = cJSON_IsString(pw) ? strlen(pw->valuestring) : 0;
+  if (!sl || sl > 32 || (cJSON_IsString(pw) && pl > 63) || (pl && pl < 8)) {
+    cJSON_Delete(root);
+    reply_error(fx, req->req_id, 400, "need ssid (1-32 chars) and password (empty, or 8-63 chars)");
+    return;
+  }
+  app_wifi_join(app, ssid->valuestring, pl ? pw->valuestring : "", fx);
+  if (pl) memset(pw->valuestring, 0, pl);  // don't leave the password in the parse tree's memory
+  cJSON_Delete(root);
+  reply_json(fx, req->req_id, 200, dup_str("{\"ok\":true,\"join\":\"joining\"}"));
+}
+
 static void handle_screen(const app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   fb_t* fb = malloc(sizeof(fb_t));
   uint8_t* out = malloc(FB_BYTES + 32);
@@ -197,7 +238,31 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
         (unsigned)req->body_len, req->host ? req->host : "-", req->trusted ? " [trusted link]" : "");
   const bool authed = is_authed(app, req);
   if (get && !strcmp(req->path, "/api/v1/health")) {
-    reply_json(fx, req->req_id, 200, health_json(app, now, authed));
+    reply_json(fx, req->req_id, 200, health_json(app, now, authed && !req->setup_link));
+    return;
+  }
+  // WiFi setup (§4c): the page + its API live on the setup network (and the USB cable), nowhere else.
+  const bool setup_ok = req->setup_link || req->trusted;
+  if (get && (!strcmp(req->path, "/setup") || (req->setup_link && !strcmp(req->path, "/")))) {
+    if (!setup_ok) {
+      reply_error(fx, req->req_id, 403, "WiFi setup only works from the Tidbyt's own setup network (Home > NETWORK)");
+      return;
+    }
+    fx_push_reply(fx, req->req_id, 200, "text/html; charset=utf-8", dup_str(SETUP_PAGE_HTML), strlen(SETUP_PAGE_HTML));
+    return;
+  }
+  if (!strcmp(req->path, "/api/v1/wifi")) {
+    if (get && (setup_ok || authed)) reply_json(fx, req->req_id, 200, wifi_json(app));
+    else if (post && setup_ok) handle_wifi_join(app, req, fx);
+    else if (post) {
+      LOG_W(TAG, "req %u: WiFi change refused over the LAN (setup network / USB only)", (unsigned)req->req_id);
+      reply_error(fx, req->req_id, 403, "WiFi can only be changed from the Tidbyt's own setup network");
+    } else reply_error(fx, req->req_id, 401, "unauthorized");
+    return;
+  }
+  if (req->setup_link) {  // nothing else is reachable from the setup network
+    LOG_W(TAG, "req %u %s %s over the setup network → 403", (unsigned)req->req_id, req->method, req->path);
+    reply_error(fx, req->req_id, 403, "only WiFi setup is available on this network: open /setup");
     return;
   }
   if (!authed) {  // never parked, never shown: Claude Code falls back to its terminal prompt

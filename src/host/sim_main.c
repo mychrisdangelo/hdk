@@ -46,6 +46,7 @@ typedef struct {
   size_t len, cap;
   bool parked;
   uint32_t req_id;
+  bool setup_link;  // accepted on --setup-port: behaves like the Tidbyt's own WiFi setup network
 } conn_t;
 
 static conn_t conns[MAX_CONNS];
@@ -132,11 +133,77 @@ static void write_all(int fd, const char* p, size_t n) {
 
 static bool tether_reply(fx_t* f);
 
+// ---------------------------------------------------------------- fake WiFi (setup network, scan, join)
+// Mirrors the device's network code so the setup flow is testable: password "wrongpassword" fails, anything
+// else joins after ~0.8s; the setup network then stays up 2s (so the page sees "ok") and closes.
+#define SIM_SETUP_SSID "CLAUDE-TIDBYT-SIM0"
+#define SIM_SETUP_PASS "K7QF3M9P"
+static struct {
+  bool setup;
+  char saved[33], join[12], join_ssid[33];
+  uint32_t join_at, close_at;
+  bool join_ok;
+} simnet;
+
+static void simnet_publish(void) {
+  app_set_setup(&app, simnet.setup ? SIM_SETUP_SSID : "", simnet.setup ? SIM_SETUP_PASS : "", simnet.setup ? "192.168.4.1" : "",
+                simnet.saved, simnet.join, simnet.join_ssid);
+  if (simnet.setup) {
+    static const char* ssids[] = {"HomeNet", "HomeNet-5G", "Cafe Guest"};
+    static const int8_t rssi[] = {-45, -52, -80};
+    static const bool secure[] = {true, true, false};
+    app_set_scan(&app, 3, ssids, rssi, secure);
+  }
+  app_set_network(&app, simnet.setup ? "setup" : simnet.saved[0] ? "up" : "off", !simnet.setup && simnet.saved[0] ? "127.0.0.1" : "",
+                  "claude-tidbyt.local");
+}
+
+static void simnet_effect(const fx_t* f) {
+  if (f->wifi_op == WIFI_SETUP_ON) {
+    LOG_I(TAG, "simnet: setup network %s up (password shown on screen)", SIM_SETUP_SSID);
+    simnet.setup = true;
+    simnet.join[0] = 0;
+  } else if (f->wifi_op == WIFI_SETUP_OFF) {
+    LOG_I(TAG, "simnet: setup network off");
+    simnet.setup = false;
+  } else {
+    LOG_I(TAG, "simnet: joining '%s' (password not logged)", f->ssid);
+    snprintf(simnet.join_ssid, sizeof(simnet.join_ssid), "%s", f->ssid);
+    snprintf(simnet.join, sizeof(simnet.join), "joining");
+    simnet.join_ok = !(f->body && !strcmp(f->body, "wrongpassword"));
+    simnet.join_at = now_ms() + 800;
+  }
+  simnet_publish();
+}
+
+static void simnet_tick(uint32_t t) {
+  if (simnet.join_at && (int32_t)(t - simnet.join_at) >= 0) {
+    simnet.join_at = 0;
+    snprintf(simnet.join, sizeof(simnet.join), "%s", simnet.join_ok ? "ok" : "failed");
+    LOG_I(TAG, "simnet: join '%s' %s", simnet.join_ssid, simnet.join_ok ? "OK, saved" : "FAILED (wrong password)");
+    if (simnet.join_ok) {
+      snprintf(simnet.saved, sizeof(simnet.saved), "%s", simnet.join_ssid);
+      simnet.close_at = t + 2000;
+    }
+    simnet_publish();
+  }
+  if (simnet.close_at && (int32_t)(t - simnet.close_at) >= 0) {
+    simnet.close_at = 0;
+    simnet.setup = false;
+    LOG_I(TAG, "simnet: setup network closed; on '%s'", simnet.saved);
+    simnet_publish();
+  }
+}
+
 static void run_effects(fx_list_t* fx) {
   for (int i = 0; i < fx->n; i++) {
     fx_t* f = &fx->v[i];
     if (f->kind == FX_PAD) {
       LOG_I(TAG, "pad: lightbar #%02x%02x%02x rumble=%ums", f->r, f->g, f->b, f->rumble_ms);
+      continue;
+    }
+    if (f->kind == FX_WIFI) {
+      simnet_effect(f);
       continue;
     }
     if (tether_reply(f)) continue;
@@ -223,6 +290,7 @@ static bool try_dispatch(conn_t* c) {
       .body = c->buf + head_len,
       .body_len = body_len,
       .trusted = false,  // a network link, like device WiFi
+      .setup_link = c->setup_link,
       .token = header(headers, "X-Tidbyt-Token", token, sizeof(token)),
       .host = header(headers, "X-Tidbyt-Host", host, sizeof(host)),
       .req_id = c->req_id,
@@ -477,7 +545,8 @@ int main(int argc, char** argv) {
   const char* listen_addr = "127.0.0.1";
   const char* token = getenv("TIDBYT_TOKEN");
   long timeout_ms = 0;
-  bool wifi = false;
+  bool wifi = false, setup = false;
+  int setup_port = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--listen") && i + 1 < argc) listen_addr = argv[++i];
@@ -488,8 +557,10 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--tether")) tether_fd = 0;  // opened after app_init
     else if (!strcmp(argv[i], "--tether-noise")) tether_noise = true;
     else if (!strcmp(argv[i], "--wifi")) wifi = true;
+    else if (!strcmp(argv[i], "--setup")) setup = true;            // boot with no WiFi saved: setup network on
+    else if (!strcmp(argv[i], "--setup-port") && i + 1 < argc) setup_port = atoi(argv[++i]);
     else {
-      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N]\n", argv[0]);
       return 2;
     }
   }
@@ -521,6 +592,11 @@ int main(int argc, char** argv) {
     snprintf(app.transport, sizeof(app.transport), "wifi");
     app_set_network(&app, "up", "127.0.0.1", "claude-tidbyt.local");
   }
+  if (wifi || setup) {
+    if (wifi && !setup) snprintf(simnet.saved, sizeof(simnet.saved), "HomeNet");
+    simnet.setup = setup;
+    simnet_publish();
+  }
 
   int lfd = socket(AF_INET, SOCK_STREAM, 0);
   int one = 1;
@@ -530,6 +606,18 @@ int main(int argc, char** argv) {
       listen(lfd, 32)) {
     LOG_E(TAG, "cannot listen on %s:%d: %s", listen_addr, port, strerror(errno));
     return 1;
+  }
+  int sfd = -1;  // --setup-port: the "setup network" listener (requests get setup_link)
+  if (setup_port) {
+    sfd = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in ss = {.sin_family = AF_INET, .sin_port = htons((uint16_t)setup_port)};
+    inet_pton(AF_INET, listen_addr, &ss.sin_addr);
+    if (bind(sfd, (struct sockaddr*)&ss, sizeof(ss)) || listen(sfd, 8)) {
+      LOG_E(TAG, "cannot listen on setup port %d: %s", setup_port, strerror(errno));
+      return 1;
+    }
+    LOG_I(TAG, "setup network listener http://%s:%d (requests count as the Tidbyt's own setup network)", listen_addr, setup_port);
   }
   LOG_I(TAG, "sim ready http://%s:%d (auth=%s, decide timeout=%us)", listen_addr, port, app.token[0] ? "token" : "none",
         (unsigned)(app.decide_timeout_ms / 1000));
@@ -541,10 +629,14 @@ int main(int argc, char** argv) {
 
   uint32_t last_draw = 0;
   while (!quit) {
-    struct pollfd pfd[MAX_CONNS + 3];
-    int idx[MAX_CONNS + 3], n = 0;
+    struct pollfd pfd[MAX_CONNS + 4];
+    int idx[MAX_CONNS + 4], n = 0;
     pfd[n] = (struct pollfd){.fd = lfd, .events = POLLIN};
     idx[n++] = -1;
+    if (sfd >= 0) {
+      pfd[n] = (struct pollfd){.fd = sfd, .events = POLLIN};
+      idx[n++] = -4;
+    }
     if (term_mode) {
       pfd[n] = (struct pollfd){.fd = STDIN_FILENO, .events = POLLIN};
       idx[n++] = -2;
@@ -565,8 +657,8 @@ int main(int argc, char** argv) {
     }
     for (int k = 0; r > 0 && k < n; k++) {
       if (!(pfd[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-      if (idx[k] == -1) {
-        int cfd = accept(lfd, NULL, NULL);
+      if (idx[k] == -1 || idx[k] == -4) {
+        int cfd = accept(idx[k] == -4 ? sfd : lfd, NULL, NULL);
         if (cfd < 0) continue;
         int slot = -1;
         for (int i = 0; i < MAX_CONNS && slot < 0; i++)
@@ -577,6 +669,7 @@ int main(int argc, char** argv) {
           continue;
         }
         conns[slot].fd = cfd;
+        conns[slot].setup_link = idx[k] == -4;
       } else if (idx[k] == -2) {
         on_key();
       } else if (idx[k] == -3) {
@@ -589,6 +682,7 @@ int main(int argc, char** argv) {
     fx_list_t fx = {.n = 0};
     app_on_tick(&app, t, &fx);
     run_effects(&fx);
+    simnet_tick(t);
     tether_noise_tick(t);
     if (term_mode && t - last_draw >= 50) {
       draw_term(t);

@@ -55,6 +55,8 @@ static const char* behavior(const fx_t* r) {
 
 // ---------------------------------------------------------------- status
 
+static void render_golden(const char* name);
+
 static void test_status_flow_replies_immediately(void) {
   uint32_t a = post("/hooks", "session_start", "mac-a");
   TEST_ASSERT_NOT_NULL(reply_for(a));
@@ -237,16 +239,21 @@ static void test_ps_opens_home_menu_with_sessions_and_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(3, n);  // 2 sessions + Controller test
+  TEST_ASSERT_EQUAL_INT(4, n);  // 2 sessions + Controller test + Snake
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
-  press(BTN_UP, 0);  // wraps to the last row: Controller test
+  press(BTN_UP, 0);  // wraps to the last row: Snake
+  TEST_ASSERT_EQUAL_INT(3, app.menu_cursor);
+  press(BTN_UP, 0);  // Controller test
   TEST_ASSERT_EQUAL_INT(2, app.menu_cursor);
   press(BTN_CROSS, 0);
   TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
   press(BTN_TRIANGLE, 0);  // buttons are just being tested in diagnostics
   TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
-  press(BTN_CIRCLE, 0);  // ○ = back
+  press(BTN_CIRCLE, 0);  // ○ too: it's being tested, not "back"
+  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
+  press(BTN_PS, 0);  // only PS leaves
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  app.menu_cursor = 3;  // PS reopens Home at the focused session; put the cursor on the last row (Snake)
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);
@@ -273,7 +280,18 @@ static cJSON* parse(const fx_t* r) { return cJSON_Parse(r->body); }
 static void test_circle_while_working_stops_at_next_hook(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   post("/hooks", "pre_tool_use_bash", "mac-a");
-  press(BTN_CIRCLE, 0);
+  press(BTN_CIRCLE, 0);  // ○ is "back" now: never stops
+  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  press(BTN_CIRCLE, 0);  // ○ in Home → back to the session
+  press(BTN_CROSS, 0);   // ✕ on a working session → STOP CLAUDE?
+  TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
+  render_golden("claude_stop_confirm");
+  press(BTN_CIRCLE, 0);  // ○ backs out, nothing stopped
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  press(BTN_CROSS, 0);
+  press(BTN_CROSS, 0);  // confirm
   TEST_ASSERT_TRUE(app.sessions[0].stop_requested);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // stays on the session, shows STOPPING
   uint32_t id = post("/hooks", "post_tool_use_bash", "mac-a");
@@ -290,7 +308,8 @@ static void test_circle_while_working_stops_at_next_hook(void) {
 
 static void test_stop_on_pre_tool_use_also_denies_the_tool(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_CIRCLE, 0);
+  press(BTN_CROSS, 0);
+  press(BTN_CROSS, 0);
   uint32_t id = post("/hooks", "pre_tool_use_bash", "mac-a");
   cJSON* r = parse(reply_for(id));
   TEST_ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(r, "continue")));
@@ -300,7 +319,8 @@ static void test_stop_on_pre_tool_use_also_denies_the_tool(void) {
 
 static void test_new_prompt_cancels_a_pending_stop(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
-  press(BTN_CIRCLE, 0);
+  press(BTN_CROSS, 0);
+  press(BTN_CROSS, 0);
   post("/hooks", "stop", "mac-a");  // turn ended before any tool: a text-only reply
   TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
   TEST_ASSERT_EQUAL(STOP_TOO_LATE, app.sessions[0].stop_outcome);  // tell the user, don't pretend
@@ -314,23 +334,23 @@ static void test_new_prompt_cancels_a_pending_stop(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
 }
 
-static void test_circle_on_permission_is_deny_and_interrupt(void) {
+static void test_circle_on_a_prompt_is_back(void) {
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CIRCLE, 0);  // back: nothing answered, still waiting
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_NULL(reply_for(id));
+  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+  uint32_t q = post("/hooks/decide", "pre_tool_use_ask", "mac-b");
   press(BTN_CIRCLE, 0);
-  cJSON* r = parse(reply_for(id));
-  cJSON* d = cJSON_GetObjectItem(cJSON_GetObjectItem(r, "hookSpecificOutput"), "decision");
-  TEST_ASSERT_EQUAL_STRING("deny", cJSON_GetObjectItem(d, "behavior")->valuestring);
-  TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(d, "interrupt")));
-  cJSON_Delete(r);
-  id = post("/hooks/decide", "permission_request_bash", "mac-a");
-  press(BTN_TRIANGLE, 0);  // △ = plain no: Claude keeps going
-  TEST_ASSERT_NULL(strstr(reply_for(id)->body, "interrupt"));
+  TEST_ASSERT_NULL(reply_for(q));
 }
 
-static void test_circle_on_question_stops(void) {
-  uint32_t id = post("/hooks/decide", "pre_tool_use_ask", "mac-a");
-  press(BTN_CIRCLE, 0);
-  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"continue\":false"));
+static void test_cross_with_nothing_to_do_shows_a_hint(void) {
+  post("/hooks", "user_prompt_submit", "mac-a");
+  post("/hooks", "stop", "mac-a");  // done
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_TRUE(app.hint[0] && app.hint_until > now);
 }
 
 static void test_ps_leaves_prompt_unanswered(void) {
@@ -456,6 +476,54 @@ static void test_quiet_session_stops_pretending(void) {
 
 // ---------------------------------------------------------------- router
 
+static void test_snake_plays_eats_and_crashes(void) {
+  press(BTN_PS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX), si = -1;
+  for (int i = 0; i < n; i++) if (items[i].kind == MENU_APP_SNAKE) si = i;
+  TEST_ASSERT_TRUE(si >= 0);
+  app.menu_cursor = si;
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);
+  snake_t* g = &app.snake;
+  TEST_ASSERT_EQUAL(SNAKE_READY, g->state);
+  render_golden("snake_ready");
+  // put food right in front of the head and go
+  g->fx = (uint8_t)(g->x[g->head] + 1);
+  g->fy = g->y[g->head];
+  press(BTN_RIGHT, 0);
+  TEST_ASSERT_EQUAL(SNAKE_PLAYING, g->state);
+  TEST_ASSERT_EQUAL_INT(1, snake_tick(g, now));
+  TEST_ASSERT_EQUAL_INT(1, g->score);
+  for (int i = 0; i < 3; i++) snake_tick(g, now + 1000u * (i + 1));
+  TEST_ASSERT_EQUAL_INT(5, g->len);  // +2 per bite
+  render_golden("snake_playing");
+  // reversing is ignored; ○ goes back to the menu and pauses
+  TEST_ASSERT_FALSE(snake_press(g, BTN_LEFT, now));
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL(SNAKE_PAUSED, g->state);
+  // crash into yourself: a tight square turn with len 5
+  app.menu_cursor = si;
+  press(BTN_CROSS, 0);  // SNAKE again: resumes paused
+  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);
+  press(BTN_CROSS, 0);  // unpause
+  uint32_t t = now + 10000;
+  snake_press(g, BTN_DOWN, t); snake_tick(g, t += 1000);
+  snake_press(g, BTN_LEFT, t); snake_tick(g, t += 1000);
+  snake_press(g, BTN_UP, t);
+  TEST_ASSERT_EQUAL_INT(-1, snake_tick(g, t += 1000));
+  TEST_ASSERT_EQUAL(SNAKE_DEAD, g->state);
+  TEST_ASSERT_EQUAL_INT(1, g->best);
+  snake_press(g, BTN_CROSS, t + 100);  // too soon after the crash: ignored
+  TEST_ASSERT_EQUAL(SNAKE_DEAD, g->state);
+  render_golden("snake_crashed");
+  snake_press(g, BTN_CROSS, t + 1000);  // restart
+  TEST_ASSERT_EQUAL(SNAKE_READY, g->state);
+  TEST_ASSERT_EQUAL_INT(0, g->score);
+  TEST_ASSERT_EQUAL_INT(1, g->best);
+}
+
 static void test_router_auth_and_errors(void) {
   snprintf(app.token, sizeof(app.token), "s3cret");
   uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
@@ -575,18 +643,100 @@ static void test_router_wifi_auth(void) {
 
 static void test_network_row_and_boot_address(void) {
   menu_item_t items[APP_MENU_MAX];
-  TEST_ASSERT_EQUAL_INT(1, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  TEST_ASSERT_EQUAL_INT(2, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
   app_set_network(&app, "joining", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(2, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[1].kind);
+  TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[2].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
   render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
   press(BTN_PS, 0);
-  press(BTN_DOWN, 0);  // controller test → network
-  TEST_ASSERT_EQUAL_INT(1, app.menu_cursor);
+  press(BTN_UP, 0);  // wraps to the last row: network
+  TEST_ASSERT_EQUAL_INT(2, app.menu_cursor);
   render_golden("claude_menu_network");
-  press(BTN_CROSS, 0);  // info only: stays in the menu
+  press(BTN_CROSS, 0);  // ✕ on NETWORK = WiFi setup
+  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);
+  bool asked = false;
+  for (int i = 0; i < fx.n; i++) asked |= fx.v[i].kind == FX_WIFI && fx.v[i].wifi_op == WIFI_SETUP_ON;
+  TEST_ASSERT_TRUE(asked);
+}
+
+static fx_t* find_wifi_fx(wifi_op_t op) {
+  for (int i = 0; i < fx.n; i++)
+    if (fx.v[i].kind == FX_WIFI && fx.v[i].wifi_op == op) return &fx.v[i];
+  return NULL;
+}
+
+static uint32_t req_link(const char* method, const char* path, const char* body, bool setup_link, bool trusted) {
+  http_req_t r = {.method = method, .path = path, .body = body, .body_len = body ? strlen(body) : 0,
+                  .req_id = next_id++, .setup_link = setup_link, .trusted = trusted};
+  router_handle(&app, &r, now, &fx);
+  return r.req_id;
+}
+
+static void test_wifi_setup_screen_and_join(void) {
+  snprintf(app.token, sizeof(app.token), "secret");  // like the device: token required on the LAN
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "", "", "");
+  app_set_network(&app, "setup", "", "claude-tidbyt.local");
+  TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);  // no WiFi saved → the setup screen comes up by itself
+  render_golden("setup_screen");
+  const char* ssids[] = {"HomeNet", "Cafe"};
+  int8_t rssi[] = {-48, -77};
+  bool secure[] = {true, false};
+  app_set_scan(&app, 2, ssids, rssi, secure);
+
+  // the page and its API answer on the setup network, without a token
+  uint32_t id = req_link("GET", "/", NULL, true, false);
+  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "Claude Tidbyt"));
+  id = req_link("GET", "/api/v1/wifi", NULL, true, false);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"HomeNet\""));
+  TEST_ASSERT_NULL(strstr(reply_for(id)->body, "K7QF3M9P"));  // never echoes passwords
+  // nothing else is reachable from the setup network
+  id = req_link("GET", "/api/v1/state", NULL, true, false);
+  TEST_ASSERT_EQUAL_INT(403, reply_for(id)->status);
+  id = req_link("POST", "/hooks", "{}", true, false);
+  TEST_ASSERT_EQUAL_INT(403, reply_for(id)->status);
+  // and WiFi can't be changed from the LAN, even with the token
+  http_req_t lan = {.method = "POST", .path = "/api/v1/wifi", .body = "{\"ssid\":\"Evil\",\"password\":\"12345678\"}",
+                    .req_id = next_id++, .token = "secret"};
+  lan.body_len = strlen(lan.body);
+  router_handle(&app, &lan, now, &fx);
+  TEST_ASSERT_EQUAL_INT(403, reply_for(lan.req_id)->status);
+  TEST_ASSERT_NULL(find_wifi_fx(WIFI_JOIN));
+  id = req_link("GET", "/setup", NULL, false, false);
+  TEST_ASSERT_EQUAL_INT(403, reply_for(id)->status);
+
+  // bad input
+  id = req_link("POST", "/api/v1/wifi", "{\"ssid\":\"HomeNet\",\"password\":\"short\"}", true, false);
+  TEST_ASSERT_EQUAL_INT(400, reply_for(id)->status);
+  // join: the password goes to the effect only
+  id = req_link("POST", "/api/v1/wifi", "{\"ssid\":\"HomeNet\",\"password\":\"correct horse\"}", true, false);
+  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
+  fx_t* j = find_wifi_fx(WIFI_JOIN);
+  TEST_ASSERT_NOT_NULL(j);
+  TEST_ASSERT_EQUAL_STRING("HomeNet", j->ssid);
+  TEST_ASSERT_EQUAL_STRING("correct horse", j->body);
+  TEST_ASSERT_EQUAL_STRING("joining", app.join_state);
+  TEST_ASSERT_NULL(memmem(&app, sizeof(app), "correct horse", 13));  // not kept anywhere in app state
+  render_golden("setup_joining");
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "", "failed", "HomeNet");
+  render_golden("setup_failed");
+  // success: the shell reports the new network; setup closes → home shows the address
+  app_set_setup(&app, "", "", "", "HomeNet", "ok", "HomeNet");
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+}
+
+static void test_circle_on_setup_screen(void) {
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "", "", "");
+  app_set_network(&app, "setup", "", "claude-tidbyt.local");
+  press(BTN_CIRCLE, 0);  // nothing saved: leave the screen, keep the setup network up
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "HomeNet", "", "");
+  app_wifi_setup(&app, true, &fx);
+  press(BTN_CIRCLE, 0);  // WiFi saved: ○ cancels setup
+  TEST_ASSERT_NOT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
 }
 
 int main(void) {
@@ -611,8 +761,8 @@ int main(void) {
   RUN_TEST(test_circle_while_working_stops_at_next_hook);
   RUN_TEST(test_stop_on_pre_tool_use_also_denies_the_tool);
   RUN_TEST(test_new_prompt_cancels_a_pending_stop);
-  RUN_TEST(test_circle_on_permission_is_deny_and_interrupt);
-  RUN_TEST(test_circle_on_question_stops);
+  RUN_TEST(test_circle_on_a_prompt_is_back);
+  RUN_TEST(test_cross_with_nothing_to_do_shows_a_hint);
   RUN_TEST(test_ps_leaves_prompt_unanswered);
   RUN_TEST(test_stop_finishes_normally_unless_waiting);
   RUN_TEST(test_square_waits_and_quick_reply_continues);
@@ -622,6 +772,9 @@ int main(void) {
   RUN_TEST(test_focus_word_replaces_spinner_word);
   RUN_TEST(test_focus_creates_unknown_session_and_rejects_bad_input);
   RUN_TEST(test_quiet_session_stops_pretending);
+  RUN_TEST(test_wifi_setup_screen_and_join);
+  RUN_TEST(test_circle_on_setup_screen);
+  RUN_TEST(test_snake_plays_eats_and_crashes);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);

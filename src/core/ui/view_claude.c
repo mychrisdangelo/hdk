@@ -47,7 +47,10 @@ static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
 
 // Home menu NETWORK row: "192.168.1.42" (green ⏺, fits 64px) / "WIFI JOINING" / "WIFI OFF".
 static void network_label(const app_t* app, char* out, size_t n, rgb_t* c) {
-  if (app->net_ip[0]) {
+  if (!strcmp(app->net_state, "setup")) {
+    snprintf(out, n, "WIFI SETUP ON");
+    *c = C_YELLOW;
+  } else if (app->net_ip[0]) {
     snprintf(out, n, "%s", app->net_ip);
     *c = C_GREEN;
   } else if (!strcmp(app->net_state, "joining")) {
@@ -210,14 +213,21 @@ static void prompt_header(fb_t* fb, const char* title, rgb_t fg, rgb_t bg, int o
 }
 
 static void view_permission(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now) {
-  char title[40];
-  snprintf(title, sizeof(title), "ALLOW %s?", p->tool[0] ? p->tool : "TOOL");
-  prompt_header(fb, title, C_PINK, (now / 600) % 2 ? rgb(58, 15, 51) : rgb(42, 10, 37), app_pending_count(app) - 1, now);
-  text_ticker(fb, 0, 9, 64, p->detail[0] ? p->detail : "(no details)", C_WHITE, now);
   const session_t* s = &app->sessions[p->session];
-  char who[48];
-  snprintf(who, sizeof(who), "%s @ %s", s->project[0] ? s->project : "?", s->host);
-  text_ticker(fb, 0, 16, 64, who, C_DIM, now);
+  char title[96];
+  if (p->summary[0]) {  // two lines of text: Claude's description, then the real command; the machine joins the header
+    snprintf(title, sizeof(title), "ALLOW %s? %s @ %s", p->tool[0] ? p->tool : "TOOL", s->project[0] ? s->project : "?", s->host);
+    prompt_header(fb, title, C_PINK, (now / 600) % 2 ? rgb(58, 15, 51) : rgb(42, 10, 37), app_pending_count(app) - 1, now);
+    text_ticker(fb, 0, 9, 64, p->summary, C_WHITE, now);
+    text_ticker(fb, 0, 16, 64, p->detail, C_DIM, now);  // what will actually run: always visible
+  } else {
+    snprintf(title, sizeof(title), "ALLOW %s?", p->tool[0] ? p->tool : "TOOL");
+    prompt_header(fb, title, C_PINK, (now / 600) % 2 ? rgb(58, 15, 51) : rgb(42, 10, 37), app_pending_count(app) - 1, now);
+    text_ticker(fb, 0, 9, 64, p->detail[0] ? p->detail : "(no details)", C_WHITE, now);
+    char who[48];
+    snprintf(who, sizeof(who), "%s @ %s", s->project[0] ? s->project : "?", s->host);
+    text_ticker(fb, 0, 16, 64, who, C_DIM, now);
+  }
   // buttons spread across the bottom; the focused one is bright and underlined (✕ presses it)
   int n = app_permission_buttons(p);
   int focus = (app->held & BTN_R2) && p->suggestions_json ? 1 : p->cursor;  // holding R2 previews ALWAYS
@@ -281,6 +291,55 @@ static bool session_needs_you(const app_t* app, int si) {
   return false;
 }
 
+// WiFi setup (§4c): join the Tidbyt's own network with the password shown, then open the address.
+//   WIFI SETUP              header
+//   JOIN CLAUDE-TIDBYT-2374 (scrolls)
+//   PASS K7QF3M9P
+//   192.168.4.1             → or the join progress
+static void view_setup(const app_t* app, fb_t* fb, uint32_t now) {
+  fb_rect(fb, 0, 0, 64, 7, rgb(20, 50, 110));
+  text_draw(fb, 1, 1, "WIFI SETUP", C_WHITE);
+  if (strcmp(app->net_state, "setup") || !app->setup_ssid[0]) {  // asked for, not up yet
+    text_ticker(fb, 0, 12, 64, "STARTING...", C_DIM, now);
+    return;
+  }
+  char line[96];  // fits the longest message with a 32-char SSID
+  snprintf(line, sizeof(line), "JOIN %s", app->setup_ssid);
+  text_ticker(fb, 0, 9, 64, line, C_WHITE, now);
+  text_draw(fb, 0, 17, "PASS", C_DIM);
+  text_draw(fb, 19, 17, app->setup_pass, C_YELLOW);
+  if (!strcmp(app->join_state, "joining")) {
+    snprintf(line, sizeof(line), "JOINING %s...", app->join_ssid);
+    text_ticker(fb, 0, 25, 64, line, (now / 400) % 2 ? C_AMBER : rgb_dim(C_AMBER, 50), now);
+  } else if (!strcmp(app->join_state, "failed")) {
+    snprintf(line, sizeof(line), "COULDN'T JOIN %s - WRONG PASSWORD?", app->join_ssid);
+    text_ticker(fb, 0, 25, 64, line, C_RED, now);
+  } else if (!strcmp(app->join_state, "ok")) {
+    snprintf(line, sizeof(line), "JOINED %s %s", app->join_ssid, app->net_ip);
+    text_ticker(fb, 0, 25, 64, line, C_GREEN, now);
+  } else {
+    text_draw(fb, 0, 25, app->setup_ip[0] ? app->setup_ip : "192.168.4.1", C_CYAN);
+  }
+}
+
+// STOP CLAUDE?  ✕ stop (at Claude's next step) · ○ back. Reached only by ✕ on a working session.
+static void view_stop(const app_t* app, fb_t* fb, uint32_t now) {
+  fb_rect(fb, 0, 0, 64, 7, rgb(90, 15, 25));
+  text_draw(fb, 1, 1, "STOP CLAUDE?", C_WHITE);
+  int si = app->focus_session;
+  if (si >= 0 && app->sessions[si].used) {
+    const session_t* s = &app->sessions[si];
+    char who[64];
+    snprintf(who, sizeof(who), "%s @ %s", s->project[0] ? s->project : "?", s->host);
+    text_ticker(fb, 0, 9, 64, s->focus[0] ? s->focus : who, C_WHITE, now);
+    text_ticker(fb, 0, 16, 64, s->detail, C_DIM, now);
+  }
+  glyph_draw(fb, 2, 25, GLYPH_CROSS, C_BLUE);
+  text_draw(fb, 8, 25, "STOP", C_RED);
+  glyph_draw(fb, 34, 25, GLYPH_CIRCLE, C_RED);
+  text_draw(fb, 40, 25, "BACK", C_DIM);
+}
+
 // PS menu: your Claude sessions, then apps. ↑/↓ select, ✕ open, ○ back.
 static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
   menu_item_t items[APP_MENU_MAX];
@@ -307,6 +366,10 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       g = GLYPH_PAD;
       gc = C_BLUE;
       snprintf(label, sizeof(label), "CONTROLLER TEST");
+    } else if (items[i].kind == MENU_APP_SNAKE) {
+      g = GLYPH_SPARK;
+      gc = rgb(120, 255, 140);
+      snprintf(label, sizeof(label), app->snake.state == SNAKE_PAUSED ? "SNAKE (PAUSED %d)" : "SNAKE", app->snake.score);
     } else if (items[i].kind == MENU_INFO_NETWORK) {
       g = GLYPH_DOT;
       network_label(app, label, sizeof(label), &gc);
@@ -355,6 +418,18 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
     view_menu(app, fb, now_ms);
     return;
   }
+  if (app->view == VIEW_SNAKE) {
+    snake_render(&app->snake, fb, now_ms, app_pending_count(app) > 0);
+    return;
+  }
+  if (app->view == VIEW_STOP) {
+    view_stop(app, fb, now_ms);
+    return;
+  }
+  if (app->view == VIEW_SETUP) {
+    view_setup(app, fb, now_ms);
+    return;
+  }
   if (app->view == VIEW_DIAG) {
     diag_status_t st = {.wifi_up = !strcmp(app->net_state, "up"), .http_active = false, .report_hz = app->pad_hz};
     view_diag_pad(fb, &app->pad, &st, now_ms);
@@ -368,4 +443,8 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
     return;
   }
   view_home(app, fb, now_ms);
+  if (app->hint[0] && now_ms < app->hint_until) {  // short tip over the footer
+    fb_rect(fb, 0, 22, 64, 10, rgb(20, 20, 30));
+    text_ticker(fb, 0, 24, 64, app->hint, C_YELLOW, now_ms);
+  }
 }
