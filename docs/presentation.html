@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Tidbyt — Presentation</title>
+<style>
+  :root { --bg:#0b0b10; --panel:#14141c; --line:#2a2a36; --fg:#e6e6ee; --dim:#9090a0;
+          --orange:#ff8a3d; --blue:#5aa9ff; --green:#3ddc84; --pink:#ff6fd8; --yellow:#ffd23d; --red:#ff5a6a; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font: 20px/1.5 ui-sans-serif, -apple-system, "Helvetica Neue", sans-serif; overflow:hidden; }
+  .slide { position:absolute; inset:0; padding: 6vh 7vw 9vh; display:none; flex-direction:column; justify-content:center; }
+  .slide.on { display:flex; animation: in .25s steps(4); }
+  @keyframes in { from { opacity:0; transform: translateY(8px); } to { opacity:1; transform:none; } }
+  h1, h2, .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  h1 { font-size: 64px; margin: 0; line-height: 1.05; } h1 b { color: var(--orange); }
+  h2 { font-size: 36px; margin: 0 0 22px; } h2::before { content: "▚ "; color: var(--orange); }
+  .kicker { font: 15px ui-monospace, Menlo, monospace; color: var(--orange); letter-spacing: .14em; text-transform: uppercase; margin-bottom: 10px; }
+  p, li { color: #d2d2de; } li { margin: 6px 0; } .dim { color: var(--dim); }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: .85em; background:#1d1d28; padding: 1px 6px; border-radius: 4px; color:#ffd9bf; }
+  .cols { display:grid; grid-template-columns: 1fr 1fr; gap: 4vw; align-items:center; }
+  .grid3 { display:grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .card { background: var(--panel); border:1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .card canvas { display:block; border-radius: 4px; } .cap { font: 14px ui-monospace, Menlo, monospace; color: var(--dim); margin-top: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 18px; }
+  td, th { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; }
+  th { font: 13px ui-monospace, Menlo, monospace; color: var(--dim); text-transform: uppercase; }
+  pre { background: var(--panel); border:1px solid var(--line); border-radius: 8px; padding: 14px 18px; font: 15px/1.5 ui-monospace, Menlo, monospace; color:#d8d8e4; overflow:auto; margin: 0; }
+  .big { font-size: 28px; } .huge { font: 700 88px ui-monospace, Menlo, monospace; color: var(--orange); }
+  svg.seq { width:100%; height:auto; background: var(--panel); border:1px solid var(--line); border-radius: 8px; color: var(--fg); }
+  svg .actor { fill:#1f1f2c; stroke: var(--orange); } svg .actor-t { fill: var(--fg); font: 12px ui-monospace, Menlo, monospace; }
+  svg .life { stroke:#3a3a4a; stroke-dasharray: 3 4; } svg .msg { stroke: var(--fg); stroke-width:1.4; fill:none; color: var(--fg); }
+  svg .msg.dash { stroke-dasharray: 5 4; stroke: var(--dim); color: var(--dim); } svg .msg.hot { stroke: var(--pink); color: var(--pink); }
+  svg .msg-t { fill:#d6d6e2; font: 11.5px ui-monospace, Menlo, monospace; } svg .note { fill:#22222e; stroke:#44445a; }
+  svg .note.hot { fill:#2e1430; stroke: var(--pink); } svg .note-t { fill: var(--yellow); font: 11px ui-monospace, Menlo, monospace; }
+  .btn { display:inline-block; width: 1.5em; text-align:center; font-weight: 700; }
+  .x { color: var(--blue); } .o { color: var(--red); } .t { color: var(--green); } .s { color: var(--pink); }
+  /* chrome */
+  #bar { position: fixed; left:0; bottom:0; height:4px; background: var(--orange); transition: width .2s steps(6); }
+  #hud { position: fixed; right: 18px; bottom: 14px; font: 13px ui-monospace, Menlo, monospace; color: var(--dim); }
+  #hud a { color: var(--dim); }
+  /* quiz */
+  .q { font-size: 26px; margin-bottom: 18px; } .opts { display:grid; gap: 10px; }
+  .opt { font: inherit; font-size: 19px; text-align:left; background: var(--panel); color: var(--fg); border: 2px solid var(--line); border-radius: 8px; padding: 12px 16px; cursor: pointer; }
+  .opt:hover { border-color: var(--blue); } .opt.right { border-color: var(--green); background:#0f2419; } .opt.wrong { border-color: var(--red); background:#2a1015; }
+  .why { margin-top: 16px; padding: 12px 16px; border-left: 3px solid var(--yellow); background:#1a1810; display:none; font-size: 18px; }
+  .why.on { display:block; } .score { font: 15px ui-monospace, Menlo, monospace; color: var(--yellow); margin-bottom: 8px; }
+</style>
+</head>
+<body>
+
+<!-- ============================ PRODUCT ============================ -->
+<section class="slide">
+  <div class="cols">
+    <div>
+      <div class="kicker">product overview · tech deep dive · quiz</div>
+      <h1>Claude <b>Tidbyt</b></h1>
+      <p class="big">A 10-foot, big-pixel console for Claude Code.<br>See every session. Approve from the couch.</p>
+      <p class="dim mono">← → or space to navigate · Phase 0 · 2026-12-06</p>
+    </div>
+    <div class="card"><canvas data-view="boot" data-scale="9"></canvas></div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">the problem</div>
+  <h2>Claude works. You wait at the keyboard.</h2>
+  <ul class="big">
+    <li>Long agent runs stall on a <b>permission prompt</b> you didn't see.</li>
+    <li>Several sessions on several Macs: <b>which one needs me?</b></li>
+    <li>Small decisions ("React or Vue?") shouldn't mean walking back to your desk.</li>
+  </ul>
+  <p class="big">→ An ambient screen across the room, plus a controller in your hand.</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">the product</div>
+  <h2>Big pixel energy, 64×32</h2>
+  <div class="grid3">
+    <div class="card"><canvas data-view="carousel" data-scale="6"></canvas><div class="cap">every session at a glance · L1/R1</div></div>
+    <div class="card"><canvas data-view="permission" data-scale="6"></canvas><div class="cap">approve <span class="x">✕</span> · deny <span class="t">△</span> · details <span class="s">□</span></div></div>
+    <div class="card"><canvas data-view="choice" data-scale="6"></canvas><div class="cap">answer Claude's questions</div></div>
+    <div class="card"><canvas data-view="done" data-scale="6"></canvas><div class="cap">done → <span class="x">✕</span> continue (couch mode)</div></div>
+    <div class="card"><canvas data-view="pairing" data-scale="6"></canvas><div class="cap">pair a DualSense in seconds</div></div>
+    <div class="card"><canvas data-view="network" data-scale="6"></canvas><div class="cap">find it: IP, QR, claude-tidbyt.local</div></div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">the product</div>
+  <h2>One button grammar, everywhere</h2>
+  <div class="cols">
+    <table>
+      <tr><td><span class="btn x">✕</span></td><td>select · <b>allow</b> · choose</td></tr>
+      <tr><td><span class="btn o">○</span></td><td>back (prompt stays pending)</td></tr>
+      <tr><td><span class="btn t">△</span></td><td><b>deny</b></td></tr>
+      <tr><td><span class="btn s">□</span></td><td>details: full command, scroll</td></tr>
+      <tr><td class="mono">L1 R1</td><td>previous / next session</td></tr>
+      <tr><td class="mono">R2+✕</td><td>always allow</td></tr>
+      <tr><td class="mono">PS</td><td>home</td></tr>
+    </table>
+    <div>
+      <p class="big">The controller talks back:</p>
+      <ul>
+        <li><b style="color:#5aa9ff">blue</b> idle · <b style="color:#ffb03d">amber</b> working · <b style="color:#ff3dc8">magenta</b> needs you · <b style="color:#3ddc84">green</b> done</li>
+        <li>a short rumble the moment any session needs you</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">the product</div>
+  <h2>Joining takes one sentence</h2>
+  <div class="cols">
+    <ol class="big">
+      <li>In any Claude Code: <i>"connect to my Tidbyt"</i></li>
+      <li>The TV shows <code>PAIR MACBOOK?</code> → press <span class="x">✕</span></li>
+      <li>Claude shows the settings diff and installs the hooks</li>
+    </ol>
+    <div class="card"><p class="mono" style="font-size:16px;margin:0">The device describes itself:<br><br>mDNS <span style="color:var(--orange)">claude-tidbyt.local</span><br>GET /connect.md<br>POST /api/v1/pair → ✕ → token<br><br><span class="dim">Nothing to install on the Mac.</span></p></div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">the product</div>
+  <h2>Prime directive: never get in the way</h2>
+  <p class="big">If the Tidbyt is off, unpaired, asleep or slow, Claude Code behaves <b>exactly</b> as if it weren't there. The terminal prompt always works.</p>
+  <p class="dim">That comes from how Claude Code hooks work: a failed or empty HTTP hook is non-blocking.</p>
+</section>
+
+<!-- ============================ DEEP DIVE ============================ -->
+<section class="slide">
+  <div class="kicker">technical deep dive</div>
+  <div class="huge">↓ how it works</div>
+  <p class="big">hooks · the hold · one task · pure core · bluetooth · testing</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 1</div>
+  <h2>The Tidbyt <i>is</i> the hook endpoint</h2>
+  <div class="cols">
+    <div>
+      <p>Claude Code hooks can be <code>type: "http"</code>: it POSTs the event JSON to a URL. No scripts, no daemon on the Mac.</p>
+      <ul>
+        <li><b>Status</b>: SessionStart, UserPromptSubmit, Pre/PostToolUse, Notification, Stop, SessionEnd → reply <code>{}</code> right away</li>
+        <li><b>Decisions</b>: PermissionRequest, PreToolUse(AskUserQuestion), opt-in Stop → reply JSON <i>is</i> the answer</li>
+      </ul>
+    </div>
+<pre>{"hookSpecificOutput":{
+  "hookEventName":"PermissionRequest",
+  "decision":{"behavior":"allow"}}}
+
+{"hookSpecificOutput":{
+  "hookEventName":"PreToolUse",
+  "permissionDecision":"allow",
+  "updatedInput":{"questions":[…],
+    "answers":{"Which framework?":"React"}}}}</pre>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 2</div>
+  <h2>The hold: a parked HTTP request</h2>
+  <div id="p-seq"></div>
+  <p class="dim">Device timeout (≈240s) &lt; hook timeout (300s), so the device always answers first, with <code>{}</code> when nobody pressed anything. Claude Code then falls back to the terminal.</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 3</div>
+  <h2>One task owns the state</h2>
+<pre>
+ http task ──┐  EV_HOOK · EV_BUTTON · EV_TICK · EV_NET · EV_PAD
+ bt task   ──┼─▶ [ FreeRTOS queue ] ─▶ app task
+ timer     ──┘                          effects = app_step(&amp;state, &amp;event)   ← pure C
+                                         ├ FX_REPLY  → finish parked request
+                                         ├ FX_RENDER → framebuffer → HUB75
+                                         ├ FX_PAD    → lightbar / rumble
+                                         └ FX_SAVE   → NVS
+</pre>
+  <p class="big">No locks in the core. Every bug is a replayable list of events.</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 4</div>
+  <h2>Functional core, imperative shell</h2>
+  <div class="cols">
+    <table>
+      <tr><th>src/core/ · pure C</th></tr>
+      <tr><td>app reducer · model · hooks (JSON) · router · input · ui (fb, fonts, views)</td></tr>
+      <tr><th>src/platform/esp32/</th></tr>
+      <tr><td>HUB75 · WiFi · mDNS · esp_http_server · Bluepad32 · NVS</td></tr>
+      <tr><th>src/platform/host/ · simulator</th></tr>
+      <tr><td>POSIX HTTP · terminal/PNG screen · keyboard pad</td></tr>
+    </table>
+    <div>
+      <p class="big">The same core runs on the ESP32 and on your Mac.</p>
+      <p>The simulator serves the <b>same HTTP API</b>, so you can point real Claude Code hooks at <code>127.0.0.1:8064</code> and develop without hardware.</p>
+    </div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 5</div>
+  <h2>Hardware reality check</h2>
+  <table>
+    <tr><td>Chip</td><td>ESP32-D0WD-V3 · 2×240MHz · <b>Bluetooth Classic ✓</b> (a DualSense needs it; ESP32-S3 doesn't have it)</td></tr>
+    <tr><td>RAM</td><td>~320KB internal (DMA, WiFi, BT) + <b>8MB PSRAM</b> for app data, which we must enable</td></tr>
+    <tr><td>Flash</td><td>8MB · two 4MB OTA slots · stock image backed up</td></tr>
+    <tr><td>Controller</td><td>Bluepad32 on BTstack: DualSense buttons, lightbar, rumble</td></tr>
+    <tr><td>Biggest risk</td><td>WiFi + BT Classic share one radio → <b>Spike S1</b> before building on top</td></tr>
+  </table>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 6</div>
+  <h2>Testing pyramid</h2>
+  <table>
+    <tr><th>layer</th><th>tool</th><th>proves</th></tr>
+    <tr><td>Unit</td><td>Unity · <code>pio test -e native</code></td><td>reducer, parsing, reply JSON, input</td></tr>
+    <tr><td>Golden frames</td><td>PPM snapshots</td><td>every screen, pixel-exact (on hardware too, via <code>/screen.ppm</code>)</td></tr>
+    <tr><td>Integration</td><td>pytest → simulator</td><td>real recorded hook payloads, parking, timeouts</td></tr>
+    <tr><td>End-to-end</td><td><code>claude -p</code> → sim</td><td>Claude Code obeys our answers</td></tr>
+    <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + pytest</td><td>boot, heap, radio coexistence</td></tr>
+  </table>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 7</div>
+  <h2>Built from this Claude Code session</h2>
+  <div class="cols">
+<pre>tidbyt-build    tb.py build
+tidbyt-flash    tb.py flash + monitor
+tidbyt-debug    tb.py monitor --grep
+tidbyt-ip       tb.py ip
+tidbyt-test     tb.py test
+tidbyt-sim      tb.py sim
+tidbyt-connect  /connect.md → pair → hooks
+tidbyt-restore  tb.py restore
+tidbyt-docs     plan + these docs</pre>
+    <div><p class="big">Every skill calls <b>one CLI</b>, <code>tools/tb.py</code>, so there's a single code path. Everything is logged to <code>logs/</code>.</p></div>
+  </div>
+</section>
+
+<section class="slide">
+  <div class="kicker">roadmap</div>
+  <h2>Phases</h2>
+  <table>
+    <tr><td class="mono">0 ✓</td><td>Foundation: recon, backup, tb.py, skills, docs</td></tr>
+    <tr><td class="mono">1</td><td>Pixel core + simulator + first flash (IP on screen)</td></tr>
+    <tr><td class="mono">S1</td><td>Spike: DualSense + WiFi + display together</td></tr>
+    <tr><td class="mono">2</td><td>HTTP + hooks, live status, zero-setup connect</td></tr>
+    <tr><td class="mono">3</td><td>Controller in the app: pairing, navigation, lightbar</td></tr>
+    <tr><td class="mono">4</td><td>Decisions from the couch: allow / deny / pick</td></tr>
+    <tr><td class="mono">5</td><td>Couch mode, polish, OTA, provisioning</td></tr>
+  </table>
+</section>
+
+<!-- ============================ QUIZ ============================ -->
+<section class="slide">
+  <div class="kicker">quiz</div>
+  <div class="huge">? quiz</div>
+  <p class="big">Check your understanding before reviewing code. Click an answer.</p>
+</section>
+<div id="quiz-slides"></div>
+
+<section class="slide">
+  <div class="kicker">fin</div>
+  <h2>Score</h2>
+  <p class="huge" id="final">0/0</p>
+  <p class="big">Missed one? Search <code>docs/architecture.html</code> for the topic.</p>
+</section>
+
+<div id="bar"></div>
+<div id="hud"><span id="pos"></span> · <a href="architecture.html">architecture</a></div>
+
+<script src="assets/pixel.js"></script>
+<script>
+  // ---- quiz: keep answers true to the code; update via the tidbyt-docs skill ----
+  const QUIZ = [
+    { q: "How does Claude Code deliver hook events to the Tidbyt?",
+      o: ["A shell script on each Mac relays them over a WebSocket", "type:\"http\" hooks POST the event JSON straight to the device", "The Tidbyt polls Claude Code's transcript files", "Through an MCP server running on the Tidbyt"],
+      a: 1, why: "Claude Code supports http hook handlers. The device is the endpoint, so the Mac runs no glue code." },
+    { q: "A PermissionRequest arrives. What does the device do with the HTTP request?",
+      o: ["Replies 200 {} immediately, then calls Claude Code back later", "Parks it (holds the connection open) until a button press or device timeout, then replies with the decision", "Stores it in NVS and waits for the next hook", "Returns 202 Accepted with a polling URL"],
+      a: 1, why: "The parked request's eventual response is the decision. ESP-IDF async handlers keep the server free for other requests meanwhile." },
+    { q: "Nobody touches the controller. What does the user experience?",
+      o: ["Claude Code hangs forever", "Claude auto-denies the tool", "The device replies {} before the hook timeout, and Claude Code shows the normal terminal prompt", "The device auto-allows after 4 minutes"],
+      a: 2, why: "Device timeout < hook timeout, and an empty reply means 'no opinion'. Never get in the way." },
+    { q: "How do we answer an AskUserQuestion from the controller?",
+      o: ["PermissionRequest with behavior: allow", "PreToolUse reply with permissionDecision:\"allow\" and updatedInput containing the questions plus answers{question: label}", "Typing into the terminal via a pty", "A Notification hook reply"],
+      a: 1, why: "'allow' alone isn't enough for AskUserQuestion. The answers have to be supplied in updatedInput." },
+    { q: "Why does only the app task touch state?",
+      o: ["FreeRTOS only allows one task", "So core/ needs no locks and every behavior is a replayable list of events into a pure reducer", "To save flash", "Bluepad32 requires it"],
+      a: 1, why: "HTTP, BT and timers post events to a queue. app_step(state, event) returns effects that the shell executes." },
+    { q: "Why is a classic ESP32 (not an S3) essential here?",
+      o: ["It has more PSRAM", "The PS5 DualSense uses Bluetooth Classic HID, which the S3/C3 lack", "HUB75 only works on the ESP32", "WiFi 6 support"],
+      a: 1, why: "The DualSense pairs over BR/EDR (Bluetooth Classic). Our ESP32-D0WD-V3 has it." },
+    { q: "Which code is allowed to #include ESP-IDF headers?",
+      o: ["Anything in src/", "Only src/platform/esp32/ (and main.c wiring); src/core/ stays pure C", "Only tests", "Only display.cpp"],
+      a: 1, why: "core/ compiles on the Mac for unit tests and the simulator." },
+    { q: "A new Mac wants to join. What's the minimal flow?",
+      o: ["Clone this repo and run tb.py flash", "Ask Claude to connect → it reads /connect.md, POSTs /api/v1/pair → press ✕ on the TV → token → hooks merged after you see the diff", "Email the token", "Edit the firmware's allowlist and reflash"],
+      a: 1, why: "The device describes itself. Pairing needs a physical button press, so each machine gets its own revocable token." },
+    { q: "You press △ on a permission prompt. What does the device reply?",
+      o: ["{\"continue\": false}", "hookSpecificOutput.decision.behavior = \"deny\" (with a message)", "HTTP 403", "Nothing; it closes the socket"],
+      a: 1, why: "Deny with a message tells Claude why. A non-2xx would just be a non-blocking error, and the terminal would ask instead." },
+    { q: "How do golden-frame tests also run on real hardware?",
+      o: ["A camera photographs the LEDs", "GET /api/v1/screen.ppm returns the framebuffer for the same comparison", "They don't", "Serial port screenshots"],
+      a: 1, why: "The same PPM goldens are used on the sim and the device." },
+  ];
+  const host = document.getElementById("quiz-slides");
+  let score = 0, answered = 0;
+  QUIZ.forEach((item, i) => {
+    const s = document.createElement("section"); s.className = "slide";
+    s.innerHTML = `<div class="kicker">quiz · ${i + 1}/${QUIZ.length}</div><div class="score"></div>
+      <div class="q">${item.q}</div><div class="opts">${item.o.map((o, k) =>
+      `<button class="opt" data-k="${k}">${String.fromCharCode(65 + k)}. ${o.replace(/</g, "&lt;")}</button>`).join("")}</div>
+      <div class="why">${item.why}</div>`;
+    s.querySelectorAll(".opt").forEach(b => b.addEventListener("click", () => {
+      if (s.dataset.done) return; s.dataset.done = 1; answered++;
+      const k = +b.dataset.k, ok = k === item.a; if (ok) score++;
+      b.classList.add(ok ? "right" : "wrong");
+      s.querySelectorAll(".opt")[item.a].classList.add("right");
+      s.querySelector(".why").classList.add("on");
+      document.querySelectorAll(".score").forEach(e => e.textContent = `score ${score}/${answered}`);
+      document.getElementById("final").textContent = `${score}/${QUIZ.length}`;
+      console.log("[quiz] q", i + 1, ok ? "correct" : "wrong", `${score}/${answered}`);
+    }));
+    host.parentNode.insertBefore(s, host);
+  });
+  host.remove();
+
+  Pixel.seq(document.getElementById("p-seq"), ["Claude Code", "Tidbyt", "You"], [
+    {f:0,t:1,l:"POST /hooks PermissionRequest",hot:true},
+    {note:"connection held open · screen: ALLOW BASH? · rumble",over:[1,2],hot:true},
+    {f:2,t:1,l:"✕"},
+    {f:1,t:0,l:"200 {decision:{behavior:\"allow\"}}",hot:true},
+  ], {colW: 260});
+
+  // ---- slide engine ----
+  const slides = [...document.querySelectorAll(".slide")];
+  let cur = Math.min(+(location.hash.slice(1) || 1) - 1, slides.length - 1);
+  function show(i) {
+    cur = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach((s, k) => s.classList.toggle("on", k === cur));
+    document.getElementById("bar").style.width = ((cur + 1) / slides.length * 100) + "%";
+    document.getElementById("pos").textContent = `${cur + 1}/${slides.length}`;
+    history.replaceState(null, "", "#" + (cur + 1));
+  }
+  document.addEventListener("keydown", e => {
+    if (["ArrowRight", "PageDown", " "].includes(e.key)) { e.preventDefault(); show(cur + 1); }
+    if (["ArrowLeft", "PageUp"].includes(e.key)) show(cur - 1);
+    if (e.key === "Home") show(0); if (e.key === "End") show(slides.length - 1);
+  });
+  document.addEventListener("click", e => { if (!e.target.closest("button,a")) show(cur + (e.clientX > innerWidth / 3 ? 1 : -1)); });
+  show(cur);
+  console.log("[presentation] slides:", slides.length, "quiz:", QUIZ.length);
+</script>
+</body>
+</html>

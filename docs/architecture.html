@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Tidbyt — Architecture</title>
+<style>
+  :root { --bg:#0b0b10; --panel:#14141c; --line:#2a2a36; --fg:#e6e6ee; --dim:#9090a0;
+          --orange:#ff8a3d; --blue:#5aa9ff; --green:#3ddc84; --pink:#ff6fd8; --yellow:#ffd23d; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.55 ui-sans-serif, -apple-system, "Helvetica Neue", sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 24px 80px; }
+  h1,h2,h3 { font-family: ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .02em; }
+  h1 { font-size: 30px; margin: 0 0 4px; } h1 span { color: var(--orange); }
+  h2 { font-size: 20px; margin: 48px 0 12px; padding-top: 12px; border-top: 2px dashed var(--line); }
+  h2::before { content: "▚ "; color: var(--orange); }
+  h3 { font-size: 15px; margin: 24px 0 8px; color: var(--yellow); }
+  p, li { color: #cfcfda; } .dim { color: var(--dim); }
+  code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; background: #1d1d28; padding: 1px 5px; border-radius: 3px; color: #ffd9bf; }
+  nav { display:flex; flex-wrap:wrap; gap:6px 14px; margin: 18px 0; font: 13px ui-monospace, Menlo, monospace; }
+  nav a { color: var(--blue); text-decoration: none; } nav a:hover { text-decoration: underline; }
+  table { width:100%; border-collapse: collapse; margin: 10px 0 4px; font-size: 14px; }
+  th, td { text-align:left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font: 12px ui-monospace, Menlo, monospace; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border:1px solid var(--line); border-radius: 6px; padding: 12px; }
+  .card canvas { display:block; border-radius: 4px; }
+  .card .cap { font: 12px ui-monospace, Menlo, monospace; color: var(--dim); margin-top: 8px; }
+  .badge { display:inline-block; font: 11px ui-monospace, Menlo, monospace; padding: 1px 6px; border-radius: 3px; border:1px solid; margin-left: 6px; }
+  .now { color: var(--green); border-color: var(--green); } .next { color: var(--yellow); border-color: var(--yellow); } .later { color: var(--dim); border-color: var(--dim); }
+  svg.seq, svg.box { width:100%; height:auto; background: var(--panel); border:1px solid var(--line); border-radius: 6px; color: var(--fg); }
+  svg .actor { fill:#1f1f2c; stroke: var(--orange); } svg .actor-t { fill: var(--fg); font: 12px ui-monospace, Menlo, monospace; }
+  svg .life { stroke:#3a3a4a; stroke-dasharray: 3 4; }
+  svg .msg { stroke: var(--fg); stroke-width: 1.4; fill:none; color: var(--fg); } svg .msg.dash { stroke-dasharray: 5 4; stroke: var(--dim); color: var(--dim); }
+  svg .msg.hot { stroke: var(--pink); color: var(--pink); }
+  svg .msg-t { fill: #d6d6e2; font: 11.5px ui-monospace, Menlo, monospace; }
+  svg .note { fill:#22222e; stroke:#44445a; } svg .note.hot { fill:#2e1430; stroke: var(--pink); }
+  svg .note-t { fill: var(--yellow); font: 11px ui-monospace, Menlo, monospace; }
+  .callout { border-left: 3px solid var(--orange); background: #1a1410; padding: 10px 14px; border-radius: 0 6px 6px 0; margin: 14px 0; }
+  pre { background: var(--panel); border:1px solid var(--line); border-radius: 6px; padding: 12px; overflow:auto; font: 12.5px/1.5 ui-monospace, Menlo, monospace; color:#d8d8e4; }
+  footer { margin-top: 60px; color: var(--dim); font: 12px ui-monospace, Menlo, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Claude <span>Tidbyt</span> — architecture</h1>
+  <p class="dim">A 64×32 big-pixel console for Claude Code, controlled with a PS5 DualSense. Living document. Last updated 2026-12-06 (Phase 0). Plan and status live in <code>planning.md</code>.</p>
+  <nav>
+    <a href="#overview">overview</a><a href="#components">components</a><a href="#modules">modules</a>
+    <a href="#runtime">runtime model</a><a href="#seq-status">seq: status</a><a href="#seq-permission">seq: permission</a>
+    <a href="#seq-question">seq: question</a><a href="#seq-fallback">seq: fallback</a><a href="#seq-connect">seq: connect</a>
+    <a href="#seq-pair">seq: controller</a><a href="#api">HTTP API</a><a href="#ui">screens</a><a href="#input">buttons</a>
+    <a href="#testing">testing</a><a href="#memory">memory</a><a href="#security">security</a><a href="#decisions">decisions</a>
+  </nav>
+
+  <h2 id="overview">Overview</h2>
+  <p>Claude Code can send <b>hooks</b> (lifecycle events) as plain HTTP POSTs. The Tidbyt runs its own HTTP server and <b>is</b> the hook endpoint. Status events update the screen right away. Events that need a decision (<code>PermissionRequest</code>, <code>PreToolUse</code> for <code>AskUserQuestion</code>, and opt-in <code>Stop</code>) are <b>held open</b> until you press a button on the DualSense. The device's reply is the hook's answer.</p>
+  <div class="callout"><b>Prime directive: never get in the way.</b> If the Tidbyt is off, slow, unpaired or times out, Claude Code treats the hook as a non-blocking failure and shows its normal terminal prompt. The terminal always wins.</div>
+
+  <h2 id="components">Components</h2>
+  <svg class="box" viewBox="0 0 1000 420" role="img" aria-label="component diagram">
+    <defs><marker id="a2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#e6e6ee"/></marker></defs>
+    <style>.bx{fill:#1b1b26;stroke:#3a3a4c}.hl{stroke:#ff8a3d}.t{fill:#e6e6ee;font:13px ui-monospace,Menlo,monospace}.s{fill:#9090a0;font:11px ui-monospace,Menlo,monospace}.ln{stroke:#e6e6ee;stroke-width:1.4;fill:none}.grp{fill:none;stroke:#ff8a3d;stroke-dasharray:6 5}</style>
+    <!-- macs -->
+    <rect class="bx" x="20" y="40" width="200" height="74" rx="5"/><text class="t" x="34" y="66">Claude Code</text><text class="s" x="34" y="86">Mac A · http hooks</text><text class="s" x="34" y="102">~/.claude/settings.json</text>
+    <rect class="bx" x="20" y="136" width="200" height="74" rx="5"/><text class="t" x="34" y="162">Claude Code</text><text class="s" x="34" y="182">Mac B (opted in)</text><text class="s" x="34" y="198">same hooks, own token</text>
+    <rect class="bx" x="20" y="268" width="200" height="88" rx="5"/><text class="t" x="34" y="294">Dev tools (this repo)</text><text class="s" x="34" y="314">tools/tb.py · skills</text><text class="s" x="34" y="330">build/flash/monitor/ip</text><text class="s" x="34" y="346">simulator · pytest</text>
+    <!-- device -->
+    <rect class="grp" x="280" y="20" width="560" height="380" rx="8"/><text class="t" x="296" y="42" fill="#ff8a3d">Tidbyt Gen1 · ESP32 · src/</text>
+    <rect class="bx" x="300" y="60" width="160" height="60" rx="5"/><text class="t" x="314" y="84">http</text><text class="s" x="314" y="102">esp_http_server+async</text>
+    <rect class="bx" x="300" y="136" width="160" height="50" rx="5"/><text class="t" x="314" y="158">mdns / wifi</text><text class="s" x="314" y="174">claude-tidbyt.local</text>
+    <rect class="bx" x="300" y="200" width="160" height="60" rx="5"/><text class="t" x="314" y="224">gamepad</text><text class="s" x="314" y="242">Bluepad32 · BT Classic</text>
+    <rect class="bx" x="300" y="276" width="160" height="50" rx="5"/><text class="t" x="314" y="298">nvs</text><text class="s" x="314" y="314">pairings · tokens · prefs</text>
+    <rect class="bx hl" x="510" y="60" width="160" height="266" rx="5"/><text class="t" x="524" y="84">app task</text><text class="s" x="524" y="104">single owner of state</text>
+    <text class="s" x="524" y="132">queue ← events</text><text class="s" x="524" y="150">core/app reducer</text><text class="s" x="524" y="168">core/hooks  core/router</text><text class="s" x="524" y="186">core/input  core/model</text><text class="s" x="524" y="204">core/ui views → fb</text><text class="s" x="524" y="232">effects →</text><text class="s" x="524" y="250"> reply · render · rumble</text>
+    <text class="s" x="524" y="300" fill="#3ddc84">pure C, no ESP-IDF</text><text class="s" x="524" y="316" fill="#3ddc84">same code in simulator</text>
+    <rect class="bx" x="700" y="60" width="120" height="60" rx="5"/><text class="t" x="714" y="84">display</text><text class="s" x="714" y="102">HUB75 DMA</text>
+    <rect class="bx" x="700" y="136" width="120" height="50" rx="5"/><text class="t" x="714" y="158">heap/log</text><text class="s" x="714" y="174">tagged ESP_LOG</text>
+    <!-- right -->
+    <rect class="bx" x="870" y="60" width="110" height="60" rx="5"/><text class="t" x="884" y="84">64×32 LED</text><text class="s" x="884" y="102">screen</text>
+    <rect class="bx" x="870" y="200" width="110" height="60" rx="5"/><text class="t" x="884" y="224">DualSense</text><text class="s" x="884" y="242">PS5 pad</text>
+    <!-- lines -->
+    <path class="ln" d="M220,77 H300" marker-end="url(#a2)"/><path class="ln" d="M220,173 H260 V100 H300" marker-end="url(#a2)"/>
+    <path class="ln" d="M220,300 H262 V160 H300" stroke-dasharray="4 4" marker-end="url(#a2)"/>
+    <path class="ln" d="M460,90 H510" marker-end="url(#a2)"/><path class="ln" d="M460,230 H510" marker-end="url(#a2)"/><path class="ln" d="M510,300 H460" marker-end="url(#a2)"/>
+    <path class="ln" d="M670,90 H700" marker-end="url(#a2)"/><path class="ln" d="M820,90 H870" marker-end="url(#a2)"/>
+    <path class="ln" d="M925,260 V372 H372 V262" marker-end="url(#a2)"/><path class="ln" d="M392,262 V356 H945 V262" stroke-dasharray="4 4" marker-end="url(#a2)"/>
+    <text class="s" x="230" y="70">POST /hooks</text><text class="s" x="700" y="388">buttons (BT Classic HID) ←</text><text class="s" x="700" y="350">→ lightbar · rumble</text>
+  </svg>
+
+  <h2 id="modules">Module map <span class="badge next">Phase 1 target</span></h2>
+  <p>Functional core, imperative shell. Everything in <code>core/</code> compiles on the Mac and is unit-tested. Platform code only translates hardware to and from core events and effects.</p>
+  <table>
+    <tr><th>Path</th><th>Responsibility</th><th>Depends on</th><th>Tested by</th></tr>
+    <tr><td><code>src/main.c</code></td><td>Wiring only: init platform, start app task</td><td>everything</td><td>device smoke</td></tr>
+    <tr><td><code>src/core/model.h</code></td><td>Sessions, pending requests, focus, controller state</td><td>—</td><td>unit</td></tr>
+    <tr><td><code>src/core/app.c</code></td><td><b>Reducer</b>: <code>app_step(state*, event*) → effects[]</code></td><td>model, ui</td><td>unit (table-driven)</td></tr>
+    <tr><td><code>src/core/hooks.c</code></td><td>Hook JSON → domain events; decisions → reply JSON</td><td>cJSON</td><td>unit + recorded fixtures</td></tr>
+    <tr><td><code>src/core/router.c</code></td><td><code>route(req) → response | PENDING(id)</code>, token check</td><td>hooks</td><td>unit + integration</td></tr>
+    <tr><td><code>src/core/input.c</code></td><td>Raw pad state → edge-triggered buttons, repeat, chords</td><td>—</td><td>unit</td></tr>
+    <tr><td><code>src/core/ui/</code></td><td>Framebuffer, 3×5/5×7 fonts, sprites, views, tickers</td><td>model</td><td>golden frames</td></tr>
+    <tr><td><code>src/core/log.h</code></td><td><code>LOG_I/W/E(tag,…)</code> → ESP_LOG or stderr</td><td>—</td><td>—</td></tr>
+    <tr><td><code>src/platform/esp32/*</code></td><td>display (HUB75), wifi, mdns, http, gamepad (Bluepad32), nvs</td><td>ESP-IDF</td><td>device tests</td></tr>
+    <tr><td><code>src/platform/host/*</code></td><td>Simulator: POSIX HTTP, terminal renderer, keyboard pad, PNG screen</td><td>POSIX</td><td>integration</td></tr>
+    <tr><td><code>tools/tb.py</code></td><td>Dev CLI behind all skills</td><td>pio, esptool</td><td>used daily</td></tr>
+  </table>
+
+  <h2 id="runtime">Runtime model</h2>
+  <p>A single <b>app task</b> owns all state. Other tasks post <code>event_t</code> messages to its FreeRTOS queue. The reducer is pure: it returns <b>effects</b>, and the shell executes them. Core needs no locks, and any bug can be replayed by feeding it the same event list.</p>
+<pre>
+ http task ──┐  EV_HOOK{session, kind, payload, req_id}
+ bt task   ──┼─▶ [ queue ] ─▶ app task:  effects = app_step(&amp;state, &amp;ev)
+ timer     ──┘  EV_BUTTON{btn, down} · EV_TICK · EV_NET{ip} · EV_PAD{connected}
+                                         │
+                for each effect:         ├─ FX_REPLY{req_id, json}  → http: finish parked request
+                                         ├─ FX_RENDER               → ui_render(state, fb) → display_draw(fb)
+                                         ├─ FX_PAD{lightbar, rumble}→ gamepad
+                                         └─ FX_SAVE{key, val}       → nvs
+</pre>
+  <h3>Session status state machine</h3>
+<pre>
+  SessionStart ─▶ IDLE ──UserPromptSubmit──▶ THINKING ──PreToolUse──▶ RUNNING(tool)
+                   ▲                            ▲  │                     │ PostToolUse
+                   │                            │  └──────────◀──────────┘
+                   │        PermissionRequest / AskUserQuestion ─▶ NEEDS_YOU ─(button | timeout | closed)─▶ THINKING
+                   └──── Stop ─▶ DONE ──(UserPromptSubmit)──▶ THINKING          SessionEnd ─▶ (removed)
+</pre>
+
+  <h2 id="seq-status">Sequence: status updates</h2>
+  <div id="s1"></div>
+  <h2 id="seq-permission">Sequence: permission from the couch</h2>
+  <div id="s2"></div>
+  <h2 id="seq-question">Sequence: AskUserQuestion picker</h2>
+  <div id="s3"></div>
+  <h2 id="seq-fallback">Sequence: fallback (never get in the way)</h2>
+  <div id="s4"></div>
+  <h2 id="seq-connect">Sequence: zero-setup connect (self-describing device)</h2>
+  <div id="s5"></div>
+  <h2 id="seq-pair">Sequence: DualSense pairing</h2>
+  <div id="s6"></div>
+
+  <h2 id="api">HTTP API v1 <span class="badge next">Phase 2</span></h2>
+  <table>
+    <tr><th>Method</th><th>Path</th><th>Auth</th><th>Behaviour</th></tr>
+    <tr><td>POST</td><td><code>/hooks</code></td><td>token</td><td>All Claude Code hook events, routed on <code>hook_event_name</code>. Status events: <code>200 {}</code> right away. Decision events: <b>parked</b> until a button press, then reply JSON. On device timeout: <code>200 {}</code> (no decision, so the terminal prompt takes over).</td></tr>
+    <tr><td>GET</td><td><code>/connect.md</code></td><td>—</td><td>Setup instructions written for Claude Code, with the device URL filled in</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/hooks.json</code></td><td>—</td><td>Hooks block to merge into <code>settings.json</code></td></tr>
+    <tr><td>POST</td><td><code>/api/v1/pair</code></td><td>—</td><td><code>{hostname}</code>. Held while the screen asks <code>PAIR &lt;HOST&gt;?</code>. ✕ returns <code>{token}</code>; ○ or timeout returns 403</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/health</code></td><td>—</td><td><code>{ok, version, uptime_s, heap_internal, heap_psram, sessions, controller}</code></td></tr>
+    <tr><td>GET</td><td><code>/api/v1/state</code></td><td>token</td><td>Model snapshot (debug/tests)</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/screen.ppm</code></td><td>token</td><td>Raw 64×32 framebuffer, so golden tests also run on hardware</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/input</code></td><td>token</td><td><code>{"button":"cross"}</code>: inject input (tests, sim keyboard)</td></tr>
+  </table>
+  <h3>Hook reply contracts (from Claude Code docs, 2026-12-06)</h3>
+<pre>
+PermissionRequest  → {"hookSpecificOutput":{"hookEventName":"PermissionRequest",
+                        "decision":{"behavior":"allow"}}}                       ✕
+                   → {… "decision":{"behavior":"deny","message":"Denied from Tidbyt"}}   △
+                   → {… "decision":{"behavior":"allow","updatedPermissions":[…permission_suggestions]}}  R2+✕
+PreToolUse (AskUserQuestion)
+                   → {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",
+                        "updatedInput":{"questions":[…unchanged…],"answers":{"Which framework?":"React"}}}}
+Stop (couch mode)  → {"decision":"block","reason":"User (via Tidbyt): continue"}
+anything else      → {}   (200, empty = no opinion)
+</pre>
+  <h3>Hooks block installed on each Mac</h3>
+<pre>
+"hooks": {
+  "SessionStart":      [{"hooks":[{"type":"http","url":"http://claude-tidbyt.local/hooks","timeout":5,  "headers":{"X-Tidbyt-Token":"…"}}]}],
+  "UserPromptSubmit":  [{"hooks":[{"type":"http","url":"…/hooks","timeout":5,   …}]}],
+  "PreToolUse":        [{"matcher":"AskUserQuestion","hooks":[{"type":"http","url":"…/hooks","timeout":300, …}]},
+                        {"matcher":"*","hooks":[{"type":"http","url":"…/hooks","timeout":5, …}]}],
+  "PostToolUse":       [{"hooks":[{"type":"http","url":"…/hooks","timeout":5,   …}]}],
+  "PermissionRequest": [{"hooks":[{"type":"http","url":"…/hooks","timeout":300, …}]}],
+  "Notification":      [{"hooks":[{"type":"http","url":"…/hooks","timeout":5,   …}]}],
+  "Stop":              [{"hooks":[{"type":"http","url":"…/hooks","timeout":5,   …}]}],   // 300 in couch mode
+  "SessionEnd":        [{"hooks":[{"type":"http","url":"…/hooks","timeout":2,   …}]}]
+}
+</pre>
+  <p class="dim">Open question (Phase 4): when the hook matching both <code>AskUserQuestion</code> and <code>*</code> fires, the fast <code>*</code> entry returns <code>{}</code> and the parked entry carries the answer. We still need to verify how Claude Code merges the two replies.</p>
+
+  <h2 id="ui">Screens <span class="badge later">mockups; real views render from core/ui</span></h2>
+  <div class="grid">
+    <div class="card"><canvas data-view="boot" data-scale="5"></canvas><div class="cap">boot</div></div>
+    <div class="card"><canvas data-view="network" data-scale="5"></canvas><div class="cap">network · IP + QR</div></div>
+    <div class="card"><canvas data-view="pairing" data-scale="5"></canvas><div class="cap">pairing</div></div>
+    <div class="card"><canvas data-view="carousel" data-scale="5"></canvas><div class="cap">session carousel (L1/R1)</div></div>
+    <div class="card"><canvas data-view="permission" data-scale="5"></canvas><div class="cap">permission · ✕ allow △ deny □ details</div></div>
+    <div class="card"><canvas data-view="choice" data-scale="5"></canvas><div class="cap">AskUserQuestion picker</div></div>
+    <div class="card"><canvas data-view="done" data-scale="5"></canvas><div class="cap">done · ✕ continue (couch mode)</div></div>
+  </div>
+
+  <h2 id="input">Button grammar</h2>
+  <table>
+    <tr><th>Button</th><th>Everywhere</th><th>On a prompt</th></tr>
+    <tr><td>D-pad / left stick</td><td>move focus</td><td>move between options</td></tr>
+    <tr><td>✕ Cross</td><td>select / enter</td><td><b>Allow</b> / choose option</td></tr>
+    <tr><td>○ Circle</td><td>back</td><td>back to carousel (request stays pending)</td></tr>
+    <tr><td>△ Triangle</td><td>—</td><td><b>Deny</b></td></tr>
+    <tr><td>□ Square</td><td>details (full text, scroll)</td><td>details</td></tr>
+    <tr><td>L1 / R1</td><td>previous / next session</td><td>previous / next pending request</td></tr>
+    <tr><td>R2 held + ✕</td><td>—</td><td><b>Always allow</b> (applies <code>permission_suggestions</code>)</td></tr>
+    <tr><td>Options · PS</td><td>menu (pair, network, brightness, machines) · home</td><td>—</td></tr>
+  </table>
+  <p>Feedback: the <b>lightbar</b> shows the focused session's status (blue idle · amber working · magenta needs you · green done). A short <b>rumble</b> fires when any session starts needing you.</p>
+
+  <h2 id="testing">Testing architecture</h2>
+  <table>
+    <tr><th>Layer</th><th>Tool</th><th>Where</th><th>What</th></tr>
+    <tr><td>Unit</td><td>Unity, <code>pio test -e native</code></td><td>Mac + CI</td><td>reducer tables, hook parsing, reply JSON, router, input edges, fonts</td></tr>
+    <tr><td>Golden frames</td><td>Unity + PPM in <code>test/golden/</code></td><td>Mac + CI (+ device via <code>/screen.ppm</code>)</td><td>each view, pixel-exact</td></tr>
+    <tr><td>Integration</td><td>pytest → simulator</td><td>Mac + CI</td><td>recorded real hook payloads, parking, timeouts, concurrency, pairing</td></tr>
+    <tr><td>End-to-end</td><td><code>claude -p</code> + hooks → sim</td><td>Mac</td><td>Claude Code actually obeys our replies</td></tr>
+    <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + same pytest vs device IP</td><td>USB Tidbyt</td><td>boot, heap trend, WiFi+BT coexistence, latency</td></tr>
+  </table>
+
+  <h2 id="memory">Hardware &amp; memory budget</h2>
+  <table>
+    <tr><th>Resource</th><th>Have</th><th>Notes</th></tr>
+    <tr><td>MCU</td><td>ESP32-D0WD-V3, 2×240MHz</td><td>BT Classic + BLE + WiFi on one radio (coexistence)</td></tr>
+    <tr><td>Internal RAM</td><td>~320KB (≈218KB free at stock boot)</td><td>HUB75 DMA, WiFi, BT controller. Keep app data out of here</td></tr>
+    <tr><td>PSRAM</td><td>8MB (≈3.3MB heap)</td><td>Must enable in <code>sdkconfig</code>. Holds sessions, JSON buffers, fonts</td></tr>
+    <tr><td>Flash</td><td>8MB: 2 × 4MB OTA slots</td><td>OTA updates possible in Phase 5</td></tr>
+  </table>
+
+  <h2 id="security">Security</h2>
+  <ul>
+    <li>LAN only. Nothing is exposed to the internet, and there are no cloud calls.</li>
+    <li>Per-machine tokens from on-screen pairing (press ✕). Tokens live in NVS and can be revoked from the menu.</li>
+    <li>Hook payloads (commands, paths) stay in RAM only and are truncated for display. They are never persisted.</li>
+    <li>Unauthenticated endpoints are read-only (<code>health</code>, <code>connect.md</code>, <code>hooks.json</code>) plus <code>pair</code>, which needs a physical button press.</li>
+    <li>Claude always shows the <code>settings.json</code> diff before installing hooks.</li>
+  </ul>
+
+  <h2 id="decisions">Key decisions</h2>
+  <table>
+    <tr><th>Decision</th><th>Why</th><th>Status</th></tr>
+    <tr><td><code>type: "http"</code> hooks straight to the device</td><td>No glue processes. Failures don't block Claude</td><td><span class="badge now">decided</span></td></tr>
+    <tr><td>Self-describing device + on-screen pairing</td><td>Near-zero setup per machine</td><td><span class="badge now">decided</span></td></tr>
+    <tr><td>Single app task + pure reducer</td><td>No locks. Deterministic and replayable tests</td><td><span class="badge now">decided</span></td></tr>
+    <tr><td>C17 core + Unity + pytest + simulator</td><td>Native to HDK/Bluepad32; testable off-device</td><td><span class="badge now">decided</span></td></tr>
+    <tr><td>Bluepad32 for DualSense</td><td>Only mature BT Classic HID host with DualSense lightbar/rumble</td><td><span class="badge next">spike S1</span></td></tr>
+  </table>
+
+  <footer>docs/architecture.html · rendered with docs/assets/pixel.js · keep in sync via the <code>tidbyt-docs</code> skill</footer>
+</main>
+<script src="assets/pixel.js"></script>
+<script>
+  const CC = "Claude Code", TB = "Tidbyt (app task)", YOU = "You + DualSense";
+  Pixel.seq(document.getElementById("s1"), [CC, "Tidbyt http", TB, "LED screen"], [
+    {f:0,t:1,l:"POST /hooks UserPromptSubmit"},
+    {f:1,t:2,l:"EV_HOOK(session, THINKING)"},
+    {f:1,t:0,l:"200 {}  (immediately)",d:true},
+    {f:2,t:3,l:"FX_RENDER: card → THINKING, amber"},
+    {f:0,t:1,l:"POST /hooks PreToolUse Bash"},
+    {f:1,t:0,l:"200 {}",d:true},
+    {f:2,t:3,l:"RUNNING · BASH · ticker"},
+    {f:0,t:1,l:"POST /hooks Stop"},
+    {f:2,t:3,l:"DONE ✓ + last message ticker"}
+  ]);
+  Pixel.seq(document.getElementById("s2"), [CC, "Tidbyt http", TB, YOU], [
+    {f:0,t:1,l:"POST /hooks PermissionRequest {tool:Bash, cmd}",hot:true},
+    {note:"request PARKED (async handler) — connection held open",over:[0,1],hot:true},
+    {f:1,t:2,l:"EV_HOOK(req_id=7, NEEDS_YOU)"},
+    {f:2,t:3,l:"screen ALLOW BASH? · lightbar magenta · rumble"},
+    {f:3,t:2,l:"✕ Cross"},
+    {f:2,t:1,l:"FX_REPLY(7, behavior:allow)"},
+    {f:1,t:0,l:"200 {decision:{behavior:allow}}",hot:true},
+    {f:0,t:0,l:"runs the tool"},
+    {f:2,t:3,l:"back to RUNNING · lightbar amber"}
+  ]);
+  Pixel.seq(document.getElementById("s3"), [CC, "Tidbyt", YOU], [
+    {f:0,t:1,l:"PreToolUse AskUserQuestion {questions[]}"},
+    {f:1,t:2,l:"picker: FRAMEWORK? > REACT / VUE"},
+    {f:2,t:1,l:"↓ ↑ … ✕"},
+    {f:1,t:0,l:"allow + updatedInput{questions, answers:{q:'React'}}"},
+    {note:"Claude receives the answer as if typed in the terminal",over:[0,1]}
+  ]);
+  Pixel.seq(document.getElementById("s4"), [CC, "Tidbyt", "Terminal"], [
+    {f:0,t:1,l:"POST /hooks PermissionRequest"},
+    {note:"nobody presses anything for 240s (device timeout < hook timeout 300s)",over:[1,1]},
+    {f:1,t:0,l:"200 {}  — no decision",d:true},
+    {f:0,t:2,l:"normal permission prompt"},
+    {note:"device off / unreachable → connection error → non-blocking → same result",over:[0,2]},
+    {note:"answered in terminal first → hook connection closed → device clears prompt (verify Phase 4)",over:[0,2]}
+  ]);
+  Pixel.seq(document.getElementById("s5"), ["You", CC + " (any Mac)", "Tidbyt"], [
+    {f:0,t:1,l:"\"connect to my Tidbyt\""},
+    {f:1,t:2,l:"mDNS claude-tidbyt.local → GET /connect.md"},
+    {f:2,t:1,l:"instructions + device URL",d:true},
+    {f:1,t:2,l:"POST /api/v1/pair {hostname}"},
+    {f:2,t:0,l:"screen: PAIR MACBOOK? ✕",hot:true},
+    {f:0,t:2,l:"✕"},
+    {f:2,t:1,l:"{token}",d:true},
+    {f:1,t:0,l:"show settings.json diff → merge hooks"},
+    {note:"next prompt → session card appears",over:[1,2]}
+  ]);
+  Pixel.seq(document.getElementById("s6"), ["You", "DualSense", "gamepad (Bluepad32)", TB], [
+    {f:0,t:3,l:"Options → Pair controller"},
+    {f:3,t:2,l:"FX: enable scanning"},
+    {f:0,t:1,l:"hold PS + Create (lightbar blinks)"},
+    {f:1,t:2,l:"BT Classic inquiry → HID connect"},
+    {f:2,t:3,l:"EV_PAD{connected, addr}"},
+    {f:3,t:2,l:"FX_SAVE pairing · lightbar · rumble"},
+    {note:"on later boots: pad reconnects with PS button, no scanning needed",over:[1,3]}
+  ]);
+</script>
+</body>
+</html>

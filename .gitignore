@@ -2,3 +2,8 @@
 sdkconfig.old
 .vscode
 .production
+# Claude Tidbyt
+.env
+backups/
+logs/
+__pycache__/

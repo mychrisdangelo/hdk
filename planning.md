@@ -1,0 +1,213 @@
+# Claude Tidbyt — planning
+
+> A 10-foot, big-pixel console for Claude Code. The Tidbyt shows what every
+> Claude Code session on your network is doing and lets you approve, deny,
+> pick and continue from the couch with a PS5 DualSense.
+
+Living doc. Update with the `tidbyt-docs` skill after each milestone.
+Companions: [`docs/architecture.html`](docs/architecture.html) (how it fits together) ·
+[`docs/presentation.html`](docs/presentation.html) (product overview, deep dive, quiz).
+
+---
+
+## 1. Goals
+
+| # | Goal | Done when |
+|---|------|-----------|
+| G1 | **See** every opted-in Claude Code session at a glance | Tidbyt shows a card per session with live status (thinking / running tool / needs you / done) within 1s of the hook |
+| G2 | **Decide** from the couch | Permission prompts and `AskUserQuestion` choices are answerable with the controller; Claude Code continues without touching the keyboard |
+| G3 | **Pair** a PS5 DualSense in under 30s, reconnect automatically | Pairing screen → paired → remembered across reboots |
+| G4 | **Never get in the way** | If the Tidbyt is off, slow or unpaired, Claude Code behaves exactly as without it (terminal prompt wins) |
+| G5 | **Feel like a console** | Big-pixel UI at 64×32, animated, consistent button grammar, lightbar + rumble feedback |
+| G6 | **Easy to build/run/debug from Claude Code** | Every workflow is one skill backed by `tools/tb.py` |
+| G7 | **Tested** | Pure core has unit tests; HTTP + UI have integration tests against a simulator; a hardware smoke test runs on the real device |
+
+Non-goals (for now): typing free-form prompts on the controller, audio (Gen1 has no speaker), internet exposure, cloud services.
+
+## 2. What we know (recon, 2026-12-06)
+
+- **Device:** Tidbyt **Gen1** (`env:tidbyt`) — confirmed by HUB75 GPIO map in the boot log. ESP32-D0WD-V3 rev3, dual core 240MHz, **8MB flash, 8MB PSRAM** (stock firmware enables it; this repo's `sdkconfig` does **not** yet), USB serial `/dev/cu.usbserial-110`.
+- **Stock firmware:** v31953 (ESP-IDF 4.4.4). Full flash backup: `backups/stock-gen1-v31953-20261206.bin` sha256 `3397c7c3…cb86c09`. Contains WiFi creds/keys → gitignored, never share.
+- **HDK:** C + one C++ file (`display.cpp`, HUB75 DMA lib), ESP-IDF via PlatformIO `espressif32@6.8.1`, Bluedroid currently enabled in `sdkconfig`, no tests.
+- **PS5 DualSense** speaks **Bluetooth Classic** HID. The classic ESP32 has BR/EDR (S3/C3 don't) → ✅ possible. [Bluepad32](https://github.com/ricardoquesada/bluepad32) supports DualSense incl. lightbar/rumble on ESP-IDF.
+- **Claude Code hooks** (docs checked 2026-12-06): handlers can be `type: "http"` — Claude Code POSTs the hook JSON straight to a URL, so **the Tidbyt itself is the hook endpoint, no glue script**.
+  - `PermissionRequest` → reply `hookSpecificOutput.decision.behavior: allow|deny` (+ `updatedPermissions` for "always allow", `message`/`interrupt` for deny).
+  - `PreToolUse` on `AskUserQuestion` → reply `permissionDecision: "allow"` + `updatedInput` containing the original `questions` plus `answers: {questionText: optionLabel}`.
+  - `Stop` → reply `decision: "block"` + `reason` makes Claude keep going ("continue" from the couch).
+  - Hook timeout default **600s**; non-2xx / connection failure is **non-blocking** → falls back to the normal terminal UX (gives us G4 for free).
+  - Status events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification` (`notification_type`: `permission_prompt`, `idle_prompt`, `agent_needs_input`…), `Stop`, `SessionEnd`. Common fields: `session_id`, `cwd`, `hook_event_name`.
+  - Headers support env interpolation via `allowedEnvVars` → shared-token auth.
+
+## 3. Decision: language & testing — ✅ C17 + simulator (decided 2026-12-06)
+
+### Recommendation: **C17 firmware with a portable pure-C core, PlatformIO + Unity for unit tests, pytest for integration via a host simulator**
+
+| Option | Pros | Cons | Verdict |
+|---|---|---|---|
+| **C17 (ESP-IDF)** ✅ | Native to HDK, ESP-IDF, Bluepad32, HUB75; smallest RAM; best docs; Claude is fluent | Manual memory; need discipline | **Recommended** |
+| C++17 | RAII, classes, std containers | Heap churn, larger binaries, mixed with C APIs anyway | Use only where a lib forces it (`display.cpp`) |
+| Rust (`esp-idf-svc`) | Memory safety, great tests | Xtensa needs forked toolchain; no BT Classic HID host → FFI to Bluepad32 anyway; rewrites HDK | Not worth it here |
+| MicroPython / Arduino | Fast to prototype | No DualSense BT Classic host; RAM/latency; weak testing | No |
+
+**How C stays safe and testable — "functional core, imperative shell":**
+
+- `src/core/` — pure C, **zero ESP-IDF includes**. App state + a reducer `app_step(state, event) → effects`, hook JSON parsing, HTTP routing (`route(req) → resp|PENDING`), input mapping, 64×32 framebuffer, pixel fonts, views. Compiles on the Mac.
+- `src/platform/esp32/` — thin adapters: HUB75, WiFi, mDNS, `esp_http_server`, Bluepad32, NVS. Just translate hardware ↔ core events/effects.
+- `src/platform/host/` — the **simulator**: same core, POSIX sockets HTTP, keyboard-as-controller, renders the screen in the terminal + `/api/v1/screen.png`.
+
+**Test pyramid**
+
+| Layer | Tool | Runs where | Covers |
+|---|---|---|---|
+| Unit | Unity via `pio test -e native` | Mac, CI | reducer transitions, hook parsing, decision JSON, router, input map, text layout, framebuffer |
+| Golden frames | Unity + PPM snapshots in `test/golden/` | Mac, CI | every view renders pixel-exact; `UPDATE_GOLDEN=1` to accept changes |
+| Integration | pytest → simulator over HTTP | Mac, CI | hook contract with **real recorded payloads**, long-poll decisions, timeouts, multi-session |
+| End-to-end | `claude -p` with hooks → sim, pytest presses buttons | Mac | Claude Code actually obeys our replies |
+| Hardware (HIL) | `pio test -e tidbyt` + pytest against device IP | Real Tidbyt | boot, heap, WiFi+BT coexistence, same HTTP contract tests, framebuffer readback |
+
+Logging: every module logs with its own tag (`main wifi http hooks app ui bt`), success *and* failure, plus a periodic heap line. Host sim uses the same `LOG_I/LOG_E` macros.
+
+## 4. Architecture (summary — details in docs/architecture.html)
+
+```
+ Claude Code (any Mac on LAN)              Tidbyt (ESP32)                         DualSense
+ ───────────────────────────               ───────────────────────────────        ─────────
+ hooks: type=http ── POST /hooks ───────▶  http (esp_http_server, async)          BT Classic
+   X-Tidbyt-Token                            │ event                              │
+ ◀── 200 {decision…} (held until press) ──   ▼                                    ▼
+                                           app task (single owner of state) ◀── gamepad (Bluepad32)
+                                             │  core: reducer → effects
+                                             ├─▶ ui → framebuffer → HUB75 64×32
+                                             ├─▶ reply to parked HTTP request
+                                             └─▶ lightbar / rumble ─────────────▶
+```
+
+- **One app task owns all state.** HTTP, BT and timers post messages to a FreeRTOS queue; nothing else touches state → no locks in core.
+- **Long-poll decisions:** a blocking hook (`PermissionRequest`, `PreToolUse:AskUserQuestion`, opt-in `Stop`) is *parked* (ESP-IDF `httpd_req_async_handler_begin`) and answered when a button is pressed or after a device-side timeout (→ empty 200 → terminal takes over).
+- **Discovery:** mDNS `claude-tidbyt.local`, IP on the Network screen (+ QR), IP in the serial log (`tb.py ip`).
+- **Zero-setup opt-in (self-describing device):** the Tidbyt serves its own setup.
+  1. *Discover* — mDNS host `claude-tidbyt.local` + service `_claude-tidbyt._tcp` (resolves natively on macOS, nothing to install).
+  2. *Ask* — in any Claude Code: "connect to my Tidbyt" → Claude `curl`s `http://claude-tidbyt.local/connect.md`: instructions + a ready hooks block with the device's own URL filled in.
+  3. *Approve on the TV* — Claude `POST /api/v1/pair {hostname}` (held open) → screen shows `PAIR <HOST>? ✕` → you press ✕ → per-machine token returned. No shared secret to copy; revoke per machine from the menu.
+  4. *Install* — Claude shows the diff and merges the `http` hooks (token as a header) into `~/.claude/settings.json`.
+  The repo's `tidbyt-connect` skill is a convenience wrapper; `/connect.md` on the device is the source of truth, so machines that never cloned this repo can join.
+
+### HTTP API v1 (draft)
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/hooks` | All Claude Code hook events (routes on `hook_event_name`). May be held open. |
+| GET | `/api/v1/health` | `{ok, version, uptime_s, heap, sessions, controller}` |
+| GET | `/api/v1/state` | Sessions, pending requests, focused view (debug/tests) |
+| GET | `/api/v1/screen.ppm` | Raw 64×32 framebuffer (golden tests on device; PNG in sim) |
+| POST | `/api/v1/input` | Inject a button (tests, sim keyboard) |
+| GET | `/connect.md` | Self-describing setup instructions for Claude Code (no auth) |
+| GET | `/api/v1/hooks.json` | Hooks block for `settings.json`, URL pre-filled (no auth) |
+| POST | `/api/v1/pair` | `{hostname}` → held until ✕ on device → `{token}` |
+
+### Button grammar (draft)
+
+| Button | Everywhere | On a prompt |
+|---|---|---|
+| D-pad / L-stick | move focus | move between options |
+| ✕ Cross | select / enter | **Allow** / choose option |
+| ○ Circle | back | — (back to carousel, request stays pending) |
+| △ Triangle | — | **Deny** |
+| □ Square | details (scroll full command / message) | details |
+| L1 / R1 | prev / next session | prev / next pending request |
+| Options | menu (pairing, network, brightness) | — |
+| PS | home (session carousel) | — |
+| R2 hold + ✕ | — | **Always allow** (applies `permission_suggestions`) |
+
+Lightbar = status of focused session (blue idle · amber working · magenta needs you · green done). Short rumble when any session starts needing you.
+
+### Screens (64×32)
+
+Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session: project name, status sprite, tool ticker) → **Permission** (tool icon, scrolling command, ✕ allow / △ deny) → **Choice** (question header + option list) → **Done** (last message ticker, opt-in ✕ "continue").
+
+## 5. Phases & tasks
+
+### Phase 0 — Foundation ✅ (2026-12-06)
+- [x] Recon device: Gen1, ESP32-D0WD-V3, 8MB flash, 8MB PSRAM
+- [x] Back up stock flash → `backups/`
+- [x] Dev CLI `tools/tb.py` (doctor/build/flash/monitor/ip/backup/restore/test/sim) with logging to `logs/tb.log`
+- [x] Skills: build, flash, debug, ip, test, sim, restore, connect, docs
+- [x] planning.md, docs/architecture.html, docs/presentation.html
+- [x] Decide language & testing (§3) → C17 core + Unity/native + pytest/sim + device smoke
+- [ ] Put WiFi creds in `.env`
+
+### Phase 1 — Pixel core, simulator, first flash
+- [ ] Restructure `src/` → `core/` + `platform/esp32/` + `platform/host/`; `main.c` is wiring only
+- [ ] `[env:native]` + Unity; `[env:sim]`; CI runs both
+- [ ] `core/log.h` shared logging macros; heap reporter
+- [ ] Framebuffer + pixel fonts (tom-thumb 3×5 / 5×7) + sprites; golden-frame harness
+- [ ] Reducer skeleton + views: Boot, Network(IP+QR), Carousel (fake data)
+- [ ] Simulator: terminal render (half-block truecolor), `/api/v1/screen.png`, keyboard → buttons
+- [ ] sdkconfig: enable PSRAM; mDNS `claude-tidbyt.local`
+- [ ] **First flash:** boots our UI, joins WiFi, shows IP; `tb.py ip` finds it
+
+### Spike S1 — biggest risk first: DualSense + WiFi + HUB75 on Gen1
+- [ ] Bluepad32 as ESP-IDF component (BTstack; disable Bluedroid; BTDM controller)
+- [ ] Pair DualSense, log buttons, set lightbar, rumble — with WiFi up and display refreshing
+- [ ] Measure: input latency, heap (internal vs PSRAM), display flicker, HTTP latency under BT load
+- [ ] Go/no-go; fallback = BLE controller (8BitDo etc.) or controller-on-Mac relay
+
+### Phase 2 — HTTP + hooks (read-only status)
+- [ ] `core/router` + `core/hooks` (cJSON) + token check; platform http adapter
+- [ ] `tb.py record` / fixture capture of **real** hook payloads → `test/fixtures/`
+- [ ] Contract tests (pytest vs sim): every event → expected state
+- [ ] `/connect.md`, `/api/v1/hooks.json`, `/api/v1/pair` (approve on device, per-machine tokens in NVS)
+- [ ] `tidbyt-connect` skill = thin wrapper over `/connect.md`; real sessions appear on the device
+- [ ] mDNS service `_claude-tidbyt._tcp` with TXT `version`, `api=v1`
+
+### Phase 3 — Controller in the app
+- [ ] gamepad adapter → button events; pairing UX; NVS-remembered pairing
+- [ ] Lightbar/rumble effects from reducer
+- [ ] Carousel navigation, details view
+
+### Phase 4 — Decisions from the couch
+- [ ] Parked requests (async httpd) + device timeout → fallback
+- [ ] PermissionRequest allow / deny / always-allow
+- [ ] AskUserQuestion picker (single + multi-select)
+- [ ] Handle "answered in terminal first" (connection closed) → clear prompt
+- [ ] E2E: `claude -p` against sim, pytest presses ✕, assert tool ran
+
+### Phase 5 — Couch mode & polish
+- [ ] Opt-in Stop-hook "continue" + quick replies ("go on", "run the tests", "commit")
+- [ ] Animations, transitions, idle screensaver
+- [ ] WiFi provisioning without reflash (serial/NVS), OTA updates over HTTP (token)
+- [ ] Multi-machine labels (hostname per session)
+
+## 6. Risks & open questions
+
+| Risk / question | Mitigation |
+|---|---|
+| BT Classic + WiFi share one radio → latency/drops | Spike S1 first; ESP coexistence; measure |
+| Internal RAM: HUB75 DMA + BT controller + WiFi | Enable PSRAM; put app/fonts/JSON in PSRAM; heap logging |
+| BTstack (under Bluepad32) is free for non-commercial use only | Fine for a personal project; note if that ever changes |
+| What happens to a held hook when the user answers in the terminal? | Test in Phase 4; expect connection close → clear |
+| `esp_http_server` handler blocks other requests | async handlers + worker pool; integration test with 2 concurrent sessions |
+| Security on LAN (hook payloads contain commands, paths) | Token header, LAN only, RAM only, truncate, no remote code paths |
+| Stop-hook "continue" could surprise people | Opt-in per session, clearly shown on screen |
+| PlatformIO's bundled `cmake` is **x86-only** (runs under Rosetta → macOS "Intel-based apps" warning; breaks when Rosetta is removed). Python itself is universal/arm64 and fine | Phase 1: pin an arm64 `tool-cmake` via `platform_packages` / move to a newer espressif32 platform; `tb.py doctor` checks arch |
+| Instructions served by `/connect.md` are executed by Claude | LAN-only, Claude always shows the settings diff before writing; device text is short and static |
+| `sdkconfig` churn between envs | Keep `sdkconfig.defaults` diffs small and documented here |
+
+## 7. How to get things done (cheat sheet)
+
+| I want to… | Skill | Command |
+|---|---|---|
+| check my setup | — | `python3 tools/tb.py doctor` |
+| build | tidbyt-build | `python3 tools/tb.py build` |
+| flash + verify boot | tidbyt-flash | `python3 tools/tb.py flash && python3 tools/tb.py monitor` |
+| read logs / debug a crash | tidbyt-debug | `python3 tools/tb.py monitor [--no-reset] [--grep X]` |
+| find the device | tidbyt-ip | `python3 tools/tb.py ip` |
+| run tests | tidbyt-test | `python3 tools/tb.py test [unit|integration|device]` |
+| run without hardware | tidbyt-sim | `python3 tools/tb.py sim` |
+| connect a Claude Code install | tidbyt-connect | (Phase 2) |
+| go back to stock | tidbyt-restore | `python3 tools/tb.py restore --image backups/stock-gen1-v31953-20261206.bin --yes` |
+| update plan + docs | tidbyt-docs | — |
+
+## 8. Log
+
+- **2026-12-06** — Recon: Gen1 / ESP32-D0WD-V3 / 8MB PSRAM / stock v31953. Stock flash backed up. Confirmed Claude Code `http` hooks + `PermissionRequest`/`AskUserQuestion`/`Stop` reply semantics make the Tidbyt a direct hook endpoint. Wrote tb.py, skills, plan, architecture + presentation. Baseline `pio run -e tidbyt` builds (2m08s). Found x86-only PlatformIO cmake (Rosetta popup). Chose self-describing device + on-screen pairing for zero-setup opt-in. **Decided: C17 + simulator.** Next: Phase 1.
