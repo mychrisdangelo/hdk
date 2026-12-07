@@ -322,6 +322,7 @@ void app_init(app_t* app, uint32_t now_ms) {
   app->decide_timeout_ms = APP_DEFAULT_DECIDE_TIMEOUT_MS;
   app->boot_ms = now_ms;
   str_copy(app->transport, sizeof(app->transport), "sim");
+  for (int k = 0; k < PAD_KIND_COUNT; k++) app->face_layout[k] = (uint8_t)padmap_default_layout((pad_kind_t)k);
   LOG_I(TAG, "app init (max %d sessions, %d pending)", APP_MAX_SESSIONS, APP_MAX_PENDING);
 }
 
@@ -589,6 +590,7 @@ const char* app_view_name(view_t v) {
     case VIEW_PAIR: return "pair";
     case VIEW_NET: return "network";
     case VIEW_BOOT: return "boot";
+    case VIEW_PADSET: return "controller_settings";
   }
   return "?";
 }
@@ -601,6 +603,7 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PAIR, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_SNAKE, .session = -1};
   if (app->net_state[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_INFO_NETWORK, .session = -1};  // ✕ = WiFi setup
+  if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PADSET, .session = -1};
   return n;
 }
 
@@ -702,6 +705,11 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
       else if (app->snake.state == SNAKE_PLAYING) app->snake.state = SNAKE_PAUSED;  // resume where you left it
       app->view = VIEW_SNAKE;
       LOG_I(TAG, "menu → snake (score %d)", app->snake.score);
+    } else if (it->kind == MENU_APP_PADSET) {
+      app->view = VIEW_PADSET;
+      pad_kind_t k = app_pad_kind(app);
+      LOG_I(TAG, "menu → controller settings (%s%s, layout %s)", padmap_kind_id(k), app->pad.connected ? "" : ", not connected",
+            padmap_layout_name(k, app_face_layout(app, k)));
     } else if (it->kind == MENU_INFO_NETWORK) {
       // Info only. The phone setup network is parked (§4a): it pauses the controller and phones can't join it
       // reliably; WiFi comes from the Mac over USB (tb.py wifi).
@@ -716,6 +724,68 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
       if (pi >= 0) open_prompt(app, pi);
     }
   }
+}
+
+// ------------------------------------------------------------------ controllers (kinds, layouts, settings)
+
+pad_kind_t app_pad_kind(const app_t* app) {
+  return app->pad.kind < PAD_KIND_COUNT ? (pad_kind_t)app->pad.kind : PAD_KIND_OTHER;
+}
+
+face_layout_t app_face_layout(const app_t* app, pad_kind_t kind) {
+  if ((unsigned)kind >= PAD_KIND_COUNT) kind = PAD_KIND_OTHER;
+  return app->face_layout[kind] == FACE_CONFIRM_RIGHT ? FACE_CONFIRM_RIGHT : FACE_CONFIRM_BOTTOM;
+}
+
+void app_set_face_layout(app_t* app, pad_kind_t kind, face_layout_t layout) {
+  if ((unsigned)kind >= PAD_KIND_COUNT) {
+    LOG_W(TAG, "face layout for unknown controller kind %d ignored", (int)kind);
+    return;
+  }
+  app->face_layout[kind] = layout == FACE_CONFIRM_RIGHT ? FACE_CONFIRM_RIGHT : FACE_CONFIRM_BOTTOM;
+  LOG_I(TAG, "face layout %s = %s (saved setting)", padmap_kind_id(kind), padmap_layout_name(kind, layout));
+}
+
+void app_on_pad_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_held, uint32_t now, fx_list_t* fx) {
+  if ((unsigned)kind >= PAD_KIND_COUNT) kind = PAD_KIND_OTHER;
+  face_layout_t layout = app_face_layout(app, kind);
+  uint32_t b = padmap_to_roles(kind, layout, raw), held = padmap_to_roles(kind, layout, raw_held) | b;
+  if (b != raw) LOG_I(TAG, "%s press 0x%05x → role 0x%05x (%s)", padmap_kind_id(kind), (unsigned)raw, (unsigned)b,
+                      padmap_layout_name(kind, layout));
+  // TODO(one controller per session): with several controllers, `kind` + a controller slot would pick the
+  // session this press answers (planning.md). Today there is one controller and presses go to the app.
+  for (uint32_t bit = 1; b; bit <<= 1)  // a role map is one bit → one bit, but stay safe if that ever changes
+    if (b & bit) {
+      b &= ~bit;
+      app_on_press(app, (button_t)bit, held, now, fx);
+    }
+}
+
+// CONTROLLER SETTINGS: the connected controller's name + kind; ←/→ (or △) flips which face button confirms,
+// saved per controller kind. The d-pad and △ never swap, so you can't lose the way back. ○ = back to the menu.
+static void press_padset(app_t* app, button_t b, fx_list_t* fx) {
+  pad_kind_t k = app_pad_kind(app);
+  if (b == BTN_CIRCLE) {
+    open_menu(app);
+    return;
+  }
+  if (b != BTN_LEFT && b != BTN_RIGHT && b != BTN_TRIANGLE) return;
+  face_layout_t now_l = app_face_layout(app, k);
+  face_layout_t next = now_l == FACE_CONFIRM_RIGHT ? FACE_CONFIRM_BOTTOM : FACE_CONFIRM_RIGHT;
+  app->face_layout[k] = (uint8_t)next;
+  LOG_I(TAG, "controller settings: %s confirm button %s → %s (%s = yes, %s = back)", padmap_kind_id(k),
+        padmap_layout_name(k, now_l), padmap_layout_name(k, next), padmap_button_name(k, next, BTN_CROSS),
+        padmap_button_name(k, next, BTN_CIRCLE));
+  if (fx->n < FX_MAX) {
+    fx_t* f = &fx->v[fx->n++];
+    memset(f, 0, sizeof(*f));
+    f->kind = FX_PAD_LAYOUT;
+    f->pad_kind = (uint8_t)k;
+    f->face_layout = (uint8_t)next;
+  } else {
+    LOG_E(TAG, "effect list full; face layout for %s not saved", padmap_kind_id(k));
+  }
+  fx_pad(fx, app->lightbar, 60);  // a tick (rumble on any controller that has it)
 }
 
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
@@ -776,6 +846,8 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     } else {
       snake_press(&app->snake, b, now);
     }
+  } else if (app->view == VIEW_PADSET) {
+    press_padset(app, b, fx);
   } else if (app->view == VIEW_DIAG) {
     // Controller test: every button (○ too) is just being tested. Only PS (or Create) leaves.
   } else if (app->view == VIEW_SETUP) {
@@ -805,7 +877,10 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
         app->view = VIEW_STOP;
         LOG_I(TAG, "stop screen for %s/%.8s", fs->host, fs->id);
       } else if (fs) {
-        set_hint(app, fs->wait_for_me ? "WAITING FOR CLAUDE" : "SQUARE = WAIT FOR ME", now);
+        char tip[32];
+        pad_kind_t k = app_pad_kind(app);
+        snprintf(tip, sizeof(tip), "%s = WAIT FOR ME", padmap_button_name(k, app_face_layout(app, k), BTN_SQUARE));
+        set_hint(app, fs->wait_for_me ? "WAITING FOR CLAUDE" : tip, now);
       }
     }
   }

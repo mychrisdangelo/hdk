@@ -82,6 +82,18 @@ static bool is_authed(const app_t* app, const http_req_t* req) {
 static char* state_json(const app_t* app) {
   cJSON* root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "view", app_view_name(app->view));
+  {  // the controller the screen labels follow, and what its face buttons do (CONTROLLER SETTINGS)
+    pad_kind_t k = app_pad_kind(app);
+    face_layout_t l = app_face_layout(app, k);
+    cJSON* c = cJSON_AddObjectToObject(root, "controller");
+    cJSON_AddStringToObject(c, "kind", padmap_kind_id(k));
+    cJSON_AddBoolToObject(c, "connected", app->pad.connected);
+    cJSON_AddStringToObject(c, "name", app->pad_name);
+    cJSON_AddStringToObject(c, "layout", padmap_layout_name(k, l));
+    cJSON_AddStringToObject(c, "confirm", padmap_button_name(k, l, BTN_CROSS));
+    cJSON_AddStringToObject(c, "back", padmap_button_name(k, l, BTN_CIRCLE));
+    cJSON_AddStringToObject(c, "menu", padmap_button_name(k, l, BTN_PS));
+  }
   cJSON* ss = cJSON_AddArrayToObject(root, "sessions");
   for (int i = 0; i < APP_MAX_SESSIONS; i++) {
     const session_t* s = &app->sessions[i];

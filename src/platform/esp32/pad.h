@@ -1,4 +1,4 @@
-// DualSense via Bluepad32 (BTstack thread). Turns controller reports into core button presses for the
+// Controllers via Bluepad32 (BTstack thread): DualSense, DualShock 4, Switch Pro, Joy-Con, others. Turns controller reports into core button presses for the
 // shell, keeps a snapshot for the Diagnostics → Controller view, and applies lightbar/rumble effects.
 #pragma once
 #include <stdint.h>
@@ -28,5 +28,9 @@ void pad_pause(bool paused);
 // "has paired" flag (so the next boot searches again).
 void pad_forget_all(void);
 bool pad_paired_once(void);  // has any controller ever paired (NVS flag; cached)
-// Any task: set lightbar colour (remembered across reconnects) and optionally rumble.
+// Saved face layout for a controller kind (pad_kind_t): 0 confirm-bottom, 1 confirm-right, -1 none saved. Any task.
+int pad_layout_load(int kind);
+void pad_layout_save(int kind, int layout);
+// Any task: set lightbar colour (remembered across reconnects) and optionally rumble. Controllers without a
+// lightbar (Switch) show the colour as a player-LED pattern (core/padmap.h); no rumble motor = no rumble.
 void pad_feedback(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms);

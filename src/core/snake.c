@@ -135,8 +135,8 @@ int snake_tick(snake_t* g, uint32_t now) {
 
 static void cell(fb_t* fb, int x, int y, rgb_t c) { fb_rect(fb, x * 2, FIELD_Y + y * 2, 2, 2, c); }
 
-void snake_render(const snake_t* g, fb_t* fb, uint32_t now, bool prompt_waiting) {
-  char line[32];
+void snake_render(const snake_t* g, fb_t* fb, uint32_t now, bool prompt_waiting, char confirm) {
+  char line[32], again[12];
   fb_rect(fb, 0, 0, 64, 7, rgb(12, 40, 24));
   snprintf(line, sizeof(line), "SNAKE %d", g->score);
   text_draw(fb, 1, 1, line, rgb(120, 255, 140));
@@ -155,7 +155,10 @@ void snake_render(const snake_t* g, fb_t* fb, uint32_t now, bool prompt_waiting)
     cell(fb, g->x[k], g->y[k], c);
   }
   const char* msg = g->state == SNAKE_READY ? "ARROWS TO GO" : g->state == SNAKE_PAUSED ? "PAUSED" : NULL;
-  if (g->state == SNAKE_DEAD && (int32_t)(now - g->died_at) > 600) msg = "X: AGAIN";
+  if (g->state == SNAKE_DEAD && (int32_t)(now - g->died_at) > 600) {
+    snprintf(again, sizeof(again), "%c: AGAIN", confirm ? confirm : 'X');
+    msg = again;
+  }
   if (msg) {
     int w = text_width(msg);
     fb_rect(fb, (64 - w) / 2 - 2, 17, w + 4, 9, rgb(0, 0, 0));

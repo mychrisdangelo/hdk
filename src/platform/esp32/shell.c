@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "core/app.h"
+#include "core/padmap.h"
 #include "core/router.h"
 #include <cJSON.h>
 #include "http_wifi.h"
@@ -27,7 +28,7 @@ static const char* TAG = "shell";
 
 typedef enum { EV_PRESS, EV_REQUEST, EV_CLOSED, EV_RESET } ev_type_t;
 typedef struct {
-  uint8_t type, transport;
+  uint8_t type, transport, kind;  // kind: EV_PRESS controller kind (pad_kind_t)
   uint32_t a, b;     // press: button, held · request/closed: tag
   shell_req_t req;   // EV_REQUEST
 } shell_ev_t;
@@ -74,8 +75,8 @@ bool shell_post_reset(transport_id_t t) {
   shell_ev_t ev = {.type = EV_RESET, .transport = (uint8_t)t};
   return post(&ev);
 }
-bool shell_post_press(uint32_t button, uint32_t held) {
-  shell_ev_t ev = {.type = EV_PRESS, .a = button, .b = held};
+bool shell_post_press(uint32_t button, uint32_t held, uint8_t kind) {
+  shell_ev_t ev = {.type = EV_PRESS, .kind = kind, .a = button, .b = held};
   return post(&ev);
 }
 
@@ -114,6 +115,12 @@ static void run_effects(fx_list_t* fx) {
     fx_t* f = &fx->v[i];
     if (f->kind == FX_PAD) {
       pad_feedback(f->r, f->g, f->b, f->rumble_ms);
+      continue;
+    }
+    if (f->kind == FX_PAD_LAYOUT) {
+      ESP_LOGI(TAG, "save face layout %s = %s", padmap_kind_id((pad_kind_t)f->pad_kind),
+               padmap_layout_name((pad_kind_t)f->pad_kind, (face_layout_t)f->face_layout));
+      pad_layout_save(f->pad_kind, f->face_layout);
       continue;
     }
     if (f->kind == FX_BT_FORGET) {
@@ -201,7 +208,7 @@ static void handle(const shell_ev_t* ev) {
   fx_list_t fx = {.n = 0};
   switch (ev->type) {
     case EV_PRESS:
-      app_on_press(&s_app, (button_t)ev->a, ev->b, now_ms(), &fx);
+      app_on_pad_press(&s_app, (pad_kind_t)ev->kind, ev->a, ev->b, now_ms(), &fx);
       break;
     case EV_REQUEST:
       on_request(ev, &fx);
@@ -317,6 +324,15 @@ int shell_start(const char* token, const char* transport_label) {
   cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
   cJSON_InitHooks(&hooks);
   app_init(&s_app, now_ms());
+  for (int k = 0; k < PAD_KIND_COUNT; k++) {  // CONTROLLER SETTINGS: saved face layouts per controller kind
+    int l = pad_layout_load(k);
+    if (l >= 0) app_set_face_layout(&s_app, (pad_kind_t)k, (face_layout_t)l);
+  }
+  {
+    pad_info_t pi;  // labels follow the kind before the first frame (pad.c keeps the last kind)
+    pad_info(&pi);
+    s_app.pad = pi.state;
+  }
   // No button on the Tidbyt: power-on = 30 s pairing window. Countdown screen only if nothing ever paired;
   // otherwise straight to normal and the search runs quietly (a stolen/forgotten controller can re-pair).
   app_boot_window(&s_app, now_ms(), 30000, !pad_paired_once());

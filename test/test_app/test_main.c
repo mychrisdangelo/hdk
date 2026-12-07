@@ -239,10 +239,12 @@ static void test_ps_opens_home_menu_with_sessions_and_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(5, n);  // 2 sessions + Controller test + Pair + Snake
+  TEST_ASSERT_EQUAL_INT(6, n);  // 2 sessions + Controller test + Pair + Snake + Controller settings
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
-  press(BTN_UP, 0);  // wraps to the last row: Snake
-  TEST_ASSERT_EQUAL_INT(4, app.menu_cursor);
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[5].kind);
+  press(BTN_UP, 0);  // wraps to the last row: Controller settings
+  TEST_ASSERT_EQUAL_INT(5, app.menu_cursor);
+  press(BTN_UP, 0);  // Snake
   press(BTN_UP, 0);  // Pair controller
   press(BTN_UP, 0);  // Controller test
   TEST_ASSERT_EQUAL_INT(2, app.menu_cursor);
@@ -254,7 +256,7 @@ static void test_ps_opens_home_menu_with_sessions_and_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
   press(BTN_PS, 0);  // only PS leaves
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  app.menu_cursor = 4;  // PS reopens Home at the focused session; put the cursor on the last row (Snake)
+  app.menu_cursor = 5;  // PS reopens Home at the focused session; put the cursor on the last row
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);
@@ -762,14 +764,15 @@ static void test_router_wifi_auth(void) {
 
 static void test_network_row_and_boot_address(void) {
   menu_item_t items[APP_MENU_MAX];
-  TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  TEST_ASSERT_EQUAL_INT(4, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
   app_set_network(&app, "joining", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(4, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL_INT(5, app_menu_items(&app, items, APP_MENU_MAX));
   TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[3].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
   render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
   press(BTN_PS, 0);
-  press(BTN_UP, 0);  // wraps to the last row: network
+  press(BTN_UP, 0);  // wraps to the last row: controller settings
+  press(BTN_UP, 0);  // network
   TEST_ASSERT_EQUAL_INT(3, app.menu_cursor);
   render_golden("claude_menu_network");
   press(BTN_CROSS, 0);  // ✕ on NETWORK = info screen; never touches the radio or the controller
@@ -860,6 +863,157 @@ static void test_circle_on_setup_screen(void) {
   TEST_ASSERT_NOT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
 }
 
+// ---------------------------------------------------------------- controllers: kinds, mapping, labels, settings
+
+static void pad_press(pad_kind_t k, button_t raw) { app_on_pad_press(&app, k, raw, raw, now, &fx); }
+
+static void connect_pad(pad_kind_t k, const char* name) {
+  app.pad.kind = (uint8_t)k;
+  app.pad.connected = true;
+  snprintf(app.pad_name, sizeof(app.pad_name), "%s", name);
+}
+
+static const fx_t* find_fx(fx_kind_t k) {
+  for (int i = 0; i < fx.n; i++)
+    if (fx.v[i].kind == k) return &fx.v[i];
+  return NULL;
+}
+
+static void open_padset(void) {
+  press(BTN_PS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX), at = -1;
+  for (int i = 0; i < n; i++) if (items[i].kind == MENU_APP_PADSET) at = i;
+  TEST_ASSERT_TRUE(at >= 0);
+  app.menu_cursor = at;
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_PADSET, app.view);
+}
+
+static void test_switch_a_confirms_and_b_goes_back_by_default(void) {
+  connect_pad(PAD_KIND_SWITCH_PRO, "Pro Controller");
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_CROSS);  // physical bottom = Nintendo B = back: the prompt stays waiting
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_NULL(reply_for(id));
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_CIRCLE);  // physical right = Nintendo A = confirm: reopens the prompt
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_CIRCLE);  // A again presses YES
+  TEST_ASSERT_NOT_NULL(reply_for(id));
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+}
+
+static void test_dualsense_presses_are_unchanged(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  pad_press(PAD_KIND_DUALSENSE, BTN_CROSS);
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+}
+
+static void test_switch_home_capture_and_joycon_menu(void) {
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_PS);  // Home → menu
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_MUTE);  // Capture acts as Create: the controller test shortcut
+  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_CREATE);  // − too
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  pad_press(PAD_KIND_JOYCON, BTN_CREATE);  // sideways Joy-Con: Home (R) / − (L) arrive as Create → menu
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+}
+
+static void test_r2_chord_survives_the_mapping(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_write", "mac-a");
+  app_on_pad_press(&app, PAD_KIND_SWITCH_PRO, BTN_CIRCLE, BTN_CIRCLE | BTN_R2, now, &fx);  // ZR + A = ALWAYS
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "updatedPermissions"));
+}
+
+static void test_controller_settings_toggle_saves_per_kind(void) {
+  connect_pad(PAD_KIND_SWITCH_PRO, "Pro Controller");
+  open_padset();
+  render_golden("padset_switch_nintendo");
+  fx_free(&fx);
+  press(BTN_CROSS, 0);  // confirm doesn't toggle here (it would move under your thumb): only ←/→ and △
+  TEST_ASSERT_NULL(find_fx(FX_PAD_LAYOUT));
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_RIGHT);
+  const fx_t* f = find_fx(FX_PAD_LAYOUT);
+  TEST_ASSERT_NOT_NULL(f);
+  TEST_ASSERT_EQUAL_INT(PAD_KIND_SWITCH_PRO, f->pad_kind);
+  TEST_ASSERT_EQUAL_INT(FACE_CONFIRM_BOTTOM, f->face_layout);
+  TEST_ASSERT_EQUAL_INT(FACE_CONFIRM_BOTTOM, app_face_layout(&app, PAD_KIND_SWITCH_PRO));
+  TEST_ASSERT_EQUAL_INT(FACE_CONFIRM_BOTTOM, app_face_layout(&app, PAD_KIND_DUALSENSE));  // other kinds untouched
+  TEST_ASSERT_EQUAL_INT(FACE_CONFIRM_RIGHT, app_face_layout(&app, PAD_KIND_JOYCON));
+  render_golden("padset_switch_playstation");
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_CIRCLE);  // PLAYSTATION style: A (right) is back now
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  press(BTN_PS, 0);
+  pad_press(PAD_KIND_SWITCH_PRO, BTN_CROSS);  // B (bottom) now confirms: opens the selected row
+  TEST_ASSERT_NOT_EQUAL(VIEW_MENU, app.view);
+  // △ flips back; a saved setting loads without emitting anything
+  open_padset();
+  fx_free(&fx);
+  press(BTN_TRIANGLE, 0);
+  TEST_ASSERT_EQUAL_INT(FACE_CONFIRM_RIGHT, app_face_layout(&app, PAD_KIND_SWITCH_PRO));
+  TEST_ASSERT_NOT_NULL(find_fx(FX_PAD_LAYOUT));
+  fx_free(&fx);
+  app_set_face_layout(&app, PAD_KIND_DUALSENSE, FACE_CONFIRM_RIGHT);  // shell at boot: NVS said "Japan"
+  TEST_ASSERT_EQUAL_INT(0, fx.n);
+  TEST_ASSERT_EQUAL_INT(FACE_CONFIRM_RIGHT, app_face_layout(&app, PAD_KIND_DUALSENSE));
+  app_set_face_layout(&app, (pad_kind_t)42, FACE_CONFIRM_RIGHT);  // garbage from NVS is ignored
+}
+
+static void test_controller_settings_without_a_controller(void) {
+  open_padset();
+  render_golden("padset_dualsense_none");
+  press(BTN_LEFT, 0);  // still settable (the sim / API) for the kind the labels follow
+  TEST_ASSERT_EQUAL_INT(FACE_CONFIRM_RIGHT, app_face_layout(&app, PAD_KIND_DUALSENSE));
+  render_golden("padset_dualsense_japan");  // ○ confirms: the shapes swap places on screen
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+}
+
+static void test_labels_follow_the_switch_controller(void) {
+  connect_pad(PAD_KIND_SWITCH_PRO, "Pro Controller");
+  render_golden("claude_empty_switch");  // HOME = MENU
+  post("/hooks", "user_prompt_submit", "mac-a");
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_STOP, app.view);
+  render_golden("claude_stop_confirm_switch");  // A STOP · B BACK
+  press(BTN_CIRCLE, 0);
+  post("/hooks", "stop", "mac-a");
+  press(BTN_CROSS, 0);  // done session, nothing waiting: the tip names the □ role's button
+  TEST_ASSERT_EQUAL_STRING("Y = WAIT FOR ME", app.hint);
+  app.pad.connected = false;  // asleep: the labels stay on the last controller
+  render_golden("claude_home_switch_hint");
+  // the pairing app names △'s button too
+  press(BTN_PS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  for (int i = 0; i < n; i++) if (items[i].kind == MENU_APP_PAIR) app.menu_cursor = i;
+  press(BTN_CROSS, 0);
+  press(BTN_TRIANGLE, 0);
+  render_golden("pair_forget_confirm_switch");
+}
+
+static void test_state_reports_the_controller(void) {
+  connect_pad(PAD_KIND_SWITCH_PRO, "Pro Controller");
+  uint32_t id = request_trusted("GET", "/api/v1/state", NULL);
+  cJSON* r = parse(reply_for(id));
+  cJSON* c = cJSON_GetObjectItem(r, "controller");
+  TEST_ASSERT_EQUAL_STRING("switch_pro", cJSON_GetObjectItem(c, "kind")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("NINTENDO", cJSON_GetObjectItem(c, "layout")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("A", cJSON_GetObjectItem(c, "confirm")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("B", cJSON_GetObjectItem(c, "back")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("HOME", cJSON_GetObjectItem(c, "menu")->valuestring);
+  TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(c, "connected")));
+  cJSON_Delete(r);
+  // API presses stay roles whatever the controller: "cross" is confirm
+  uint32_t pid = post("/hooks/decide", "permission_request_bash", "mac-a");
+  request_trusted("POST", "/api/v1/input", "{\"button\":\"cross\"}");
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(pid)));
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_status_flow_replies_immediately);
@@ -878,6 +1032,14 @@ int main(void) {
   RUN_TEST(test_decide_endpoint_ignores_non_decisions);
   RUN_TEST(test_reset_clears_sessions_and_releases_prompts);
   RUN_TEST(test_ps_opens_home_menu_with_sessions_and_apps);
+  RUN_TEST(test_switch_a_confirms_and_b_goes_back_by_default);
+  RUN_TEST(test_dualsense_presses_are_unchanged);
+  RUN_TEST(test_switch_home_capture_and_joycon_menu);
+  RUN_TEST(test_r2_chord_survives_the_mapping);
+  RUN_TEST(test_controller_settings_toggle_saves_per_kind);
+  RUN_TEST(test_controller_settings_without_a_controller);
+  RUN_TEST(test_labels_follow_the_switch_controller);
+  RUN_TEST(test_state_reports_the_controller);
   RUN_TEST(test_prompt_interrupts_menu_and_controller_test);
   RUN_TEST(test_circle_while_working_stops_at_next_hook);
   RUN_TEST(test_stop_on_pre_tool_use_also_denies_the_tool);
