@@ -70,9 +70,12 @@ static char* connect_md(const app_t* app) {
 static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
   cJSON* r = cJSON_CreateObject();
   cJSON_AddStringToObject(r, "version", APP_VERSION);
+  cJSON_AddStringToObject(r, "commit", app_build_commit());
+  cJSON_AddStringToObject(r, "built", app_build_date());
   cJSON* u = cJSON_AddObjectToObject(r, "unit");
   cJSON_AddStringToObject(u, "id", app->unit_id);
   cJSON_AddStringToObject(u, "name", app->unit_name);
+  cJSON_AddStringToObject(u, "tidbyt_name", app->tidbyt_name);  // "" = none (POST /api/v1/tidbyt_name)
   cJSON_AddStringToObject(u, "host", app->net_host);    // its own .local name (unique)
   cJSON_AddStringToObject(u, "alias", app->net_alias);  // "claude-tidbyt.local" while it holds it
   cJSON_AddBoolToObject(u, "alias_taken", app->net_alias_taken);

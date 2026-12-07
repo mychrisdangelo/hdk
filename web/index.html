@@ -6,7 +6,8 @@
 .mono,h1,h2,.kick,code,pre,.pill{font-family:ui-monospace,"SF Mono",Menlo,monospace}
 header{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:18px;padding:12px max(5vw,calc((100vw - 980px)/2 + 5vw));background:rgba(11,11,16,.9);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);flex-wrap:wrap}
 .logo{font:700 17px ui-monospace,Menlo,monospace;letter-spacing:.02em}.logo b{color:var(--or)}
-#unit{font:700 15px ui-monospace,Menlo,monospace;color:var(--fg)}
+#unit{font:700 15px ui-monospace,Menlo,monospace;color:var(--fg)}#ver{font:12px ui-monospace,Menlo,monospace;color:var(--dim)}
+#tname{font:700 14px ui-monospace,Menlo,monospace;text-transform:uppercase;background:#15151d;color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:8px 10px;width:14ch}
 .pill{font-size:12px;letter-spacing:.08em;text-transform:uppercase;padding:3px 9px;border-radius:999px;border:1px solid currentColor}
 .pill.wifi{color:var(--green)}.pill.usb{color:var(--amb)}.pill.setup{color:var(--yel)}.pill.none{color:var(--dim)}
 #led{width:128px;height:64px;margin-left:auto;image-rendering:pixelated;border-radius:6px;background:#050507;border:1px solid var(--line)}
@@ -36,7 +37,7 @@ details.more{margin-top:40px}details.more>summary{cursor:pointer;font:700 15px u
 .hide{display:none}
 @media(max-width:700px){#led{margin-left:0}}
 </style></head><body>
-<header><span class=logo><b>✷</b> Claude Tidbyt</span><span id=unit>TIDBYT</span><span id=pill class="pill none">…</span><canvas id=led width=512 height=256 title="the Tidbyt's screen"></canvas></header>
+<header><span class=logo><b>✷</b> Claude Tidbyt</span><span id=unit>TIDBYT</span><span id=ver></span><span id=pill class="pill none">…</span><canvas id=led width=512 height=256 title="the Tidbyt's screen"></canvas></header>
 <main>
 
 <p id=mode class=dim>Connecting to the Tidbyt…</p>
@@ -105,7 +106,9 @@ details.more{margin-top:40px}details.more>summary{cursor:pointer;font:700 15px u
 </section>
 
 <details class=more id=s-more><summary>This Tidbyt · developer API</summary>
-<div class=card id=device></div>
+<div class=card><div id=device></div>
+<div id=tnamerow class=hide style="margin-top:12px"><div class="row"><label for=tname class=dim>Tidbyt name</label><input id=tname maxlength=12 placeholder="e.g. DESK" autocomplete=off><button id=tnamesave>Save</button><span id=tnamenote class="dim small"></span></div>
+<div class="dim small">Tells your Tidbyts apart: shown here, in the tab title and in ABOUT on the Tidbyt. Up to 12 of A–Z 0–9 space - . Empty removes it.</div></div></div>
 <div class="card small"><div class=dim>API: <code>/api/v1/health</code> · <code>/api/v1/home</code> · <code>/api/v1/state</code> · <code>/hooks</code> · <code>/hooks/decide</code> · <code>/api/v1/pair</code> · <code>/connect.md</code> · <code>/connect.py</code> · <a href="/status">/status</a> (plain overview)</div></div>
 </details>
 
@@ -196,17 +199,26 @@ function drawYou(){
 function draw(){
   if(!home)return;
   const m=home.mode.id;
-  $('unit').textContent=home.unit.name;document.title=home.unit.name+' · Claude Tidbyt';
+  const tname=home.unit.tidbyt_name||'',label=tname?tname+' · '+home.unit.name:home.unit.name;
+  $('unit').textContent=label;document.title=label+' · Claude Tidbyt';
+  $('ver').textContent='v'+home.version+(home.commit&&home.commit!=='-'?' · '+home.commit:'');
+  $('tnamerow').classList.toggle('hide',!(tok||onBridge()));if(document.activeElement!==$('tname')&&!tnameDirty)$('tname').value=tname;
   const pill=$('pill');pill.className='pill '+m;pill.textContent={wifi:'WiFi',usb:'USB only',setup:'Setting up WiFi',none:'Simulator'}[m]||m;
   $('mode').innerHTML='';$('mode').append(el('b',null,home.mode.title),' · '+home.mode.detail);
   const names=[home.unit.host,home.unit.alias].filter(Boolean).join(' · ');
   $('via').textContent=(onBridge()?'You\'re on the USB bridge on this Mac ('+location.host+'). ':'')+(names?'On the network as '+names+'. ':'')+
     (home.unit.alias_taken?'Another Tidbyt answers claude-tidbyt.local: use this one\'s own name. ':'');
   drawComputers();drawSteps();drawYou();
-  $('device').replaceChildren(el('div',null,home.unit.name+' · firmware '+home.version),
+  $('device').replaceChildren(el('div',null,label+' · firmware '+home.version+(home.commit&&home.commit!=='-'?' ('+home.commit+(home.built&&home.built!=='-'?', built '+home.built:'')+')':'')),
     el('div','dim small','WiFi: '+(home.wifi.ip?home.wifi.ip+' on '+home.wifi.ssid:home.wifi.on?'not connected':'off')+(home.unit.host?' · '+home.unit.host:'')),
     el('div','dim small','Controller: '+(home.controller&&home.controller.connected?home.controller.name:'none connected (restart the Tidbyt, then hold PS + Create on a DualSense or the sync button on a Switch pad)')));
 }
+let tnameDirty=false;
+$('tname').oninput=()=>{tnameDirty=true;$('tnamenote').textContent=''};
+$('tnamesave').onclick=async()=>{
+  const r=await api('/api/v1/tidbyt_name',{method:'POST',body:JSON.stringify({tidbyt_name:$('tname').value})});
+  $('tnamenote').textContent=r.s===200?'Saved ✓':(r.b&&r.b.error)||('The Tidbyt said '+r.s);
+  if(r.s===200)tnameDirty=false;tick()};
 async function tick(){
   try{const h=await api('/api/v1/home');if(h.s===200)home=h.b;
     if(tok){const s=await api('/api/v1/state');if(s.s===200)st=s.b}

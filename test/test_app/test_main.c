@@ -451,7 +451,7 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(10, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Screensaver + Computers + Controller settings
+  TEST_ASSERT_EQUAL_INT(11, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Screensaver + Computers + Controller settings + About
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
@@ -462,9 +462,10 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(MENU_APP_SAVER, items[7].kind);
   TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[8].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(11, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[9].kind);  // NETWORK, then Controller settings last
-  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[10].kind);  // NETWORK last, only on a build with WiFi
+  TEST_ASSERT_EQUAL_INT(12, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[9].kind);  // NETWORK (only on a build with WiFi), Controller settings,
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[10].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_ABOUT, items[11].kind);  // ABOUT last
   TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
 }
 
@@ -475,8 +476,8 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   menu_item_t items[APP_MENU_MAX];
   app_menu_items(&app, items, APP_MENU_MAX);
   app.menu_cursor = 0;
-  press(BTN_UP, 0);  // wraps to the last row: Controller settings
-  TEST_ASSERT_EQUAL_INT(9, app.menu_cursor);
+  press(BTN_UP, 0);  // wraps to the last row: About
+  TEST_ASSERT_EQUAL_INT(10, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);  // its submenu
@@ -511,15 +512,15 @@ static void test_menu_survives_a_session_ending_under_the_cursor(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
   press(BTN_PS, 0);
-  app.menu_cursor = 8;  // Controller settings, the last row
-  post("/hooks", "session_end", "mac-b");  // 8 rows now: the cursor points past the end
+  app.menu_cursor = 10;  // About, the last row
+  post("/hooks", "session_end", "mac-b");  // 10 rows now: the cursor points past the end
   fb_t fb;
   app_render(&app, &fb, now);  // must not read past the list
   press(BTN_DOWN, 0);
-  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 8);
-  app.menu_cursor = 8;
-  press(BTN_CROSS, 0);  // clamped to the last row (Controller settings), not garbage
-  TEST_ASSERT_EQUAL(VIEW_PADSET, app.view);
+  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 10);
+  app.menu_cursor = 10;
+  press(BTN_CROSS, 0);  // clamped to the last row (About), not garbage
+  TEST_ASSERT_EQUAL(VIEW_ABOUT, app.view);
 }
 
 // ================================================================ the menu stack (HOME → session → MODE / WORD)
@@ -1495,6 +1496,87 @@ static void test_lander_shows_the_bang_when_a_prompt_waits(void) {
   TEST_ASSERT_TRUE(c.r == 255 && c.g == 60 && c.b == 200);
 }
 
+// ================================================================ ABOUT (which Tidbyt, what it runs)
+
+static void about_unit(void) {  // a unit with everything known, like the device fills it
+  app_set_unit(&app, "2374");
+  TEST_ASSERT_TRUE(app_set_tidbyt_name(&app, "desk"));
+  device_info_t d = {.known = true, .mac = "24:4C:AB:E2:23:74", .heap_internal = 66263, .heap_min_internal = 62079,
+                     .heap_psram = 4111672, .stack_free = 6208, .frames = 9970, .frames_late = 30,
+                     .flash_size = 8u << 20, .app_size = 1677721, .app_slot = 4u << 20};
+  app_set_device_info(&app, &d);
+  app.display_order = 4;  // brg
+  app.pad.kind = PAD_KIND_DUALSENSE;
+  app.pad.connected = true;
+  app.pad.battery = 190;
+  snprintf(app.pad_name, sizeof(app.pad_name), "DualSense Wireless Controller");
+  app.pad_hz = 51;
+  app_set_network(&app, "up", "192.168.4.96", "claude-tidbyt-2374.local");
+}
+
+static void about_golden(const char* name) {
+  fb_t f;
+  app_render(&app, &f, now);  // the uptime line follows the clock
+  golden_check(&f, name);
+}
+
+static void test_about_pages_through_this_unit_and_back_to_the_menu(void) {
+  about_unit();
+  now = 1000 + 3723000;  // up 01:02:03
+  open_app(MENU_APP_ABOUT);
+  TEST_ASSERT_EQUAL(VIEW_ABOUT, app.view);
+  TEST_ASSERT_EQUAL_INT(0, app.about_page);
+  about_golden("about_unit");  // TIDBYT 2374 · NAME DESK · UP 01:02:03
+  static const char* const G[] = {"about_firmware", "about_network", "about_memory", "about_display",
+                                  "about_controller", "about_storage", "about_claude"};
+  for (int i = 0; i < 7; i++) {
+    press(BTN_DOWN, 0);
+    TEST_ASSERT_EQUAL_INT(i + 1, app.about_page);
+    about_golden(G[i]);
+  }
+  press(BTN_DOWN, 0);  // the last page stays
+  TEST_ASSERT_EQUAL_INT(7, app.about_page);
+  press(BTN_CROSS, 0);  // ✕ wraps to the start
+  TEST_ASSERT_EQUAL_INT(0, app.about_page);
+  press(BTN_UP, 0);  // the first page stays
+  TEST_ASSERT_EQUAL_INT(0, app.about_page);
+  press(BTN_RIGHT, 0);
+  TEST_ASSERT_EQUAL_INT(1, app.about_page);
+  press(BTN_LEFT, 0);
+  TEST_ASSERT_EQUAL_INT(0, app.about_page);
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+}
+
+static void test_about_without_device_facts_shows_dashes(void) {
+  open_app(MENU_APP_ABOUT);  // unit tests / a shell that never filled them
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);
+  about_golden("about_memory_unknown");
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);
+  about_golden("about_controller_none");  // DUALSENSE (the default) · NOT CONNECTED
+}
+
+static void test_tidbyt_name_rules(void) {
+  app_set_unit(&app, "2374");
+  char label[48];
+  app_unit_label(&app, label, sizeof(label));
+  TEST_ASSERT_EQUAL_STRING("TIDBYT 2374", label);
+  TEST_ASSERT_TRUE(app_set_tidbyt_name(&app, "  desk 2. "));
+  TEST_ASSERT_EQUAL_STRING("DESK 2.", app.tidbyt_name);  // upper-cased, trimmed
+  app_unit_label(&app, label, sizeof(label));
+  TEST_ASSERT_EQUAL_STRING("DESK 2. (TIDBYT 2374)", label);
+  TEST_ASSERT_FALSE(app_set_tidbyt_name(&app, "THIRTEEN CHRS"));  // 13: too long
+  TEST_ASSERT_FALSE(app_set_tidbyt_name(&app, "a\"b"));           // quotes never reach JSON or the screen
+  TEST_ASSERT_FALSE(app_set_tidbyt_name(&app, "caf\xc3\xa9"));    // no UTF-8: the font has none
+  TEST_ASSERT_EQUAL_STRING("DESK 2.", app.tidbyt_name);          // refused: unchanged
+  TEST_ASSERT_TRUE(app_set_tidbyt_name(&app, "TWELVE CHARS"));
+  TEST_ASSERT_TRUE(app_set_tidbyt_name(&app, ""));
+  TEST_ASSERT_EQUAL_STRING("", app.tidbyt_name);
+}
+
 // ================================================================ DUSTRUN (in the app; the game itself: test_dustrun)
 
 static void test_dustrun_from_the_menu_races_pauses_and_comes_back(void) {
@@ -1502,7 +1584,7 @@ static void test_dustrun_from_the_menu_races_pauses_and_comes_back(void) {
   TEST_ASSERT_EQUAL_INT(menu_index(MENU_APP_LANDER) + 1, row);  // with the other games…
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[n - 1].kind);  // …and CONTROLLER SETTINGS stays last
+  TEST_ASSERT_EQUAL(MENU_APP_ABOUT, items[n - 1].kind);  // …and ABOUT stays last
   open_app(MENU_APP_DUSTRUN);
   TEST_ASSERT_EQUAL(VIEW_DUSTRUN, app.view);
   dustrun_t* g = &app.dustrun;
@@ -2333,6 +2415,9 @@ int main(void) {
   RUN_TEST(test_lander_crash_rumbles_and_game_over_restarts_from_the_menu);
   RUN_TEST(test_lander_holds_thrust_from_the_real_controller);
   RUN_TEST(test_lander_shows_the_bang_when_a_prompt_waits);
+  RUN_TEST(test_about_pages_through_this_unit_and_back_to_the_menu);
+  RUN_TEST(test_about_without_device_facts_shows_dashes);
+  RUN_TEST(test_tidbyt_name_rules);
   RUN_TEST(test_dustrun_from_the_menu_races_pauses_and_comes_back);
   RUN_TEST(test_dustrun_pauses_when_a_prompt_or_ps_takes_the_screen);
   RUN_TEST(test_dustrun_drives_from_the_held_controller_and_rumbles_on_a_hit);

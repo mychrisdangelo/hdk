@@ -132,7 +132,7 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
 
 // The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
 // ✕ on a session drills into its submenu (OPEN · STOP · MODE · WORD); MODE and WORD drill once more.
@@ -141,7 +141,7 @@ typedef enum {
   MENU_NONE = -1,
   // top level
   MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET,
-  MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_SAVER,
+  MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_SAVER, MENU_APP_ABOUT,
   // a session's submenu
   MENU_SESSION_OPEN, MENU_SESSION_STOP, MENU_SESSION_MODE, MENU_SESSION_WORD,
   // MODE / WORD pickers (arg = index into the list)
@@ -164,7 +164,19 @@ typedef struct {     // a parent level, saved while you're in a submenu
   menu_item_t sel;
 } menu_level_t;
 #define APP_MENU_DEPTH 3                  // HOME → session → MODE / WORD · HOME → NETWORK → FORGET WIFI?
-#define APP_MENU_MAX (APP_MAX_SESSIONS + 10)  // the longest level: sessions + the apps (apps/registry.c)
+// ABOUT: hardware facts only the shell can read (device: shell.c update_health; sim: sim_main). known = false in
+// unit tests and anything that never set it: the About app shows "-" for those lines.
+typedef struct {
+  bool known;
+  char mac[18];               // "24:4C:AB:E2:23:74" (WiFi station MAC: the unit id is its last 4 digits)
+  uint32_t heap_internal, heap_min_internal, heap_psram;  // bytes free (min: lowest since boot)
+  uint32_t stack_free;        // core (shell) task: bytes never used
+  uint32_t frames, frames_late;  // rendered frames / frame slots missed since boot
+  uint32_t flash_size;        // bytes, the whole flash chip
+  uint32_t app_size, app_slot;   // bytes: this firmware image / the partition it runs from
+} device_info_t;
+#define APP_TIDBYT_NAME_MAX 12  // unit Tidbyt name length (app_set_tidbyt_name)
+#define APP_MENU_MAX (APP_MAX_SESSIONS + 12)  // the longest level: sessions + the apps (apps/registry.c)
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
@@ -263,6 +275,12 @@ typedef struct {
     bool show;            // △: show the typed password instead of dots
     uint32_t typed_at;    // the last character shows for a moment before it turns into a dot
   } wpick;
+  // ABOUT app (PS menu): which page is on screen, and what the shell knows about the hardware.
+  int about_page;
+  device_info_t dev;
+  // Optional Tidbyt name for this unit ("DESK"), to tell Tidbyts apart; "" = none (shown as unit_name). Set from the
+  // web page (POST /api/v1/tidbyt_name, token), saved by the shell (FX_TIDBYT_NAME → NVS "ctunit"/"name").
+  char tidbyt_name[APP_TIDBYT_NAME_MAX + 1];
 } app_t;
 
 void app_init(app_t* app, uint32_t now_ms);
@@ -362,6 +380,16 @@ void app_wifi_forget(app_t* app, fx_list_t* fx);
 //   WIFI  WiFi on with a saved network (up, or connecting): open to computers on that network
 //   USB   WiFi off or never set up: only the Mac on the USB cable (bridge), for debugging
 //   SETUP the Tidbyt's own setup network is on
+void app_set_device_info(app_t* app, const device_info_t* d);
+// Build identity: version (APP_VERSION), git commit ("fd07244", "+" when built with uncommitted changes) and when it
+// was built. Commit/date come from a header generated at build time (extra_scripts/version.py); "-" otherwise (unit tests).
+const char* app_build_commit(void);
+const char* app_build_date(void);
+// Tidbyt name: upper-cased, A-Z 0-9 space - . only, at most APP_TIDBYT_NAME_MAX; "" clears. Returns false (and changes
+// nothing) when it has other characters or is too long.
+bool app_set_tidbyt_name(app_t* app, const char* nick);
+// "DESK (TIDBYT 2374)" with a Tidbyt name, else "TIDBYT 2374".
+void app_unit_label(const app_t* app, char* out, size_t n);
 typedef enum { NET_MODE_NONE, NET_MODE_WIFI, NET_MODE_USB, NET_MODE_SETUP } net_mode_t;
 net_mode_t app_net_mode(const app_t* app);
 const char* app_net_mode_id(net_mode_t m);  // "none" / "wifi" / "usb" / "setup"

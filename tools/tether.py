@@ -124,7 +124,19 @@ def open_port(port: str, timeout: float = 0.1):
     s.port, s.baudrate, s.timeout = port, TETHER_BAUD, timeout
     s.dtr = True
     s.rts = True
-    s.open()
+    try:
+        s.open()
+    except (OSError, serial.SerialException) as e:
+        # The simulator's tether is a pseudo-terminal: macOS refuses non-standard rates on a pty (ENOTTY), and a pty
+        # has no wire speed anyway. Real USB serial ports never take this path.
+        if "Inappropriate ioctl" not in str(e):
+            raise
+        log.info("%s: %d baud not supported (a pseudo-terminal, e.g. the simulator); opening at 115200", port, TETHER_BAUD)
+        s = serial.Serial()
+        s.port, s.baudrate, s.timeout = port, 115200, timeout
+        s.dtr = True
+        s.rts = True
+        s.open()
     return s
 
 

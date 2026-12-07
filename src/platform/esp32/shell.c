@@ -4,6 +4,10 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <esp_flash.h>
+#include <esp_image_format.h>
+#include <esp_mac.h>
+#include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -122,6 +126,60 @@ static void sync_net(void) {
 // Approved computers (pairing): one NVS blob "ctauth"/"clients". Tokens never logged.
 // This unit's panel colour order (NVS "ctdisp"/"order", a DISPLAY_ORDERS index); some Gen1 panels are wired
 // differently.
+// This unit's Tidbyt name (NVS "ctunit"/"name"; "" = none), set from the web page to tell Tidbyts apart.
+static void tidbyt_name_save(const char* nick) {
+  nvs_handle_t h;
+  esp_err_t e = nvs_open("ctunit", NVS_READWRITE, &h);
+  if (e == ESP_OK) {
+    e = nick[0] ? nvs_set_str(h, "name", nick) : nvs_erase_key(h, "name");
+    if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;  // removing one that was never set
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+  }
+  if (e == ESP_OK) ESP_LOGI(TAG, "Tidbyt name saved: %s", nick[0] ? nick : "(none)");
+  else ESP_LOGE(TAG, "Tidbyt name not saved: %s", esp_err_to_name(e));
+}
+
+static void tidbyt_name_load(void) {
+  nvs_handle_t h;
+  char v[APP_TIDBYT_NAME_MAX + 1] = "";
+  size_t n = sizeof(v);
+  if (nvs_open("ctunit", NVS_READONLY, &h) == ESP_OK) {
+    if (nvs_get_str(h, "name", v, &n) != ESP_OK) v[0] = 0;
+    nvs_close(h);
+  }
+  if (v[0] && !app_set_tidbyt_name(&s_app, v)) ESP_LOGW(TAG, "saved Tidbyt name ignored (not valid any more)");
+  ESP_LOGI(TAG, "Tidbyt name loaded: %s", s_app.tidbyt_name[0] ? s_app.tidbyt_name : "(none)");
+}
+
+// ABOUT: facts that don't change while running (read once at boot), refreshed with the live numbers each second.
+static device_info_t s_dev;
+
+static void device_info_init(void) {
+  uint8_t mac[6] = {0};
+  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK)
+    snprintf(s_dev.mac, sizeof(s_dev.mac), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4],
+             mac[5]);
+  else ESP_LOGW(TAG, "about: MAC not readable");
+  uint32_t flash = 0;
+  if (esp_flash_get_size(NULL, &flash) == ESP_OK) s_dev.flash_size = flash;
+  else ESP_LOGW(TAG, "about: flash size not readable");
+  const esp_partition_t* run = esp_ota_get_running_partition();
+  if (run) {
+    s_dev.app_slot = run->size;
+    int64_t t0 = esp_timer_get_time();
+    esp_image_metadata_t md = {0};
+    const esp_partition_pos_t pos = {.offset = run->address, .size = run->size};
+    if (esp_image_get_metadata(&pos, &md) == ESP_OK) s_dev.app_size = md.image_len;
+    else ESP_LOGW(TAG, "about: firmware image size not readable");
+    ESP_LOGI(TAG, "about: running from %s @0x%x (%u of %u bytes, read in %lld ms)", run->label, (unsigned)run->address,
+             (unsigned)s_dev.app_size, (unsigned)run->size, (esp_timer_get_time() - t0) / 1000);
+  } else ESP_LOGW(TAG, "about: running partition unknown");
+  s_dev.known = true;
+  ESP_LOGI(TAG, "about: mac %s, flash %u bytes, firmware %s %s built %s", s_dev.mac, (unsigned)s_dev.flash_size,
+           APP_VERSION, app_build_commit(), app_build_date());
+}
+
 static void display_order_save(uint8_t order) {
   nvs_handle_t h;
   esp_err_t e = nvs_open("ctdisp", NVS_READWRITE, &h);
@@ -188,6 +246,10 @@ static void run_effects(fx_list_t* fx) {
       ESP_LOGI(TAG, "save face layout %s = %s", padmap_kind_id((pad_kind_t)f->pad_kind),
                padmap_layout_name((pad_kind_t)f->pad_kind, (face_layout_t)f->face_layout));
       pad_layout_save(f->pad_kind, f->face_layout);
+      continue;
+    }
+    if (f->kind == FX_TIDBYT_NAME) {
+      tidbyt_name_save(f->tidbyt_name);
       continue;
     }
     if (f->kind == FX_DISPLAY) {
@@ -355,7 +417,8 @@ static void update_health(void) {
            "\"http_req\":%u,\"http_parked\":%u,\"http_parked_max\":%u,\"http_hangups\":%u,\"http_413\":%u,"
            "\"http_busy\":%u,\"http_send_fail\":%u,\"http_trimmed\":%u,"
            "\"frames_pushed\":%u,\"frames_unchanged\":%u,\"frames_late\":%u,"
-           "\"render_us_max\":%u,\"push_us_max\":%u,\"flip_us_max\":%u,\"panel_hz\":%u,\"stack_free_shell\":%u}",
+           "\"render_us_max\":%u,\"push_us_max\":%u,\"flip_us_max\":%u,\"panel_hz\":%u,\"stack_free_shell\":%u,"
+           "\"mac\":\"%s\",\"flash_size\":%u,\"app_size\":%u,\"app_slot\":%u}",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), pi.state.connected ? "true" : "false",
            pi.state.battery, (unsigned)pi.report_hz, (unsigned)pi.max_gap_ms, (unsigned)ts.rx_requests,
@@ -365,8 +428,16 @@ static void update_health(void) {
            (unsigned)hs.too_large, (unsigned)hs.rejected, (unsigned)hs.send_fail, (unsigned)hs.trimmed_bytes,
            (unsigned)s_shown.pushed, (unsigned)s_shown.unchanged, (unsigned)s_pacer.skipped,
            (unsigned)s_render_us_max, (unsigned)ds.draw_us_max, (unsigned)ds.flip_us_max, (unsigned)ds.refresh_hz,
-           (unsigned)uxTaskGetStackHighWaterMark(NULL));
+           (unsigned)uxTaskGetStackHighWaterMark(NULL), s_dev.mac, (unsigned)s_dev.flash_size, (unsigned)s_dev.app_size,
+           (unsigned)s_dev.app_slot);
   s_render_us_max = 0;
+  s_dev.heap_internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  s_dev.heap_min_internal = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+  s_dev.heap_psram = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  s_dev.stack_free = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
+  s_dev.frames = s_frames;
+  s_dev.frames_late = s_pacer.skipped;
+  app_set_device_info(&s_app, &s_dev);
 }
 
 static void shell_task(void* arg) {
@@ -426,6 +497,8 @@ int shell_start(const char* token, const char* transport_label) {
     net_unit_id(unit, sizeof(unit));  // MAC → "2374": TIDBYT 2374 on screens, health and the page
     app_set_unit(&s_app, unit);
   }
+  tidbyt_name_load();
+  device_info_init();
   s_app.rng = esp_random;  // hardware RNG (true random while the radio is on) for pairing tokens
   clients_load();
   for (int k = 0; k < PAD_KIND_COUNT; k++) {  // CONTROLLER SETTINGS: saved face layouts per controller kind

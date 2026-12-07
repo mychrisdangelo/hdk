@@ -1,5 +1,5 @@
 """Controller kinds through the simulator: --pad pretends a Switch Pro Controller is connected. /api/v1/state
-reports the controller + what its buttons do; CONTROLLER SETTINGS (last menu row) flips the face layout.
+reports the controller + what its buttons do; CONTROLLER SETTINGS (above ABOUT, the last menu row) flips the face layout.
 API presses are roles ("cross" = confirm) whatever controller is connected."""
 import pytest
 
@@ -11,7 +11,8 @@ def test_switch_pro_labels_and_settings_screen(sim):
     assert (c["layout"], c["confirm"], c["back"], c["menu"]) == ("RIGHT = YES", "A", "B", "HOME")
 
     sim.press("ps")
-    sim.press("up")  # wraps to the last row: CONTROLLER SETTINGS
+    sim.press("up")  # wraps to the last row: ABOUT
+    sim.press("up")  # CONTROLLER SETTINGS
     sim.press("cross")
     assert sim.state()["view"] == "controller_settings"
 

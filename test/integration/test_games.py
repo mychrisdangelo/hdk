@@ -39,7 +39,7 @@ def test_options_on_snake_stays_on_the_game(sim):
 
 
 def test_dustrun_opens_from_the_menu_and_comes_back(sim):
-    """DUSTRUN sits right under LANDER (CONTROLLER SETTINGS stays last); ✕ starts the lights, OPTIONS pauses
+    """DUSTRUN sits right under LANDER (the settings and ABOUT stay last); ✕ starts the lights, OPTIONS pauses
     in-game, ○ goes back to the menu (the race pauses), ✕ from the menu row resumes it."""
     open_row(sim, "dustrun")
     assert sim.state()["view"] == "dustrun"
@@ -66,4 +66,4 @@ def test_dustrun_row_sits_between_the_games_and_the_settings(sim):
         if sim.state().get("menu_row") == rows[0]:
             break
     assert rows.index("dustrun") == rows.index("lander") + 1
-    assert rows[-1] == "controller_settings"
+    assert rows[-2:] == ["controller_settings", "about"]  # ABOUT last

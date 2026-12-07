@@ -1,6 +1,7 @@
 // Effect constructors: see core/fx.h for the contract.
 #include "core/fx.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,6 +75,11 @@ const char* const DISPLAY_ORDERS[DISPLAY_ORDER_COUNT] = {"rgb", "rbg", "grb", "g
 void fx_display(fx_list_t* fx, uint8_t order) {
   fx_t* f = fx_slot(fx, FX_DISPLAY);
   if (f) f->display_order = order;
+}
+
+void fx_tidbyt_name(fx_list_t* fx, const char* nick) {
+  fx_t* f = fx_slot(fx, FX_TIDBYT_NAME);
+  if (f) snprintf(f->tidbyt_name, sizeof(f->tidbyt_name), "%s", nick ? nick : "");
 }
 
 void fx_wifi(fx_list_t* fx, wifi_op_t op, const char* ssid, const char* password) {

@@ -134,6 +134,31 @@ static void handle_display(app_t* app, const http_req_t* req, bool post, fx_list
   reply_json(fx, req->req_id, 200, dup_str(out));
 }
 
+// GET / POST {"tidbyt_name": "DESK"} /api/v1/tidbyt_name (token): an optional name to tell Tidbyts apart; "" removes it.
+// A-Z 0-9 space - . only, up to APP_TIDBYT_NAME_MAX characters (upper-cased). Saved on the device (NVS).
+static void handle_tidbyt_name(app_t* app, const http_req_t* req, bool post, fx_list_t* fx) {
+  if (post) {
+    cJSON* root = json_parse_bounded(req->body, req->body_len);
+    const cJSON* v = cJSON_GetObjectItemCaseSensitive(root, "tidbyt_name");
+    bool ok = cJSON_IsString(v) && app_set_tidbyt_name(app, v->valuestring);
+    cJSON_Delete(root);
+    if (!ok) {
+      LOG_W(TAG, "req %u: Tidbyt name refused", (unsigned)req->req_id);
+      reply_error(fx, req->req_id, 400, "need {\"tidbyt_name\": \"DESK\"}: up to 12 of A-Z 0-9 space - . (\"\" removes it)");
+      return;
+    }
+    fx_tidbyt_name(fx, app->tidbyt_name);
+  }
+  cJSON* r = cJSON_CreateObject();
+  cJSON_AddBoolToObject(r, "ok", true);
+  cJSON_AddStringToObject(r, "tidbyt_name", app->tidbyt_name);
+  char label[48];
+  app_unit_label(app, label, sizeof(label));
+  cJSON_AddStringToObject(r, "label", label);
+  reply_json(fx, req->req_id, 200, cJSON_PrintUnformatted(r));
+  cJSON_Delete(r);
+}
+
 static void handle_focus(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   cJSON* root = json_parse_bounded(req->body, req->body_len);
   const cJSON* id = cJSON_GetObjectItemCaseSensitive(root, "session_id");
@@ -272,5 +297,6 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   }
   else if (get && !strcmp(req->path, "/api/v1/screen.ppm")) handle_screen(app, req, now, fx);
   else if ((get || post) && !strcmp(req->path, "/api/v1/display")) handle_display(app, req, post, fx);
+  else if ((get || post) && !strcmp(req->path, "/api/v1/tidbyt_name")) handle_tidbyt_name(app, req, post, fx);
   else reply_error(fx, req->req_id, 404, "not found");
 }

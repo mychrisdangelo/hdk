@@ -22,8 +22,10 @@ char* api_health_json(const app_t* app, uint32_t now, bool authed) {
   CORE_PSRAM_BSS static char buf[1792];  // static: the core runs on one task, whose stack is small (device: shell, 8-10 KB)
   if (!authed) {  // anyone on the LAN may ask "are you there?" — nothing more
     // "unit" too: with two Tidbyts on one network, a computer can tell which one answered before pairing.
-    snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"claude-tidbyt\",\"unit\":\"%s\",\"api\":1,\"version\":\"%s\","
-             "\"auth\":true,\"authed\":false,\"pair\":1}", app->unit_name, APP_VERSION);
+    // Tidbyt name too (A-Z 0-9 space - . only: safe in JSON as is), and the build, so a glance tells units apart.
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"claude-tidbyt\",\"unit\":\"%s\",\"tidbyt_name\":\"%s\",\"api\":1,"
+             "\"version\":\"%s\",\"commit\":\"%s\",\"auth\":true,\"authed\":false,\"pair\":1}",
+             app->unit_name, app->tidbyt_name, APP_VERSION, app_build_commit());
     return dup_str(buf);
   }
   char net[200] = "";
@@ -31,10 +33,11 @@ char* api_health_json(const app_t* app, uint32_t now, bool authed) {
     snprintf(net, sizeof(net), ",\"wifi\":\"%s\",\"wifi_on\":%s,\"ip\":\"%s\",\"mdns\":\"%s\",\"mdns_alias\":\"%s\"",
              app->net_state, app->wifi_enabled ? "true" : "false", app->net_ip, app->net_host, app->net_alias);
   snprintf(buf, sizeof(buf),
-           "{\"ok\":true,\"name\":\"claude-tidbyt\",\"unit\":\"%s\",\"unit_id\":\"%s\",\"mode\":\"%s\",\"api\":1,"
-           "\"version\":\"%s\",\"transport\":\"%s\",\"uptime_ms\":%u,"
+           "{\"ok\":true,\"name\":\"claude-tidbyt\",\"unit\":\"%s\",\"unit_id\":\"%s\",\"tidbyt_name\":\"%s\",\"mode\":\"%s\",\"api\":1,"
+           "\"version\":\"%s\",\"commit\":\"%s\",\"built\":\"%s\",\"display_order\":\"%s\",\"transport\":\"%s\",\"uptime_ms\":%u,"
            "\"sessions\":%d,\"pending\":%d,\"auth\":%s,\"authed\":true,\"pair\":1%s%s%s}",
-           app->unit_name, app->unit_id, app_net_mode_id(app_net_mode(app)), APP_VERSION, app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
+           app->unit_name, app->unit_id, app->tidbyt_name, app_net_mode_id(app_net_mode(app)), APP_VERSION, app_build_commit(),
+           app_build_date(), DISPLAY_ORDERS[app->display_order % DISPLAY_ORDER_COUNT], app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
            app->token[0] ? "true" : "false", net, app->health_extra[0] ? ",\"device\":" : "", app->health_extra);
   return dup_str(buf);
 }
@@ -42,6 +45,7 @@ char* api_health_json(const app_t* app, uint32_t now, bool authed) {
 char* api_state_json(const app_t* app) {
   cJSON* root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "view", app_view_name(app->view));
+  if (app->view == VIEW_ABOUT) cJSON_AddNumberToObject(root, "about_page", app->about_page);
   if (app->view == VIEW_MENU) {  // which row is selected (tests / tools drive the menu by name)
     CORE_PSRAM_BSS static menu_item_t items[APP_MENU_MAX];  // static: shell stack
     int n = app_menu_items(app, items, APP_MENU_MAX);

@@ -305,6 +305,10 @@ static void run_effects(fx_list_t* fx) {
                  padmap_player_leds(((uint32_t)f->r << 16) | ((uint32_t)f->g << 8) | f->b), f->rumble_ms);
       continue;
     }
+    if (f->kind == FX_TIDBYT_NAME) {  // the device saves it to NVS; the sim keeps it for this run only
+      LOG_I(TAG, "Tidbyt name: %s (not persisted in the sim)", f->tidbyt_name[0] ? f->tidbyt_name : "(none)");
+      continue;
+    }
     if (f->kind == FX_DISPLAY) {
       LOG_I(TAG, "display: colour order %s (the device saves it; the sim screen is unaffected)", DISPLAY_ORDERS[f->display_order % DISPLAY_ORDER_COUNT]);
       continue;

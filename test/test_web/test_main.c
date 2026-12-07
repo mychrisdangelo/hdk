@@ -33,6 +33,38 @@ static void test_home_summary_is_shallow(void) {
   TEST_ASSERT_NULL(strstr(b, "\"dev\""));       // no token
 }
 
+static void test_tidbyt_name_is_set_from_the_page_and_tells_units_apart(void) {
+  app_set_unit(&app, "2374");
+  snprintf(app.token, sizeof(app.token), "dev");
+  TEST_ASSERT_EQUAL_INT(401, status_of(request("POST", "/api/v1/tidbyt_name", "{\"tidbyt_name\":\"DESK\"}", NULL)));
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_TIDBYT_NAME));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request("POST", "/api/v1/tidbyt_name", "{\"tidbyt_name\":\"<b>x</b>\"}", "dev")));
+  TEST_ASSERT_EQUAL_INT(400, status_of(request("POST", "/api/v1/tidbyt_name", "{}", "dev")));
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_TIDBYT_NAME));
+  uint32_t id = request("POST", "/api/v1/tidbyt_name", "{\"tidbyt_name\":\"desk\"}", "dev");
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"tidbyt_name\":\"DESK\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"label\":\"DESK (TIDBYT 2374)\""));
+  TEST_ASSERT_EQUAL_STRING("DESK", last_fx(FX_TIDBYT_NAME)->tidbyt_name);  // the shell saves it
+  // everyone who can reach it sees the Tidbyt name and build: health (no token), the page summary
+  id = request("GET", "/api/v1/health", NULL, NULL);
+  TEST_ASSERT_TRUE(is_json(body_of(id)));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"tidbyt_name\":\"DESK\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"commit\":"));
+  id = request("GET", "/api/v1/health", NULL, "dev");
+  TEST_ASSERT_TRUE(is_json(body_of(id)));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"tidbyt_name\":\"DESK\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"built\":"));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"display_order\":\"rgb\""));
+  id = request("GET", "/api/v1/home", NULL, NULL);
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"tidbyt_name\":\"DESK\""));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"commit\":"));
+  id = request("POST", "/api/v1/tidbyt_name", "{\"tidbyt_name\":\"\"}", "dev");  // "" removes it
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_EQUAL_STRING("", last_fx(FX_TIDBYT_NAME)->tidbyt_name);
+  TEST_ASSERT_EQUAL_STRING("", app.tidbyt_name);
+}
+
 static void test_browser_answers_yes_and_no(void) {
   uint32_t hook = post("/hooks/decide", "permission_request_bash", "mac-a");  // hooks before the token
   snprintf(app.token, sizeof(app.token), "dev");
@@ -200,5 +232,6 @@ int main(void) {
   RUN_TEST(test_admin_removes_a_computer);
   RUN_TEST(test_a_computer_removes_itself_with_its_own_token);
   RUN_TEST(test_connect_md_names_this_tidbyt);
+  RUN_TEST(test_tidbyt_name_is_set_from_the_page_and_tells_units_apart);
   return UNITY_END();
 }
