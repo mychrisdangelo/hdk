@@ -172,7 +172,7 @@ static char* status_page(const app_t* app) {
   if (b.p) b.p[0] = 0;
   char tmp[96];
   sb_s(&b, "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-           "<meta http-equiv=refresh content=3><title>Claude Tidbyt</title><style>"
+           "<meta http-equiv=refresh content=5><title>Claude Tidbyt</title><style>"
            "body{font:15px -apple-system,system-ui,sans-serif;background:#141414;color:#eee;margin:0;padding:20px;max-width:640px}"
            "h1{font-size:20px;color:#e8865a;margin:0 0 4px}.dim{color:#888}.row{display:flex;gap:10px;align-items:baseline;"
            "padding:10px 12px;border-radius:8px;background:#1f1f1f;margin:6px 0}.w{font-weight:700;min-width:90px}"
@@ -216,7 +216,21 @@ static char* status_page(const app_t* app) {
     sb_s(&b, tmp);
     sb_s(&b, "</span></div>");
   }
-  if (!shown) sb_s(&b, "<div class='row dim'>No Claude Code sessions yet. Connect one with the <code>tidbyt-connect</code> skill.</div>");
+  if (!shown) sb_s(&b, "<div class='row dim'>No Claude Code sessions yet.</div>");
+  // Connect: a page can't edit a Mac's Claude Code settings, so the button copies a request to paste into
+  // Claude Code, which connects itself (tidbyt-connect skill). Never includes the token: this page is public.
+  sb_s(&b, "<h2 style='font-size:15px;margin:22px 0 6px'>Connect a Claude Code session</h2>"
+           "<div class=row style='display:block'><div class=dim style='margin-bottom:8px'>Paste this into the Claude Code "
+           "session you want on the Tidbyt:</div><code id=req style='display:block;white-space:pre-wrap'>"
+           "Connect this Claude Code session to my Claude Tidbyt at http://");
+  sb_esc(&b, app->net_ip[0] ? app->net_ip : "claude-tidbyt.local");
+  sb_s(&b, " using the tidbyt-connect skill.</code><button id=cp style='margin-top:10px;padding:8px 14px;border:0;"
+           "border-radius:6px;background:#e8865a;color:#111;font-weight:700;cursor:pointer'>Copy</button></div>"
+           "<script>document.getElementById('cp').onclick=function(){var t=document.getElementById('req').textContent,"
+           "b=this,done=function(){b.textContent='Copied \u2713';setTimeout(function(){b.textContent='Copy'},2000)};"
+           "if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done);return}"
+           "var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();"
+           "try{document.execCommand('copy');done()}catch(e){}document.body.removeChild(a)}</script>");
   sb_s(&b, "<p class=dim style='font-size:12px;margin-top:20px'>Read-only overview. API: <code>/api/v1/health</code></p></body></html>");
   return b.p;
 }
