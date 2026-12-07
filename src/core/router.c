@@ -1,4 +1,5 @@
 #include "core/router.h"
+#include "core/mcp.h"
 #include "core/setup_page.h"
 
 #include <cJSON.h>
@@ -371,6 +372,21 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
       LOG_W(TAG, "req %u: WiFi change refused over the LAN (setup network / USB only)", (unsigned)req->req_id);
       reply_error(fx, req->req_id, 403, "WiFi can only be changed from the Tidbyt's own setup network");
     } else reply_error(fx, req->req_id, 401, "unauthorized");
+    return;
+  }
+  if (!strcmp(req->path, "/mcp") && !req->setup_link) {  // MCP server (Streamable HTTP, JSON replies, no SSE)
+    if (!authed) {
+      reply_error(fx, req->req_id, 401, "unauthorized: add the MCP server with --header \"X-Tidbyt-Token: …\"");
+      return;
+    }
+    if (!post) {
+      reply_error(fx, req->req_id, 405, "POST JSON-RPC to /mcp (no SSE stream)");
+      return;
+    }
+    int st = 200;
+    char* out = mcp_handle(app, req->host ? req->host : "", req->body, req->body_len, now, &st);
+    if (st == 202) fx_push_reply(fx, req->req_id, 202, "application/json", dup_str(""), 0);
+    else reply_json(fx, req->req_id, st, out);
     return;
   }
   if (get && (!strcmp(req->path, "/") || !strcmp(req->path, "/status"))) {  // status page: LAN + USB, no token

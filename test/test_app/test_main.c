@@ -572,6 +572,55 @@ static void test_status_page_is_open_and_shallow(void) {
   TEST_ASSERT_NULL(strstr(f->body, "secret"));
 }
 
+static uint32_t mcp(const char* body, const char* host) {
+  http_req_t r = {.method = "POST", .path = "/mcp", .body = body, .body_len = strlen(body), .host = host,
+                  .req_id = next_id++};
+  router_handle(&app, &r, now, &fx);
+  return r.req_id;
+}
+
+static void test_mcp_server_handshake_and_tools(void) {
+  uint32_t id = mcp("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\","
+                    "\"capabilities\":{},\"clientInfo\":{\"name\":\"claude-code\",\"version\":\"2\"}}}", "mac-a");
+  TEST_ASSERT_EQUAL_INT(200, reply_for(id)->status);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"protocolVersion\":\"2025-06-18\""));
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"tools\":{}"));
+  id = mcp("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "mac-a");
+  TEST_ASSERT_EQUAL_INT(202, reply_for(id)->status);
+  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", "mac-a");
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"name\":\"set_focus\""));
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"name\":\"status\""));
+
+  // a session's PreToolUse for our tool arrives just before the tool call → "this session" is known
+  post("/hooks", "pre_tool_use_bash", "mac-b");  // another session on another machine, busy with Bash
+  const char* pre = "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"sess-mcp-1\",\"cwd\":\"/x/hdk\","
+                    "\"tool_name\":\"mcp__tidbyt__set_focus\",\"tool_input\":{\"label\":\"cli\"}}";
+  http_req_t h = {.method = "POST", .path = "/hooks", .body = pre, .body_len = strlen(pre), .host = "mac-a", .req_id = next_id++};
+  router_handle(&app, &h, now, &fx);
+  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"set_focus\",\"arguments\":{\"label\":\"cli\"}}}",
+           "mac-a");
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "now shows CLI for hdk @ mac-a"));
+  int mine = -1, other = -1;
+  for (int i = 0; i < APP_MAX_SESSIONS; i++) {
+    if (!app.sessions[i].used) continue;
+    if (!strcmp(app.sessions[i].id, "sess-mcp-1")) mine = i;
+    else other = i;
+  }
+  TEST_ASSERT_EQUAL_STRING("CLI", app.sessions[mine].focus);
+  TEST_ASSERT_EQUAL_STRING("", app.sessions[other].focus);  // the other session untouched
+  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"status\",\"arguments\":{}}}", "mac-a");
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "hdk @ mac-a"));
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "word CLI"));
+  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"nope\"}", "mac-a");
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "-32601"));
+  id = mcp("not json", "mac-a");
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "-32700"));
+  // auth: same token as the rest of the API
+  snprintf(app.token, sizeof(app.token), "secret");
+  id = mcp("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\"}", "mac-a");
+  TEST_ASSERT_EQUAL_INT(401, reply_for(id)->status);
+}
+
 static void test_router_auth_and_errors(void) {
   snprintf(app.token, sizeof(app.token), "s3cret");
   uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
@@ -827,6 +876,7 @@ int main(void) {
   RUN_TEST(test_snake_plays_eats_and_crashes);
   RUN_TEST(test_pair_app_searches_only_while_open);
   RUN_TEST(test_status_page_is_open_and_shallow);
+  RUN_TEST(test_mcp_server_handshake_and_tools);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);
