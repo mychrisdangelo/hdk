@@ -19,6 +19,10 @@ Nothing is installed on the Mac: connecting = HTTP hooks in a Claude Code settin
      machine uses this one shared token.
    - `--pin-ip` writes the current IP instead of `.local` (only with a DHCP reservation; for networks that block mDNS).
    - "does not accept our token" → the device was flashed from another checkout: re-flash with `tb.py flash`.
+   - **Pairing (no token on this Mac, or `--pair`):** `tb.py connect --url … --yes` asks the Tidbyt; it shows
+     CONNECT <THIS MAC>? CODE 1234 and tb.py prints the same code. Tell the user to check the code and press ✕ on
+     the controller (○ refuses). The computer gets its own token, written straight into the hooks (never printed).
+     Add `--mcp` to also add the Tidbyt MCP server for every project. Remove a computer: PS → COMPUTERS, △ △.
 3. Running sessions: tell the user to type `/hooks` to reload. New sessions pick it up automatically.
 4. Verify: the Tidbyt shows this session on the next prompt.
 

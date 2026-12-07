@@ -722,9 +722,110 @@ def _is_local(url: str) -> bool:
     return urlparse(url).hostname in ("127.0.0.1", "localhost", "::1")
 
 
-def discover(url: str) -> dict:
+def token_works(url: str, token: str) -> bool:
+    """Does the Tidbyt at `url` accept this token? (Never logs the token.)"""
+    req = urllib.request.Request(url.rstrip("/") + "/api/v1/health", headers={"X-Tidbyt-Token": token})
+    try:
+        return bool(json.loads(urllib.request.urlopen(req, timeout=5).read()).get("authed"))
+    except (OSError, ValueError):
+        return False
+
+
+def known_tokens() -> list[str]:
+    """Tokens this Mac already has for a Tidbyt: from Tidbyt hooks / the MCP entry in Claude Code settings,
+    then the developer token (.device-token / $TIDBYT_TOKEN). Order = preference."""
+    out: list[str] = []
+    files = [Path.home() / ".claude" / "settings.json", _settings_path("local", None), _settings_path("project", None)]
+    for f in files:
+        try:
+            cfg = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        for gs in (cfg.get("hooks") or {}).values():
+            for g in gs:
+                for h in g.get("hooks", []):
+                    t = hook_target(h) if _is_tidbyt_hook(h) else None
+                    if t and t[1] and not t[1].startswith("$") and t[1] not in out:
+                        out.append(t[1])
+    try:
+        srv = (json.loads((Path.home() / ".claude.json").read_text()).get("mcpServers") or {}).get("tidbyt") or {}
+        t = (srv.get("headers") or {}).get("X-Tidbyt-Token", "")
+        if t and t not in out:
+            out.append(t)
+    except (OSError, ValueError):
+        pass
+    dev = device_token()
+    if dev and dev not in out:
+        out.append(dev)
+    return out
+
+
+def pair(url: str, name: str, timeout: float = 75) -> str:
+    """Ask the Tidbyt for this computer's own token: it shows CONNECT <name>? + a code; you press ✕.
+    Returns the token (never printed or logged)."""
+    base = url.rstrip("/")
+    req = urllib.request.Request(base + "/api/v1/pair", data=json.dumps({"name": name}).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        r = json.loads(urllib.request.urlopen(req, timeout=6).read())
+    except urllib.error.HTTPError as e:
+        die(f"the Tidbyt refused to start pairing: HTTP {e.code} {e.read().decode()[:160]}")
+    except OSError as e:
+        die(f"couldn't reach the Tidbyt at {base} to pair: {e}")
+    code, pid = r["code"], r["pair_id"]
+    log.info("pairing as '%s': the Tidbyt shows code %s", name, code)
+    print(f"\n  On the Tidbyt: CONNECT {name.upper()}?  CODE {code}\n"
+          f"  If the code matches, press ✕ on the controller (○ to refuse). Waiting up to {int(r.get('expires_s', 60))} s…\n",
+          flush=True)
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            st = json.loads(urllib.request.urlopen(f"{base}/api/v1/pair/{pid}", timeout=6).read())
+        except urllib.error.HTTPError as e:
+            die(f"pairing lost (HTTP {e.code}): start again")
+        except OSError as e:
+            log.warning("pairing poll failed (%s); retrying", e)
+            time.sleep(1)
+            continue
+        if st.get("state") == "approved":
+            log.info("approved on the Tidbyt: this computer has its own token now (not shown)")
+            return st["token"]
+        if st.get("state") in ("denied", "expired"):
+            die(f"pairing {st['state']} on the Tidbyt")
+        time.sleep(1)
+    die("pairing timed out")
+    return ""
+
+
+def add_mcp(url: str, token: str, yes: bool) -> None:
+    """Add (or update) the Tidbyt MCP server for every project on this Mac: ~/.claude.json mcpServers.tidbyt."""
+    path = Path.home() / ".claude.json"
+    data = json.loads(path.read_text()) if path.exists() else {}
+    new = {"type": "http", "url": url.rstrip("/") + "/mcp", "headers": {"X-Tidbyt-Token": token}}
+    old = (data.get("mcpServers") or {}).get("tidbyt")
+    if old == new:
+        print(f"MCP server 'tidbyt': already {new['url']}")
+        return
+    print(f"MCP server 'tidbyt' (user scope, {path}): {(old or {}).get('url', '(none)')} → {new['url']} (token hidden)")
+    if not yes:
+        print("Not written. Re-run with --yes to apply.")
+        return
+    data.setdefault("mcpServers", {})["tidbyt"] = new
+    import shutil, tempfile
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + ".bak-tidbyt"))
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".claude.json.")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    log.info("MCP server 'tidbyt' written to %s", path)
+    print("MCP: restart Claude Code sessions (or /mcp) to see the tidbyt tools.")
+
+
+def discover(url: str, need_token: bool = True) -> dict:
     """Find the Tidbyt at `url` (mDNS .local names resolve natively on macOS) and check it answers.
-    Returns the authed health (raises SystemExit with advice on failure)."""
+    Returns the authed health (raises SystemExit with advice on failure); need_token=False: the public one."""
     from urllib.parse import urlparse
     host = urlparse(url).hostname or ""
     try:
@@ -744,6 +845,8 @@ def discover(url: str) -> dict:
         log.error("%s is not a Claude Tidbyt (health: %s)", url, public)
         sys.exit(1)
     log.info("found Claude Tidbyt %s at %s (api %s)", public.get("version", "?"), ip, public.get("api"))
+    if not need_token:
+        return public
     try:
         health = json.loads(http_get(url.rstrip("/") + "/api/v1/health"))
     except OSError as e:
@@ -836,9 +939,21 @@ def cmd_connect(a: argparse.Namespace) -> None:
     host = a.host or socket.gethostname().split(".")[0]
     token: str | bool = a.token
     url = a.url
-    if not _is_local(url):
-        health = discover(url)
-        token = device_token()
+    if not _is_local(url) or a.pair:
+        health = discover(url, need_token=False)
+        token = "" if a.pair else next((t for t in known_tokens() if token_works(url, t)), "")
+        if token:
+            log.info("token accepted: this Mac already has one the Tidbyt accepts (reusing it, not shown)")
+        elif health.get("pair"):
+            if not a.yes:
+                print("This computer has no token the Tidbyt accepts. Re-run with --yes to ask the Tidbyt to pair "
+                      "(you'll press ✕ on the controller); then the hooks are written.")
+                return
+            token = pair(url, host)
+        else:
+            die("the Tidbyt doesn't accept any token this Mac has, and its firmware can't pair: re-flash it")
+        health = json.loads(urllib.request.urlopen(urllib.request.Request(
+            url.rstrip("/") + "/api/v1/health", headers={"X-Tidbyt-Token": token}), timeout=5).read())
         if a.pin_ip and health.get("ip"):
             from urllib.parse import urlparse
             u = urlparse(url)
@@ -849,6 +964,8 @@ def cmd_connect(a: argparse.Namespace) -> None:
     log.info("connect scope=%s url=%s host=%s token=%s", a.scope, url, host,
              "literal (hidden)" if isinstance(token, str) else ("$TIDBYT_TOKEN" if token else "none"))
     _apply_settings(path, cfg, a.yes, "connected to the Tidbyt", redact=token if isinstance(token, str) else None)
+    if getattr(a, "mcp", False) and isinstance(token, str) and token:
+        add_mcp(url, token, a.yes)
 
 
 def cmd_disconnect(a: argparse.Namespace) -> None:
@@ -931,6 +1048,8 @@ def main() -> None:
         c.add_argument("--token", action="store_true", help="localhost only: send $TIDBYT_TOKEN (WiFi URLs always send the device token)")
         c.add_argument("--pin-ip", action="store_true", help="WiFi: write the device's current IP instead of the .local name")
         c.add_argument("--yes", action="store_true", help="write (default: show diff only)")
+        c.add_argument("--pair", action="store_true", help="get this computer its own token: approve with ✕ on the Tidbyt")
+        c.add_argument("--mcp", action="store_true", help="also add the Tidbyt MCP server for every project on this Mac")
         c.set_defaults(fn=fn)
     wh = sub.add_parser("where", help="which settings files connect Claude Code to the Tidbyt")
     wh.add_argument("--dir"); wh.set_defaults(fn=cmd_where)

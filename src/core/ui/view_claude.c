@@ -1,3 +1,4 @@
+#include <ctype.h>
 // Claude views: home (session carousel), permission prompt, question picker. Implements app_render().
 #include <stdio.h>
 #include <string.h>
@@ -401,6 +402,65 @@ static void view_pair(const app_t* app, fb_t* fb, uint32_t now) {
   text_draw(fb, 37, 25, "FORGET", C_FAINT);
 }
 
+// CONNECT <COMPUTER>?  A computer asked to use this Tidbyt; the code matches the one it shows. ✕ yes · ○ no.
+static void view_connect(const app_t* app, fb_t* fb, uint32_t now) {
+  fb_rect(fb, 0, 0, 64, 7, rgb(20, 50, 90));
+  text_draw(fb, 1, 1, "CONNECT?", C_WHITE);
+  int left = (int)((int32_t)(app->pair.deadline - now) + 999) / 1000;
+  if (left < 0) left = 0;
+  if (left > (int)(APP_PAIR_TTL_MS / 1000)) left = (int)(APP_PAIR_TTL_MS / 1000);
+  char n[8];
+  snprintf(n, sizeof(n), "%d", left);
+  text_draw(fb, 63 - text_width(n), 1, n, C_DIM);
+  char name[32];
+  snprintf(name, sizeof(name), "%s", app->pair.name);
+  for (char* c = name; *c; c++) *c = (char)toupper((unsigned char)*c);
+  text_ticker(fb, 0, 9, 64, name, C_WHITE, now);
+  text_draw(fb, 0, 17, "CODE", C_DIM);
+  text_draw(fb, 22, 17, app->pair.code, C_YELLOW);
+  glyph_draw(fb, 2, 25, GLYPH_CROSS, C_BLUE);
+  text_draw(fb, 8, 25, "YES", C_GREEN);
+  glyph_draw(fb, 34, 25, GLYPH_CIRCLE, C_RED);
+  text_draw(fb, 40, 25, "NO", C_DIM);
+}
+
+// COMPUTERS: the computers you approved. ↑/↓ select · △△ remove · ○ back.
+static void view_computers(const app_t* app, fb_t* fb, uint32_t now) {
+  fb_rect(fb, 0, 0, 64, 7, rgb(20, 50, 90));
+  text_draw(fb, 1, 1, "COMPUTERS", C_WHITE);
+  int idx[APP_MAX_CLIENTS], n = 0;
+  for (int i = 0; i < APP_MAX_CLIENTS; i++)
+    if (app->clients[i].used) idx[n++] = i;
+  if (!n) {
+    text_ticker(fb, 0, 10, 64, "NONE YET - CONNECT FROM A COMPUTER", C_DIM, now);
+  } else {
+    int cur = app->computers_cursor < n ? app->computers_cursor : n - 1;
+    int first = cur > 1 ? cur - 1 : 0;
+    if (first + 2 > n) first = n > 2 ? n - 2 : 0;
+    for (int r = 0; r < 2 && first + r < n; r++) {
+      int y = 9 + r * 7;
+      bool sel = first + r == cur;
+      if (sel) fb_rect(fb, 0, y - 1, 64, 7, rgb(28, 36, 60));
+      char name[32];
+      snprintf(name, sizeof(name), "%s", app->clients[idx[first + r]].name);
+      for (char* c = name; *c; c++) *c = (char)toupper((unsigned char)*c);
+      if (sel) text_ticker(fb, 1, y, 63, name, C_WHITE, now);
+      else text_draw(fb, 1, y, name, C_DIM);
+    }
+  }
+  if (app->computers_armed) {
+    fb_rect(fb, 0, 23, 64, 9, rgb(70, 10, 20));
+    text_ticker(fb, 0, 25, 64, "REMOVE IT? TRIANGLE AGAIN", C_WHITE, now);
+    return;
+  }
+  glyph_draw(fb, 0, 25, GLYPH_CIRCLE, C_RED);
+  text_draw(fb, 7, 25, "BACK", C_FAINT);
+  if (n) {
+    glyph_draw(fb, 30, 25, GLYPH_TRIANGLE, C_GREEN);
+    text_draw(fb, 37, 25, "REMOVE", C_FAINT);
+  }
+}
+
 // STOP CLAUDE?  ✕ stop (at Claude's next step) · ○ back. Reached only by ✕ on a working session.
 static void view_stop(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(90, 15, 25));
@@ -449,6 +509,12 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       g = GLYPH_PAD;
       gc = C_PINK;
       snprintf(label, sizeof(label), "PAIR CONTROLLER");
+    } else if (items[i].kind == MENU_APP_COMPUTERS) {
+      g = GLYPH_DOT;
+      gc = C_BLUE;
+      int nc = 0;
+      for (int k = 0; k < APP_MAX_CLIENTS; k++) nc += app->clients[k].used;
+      snprintf(label, sizeof(label), "COMPUTERS (%d)", nc);
     } else if (items[i].kind == MENU_APP_SNAKE) {
       g = GLYPH_SPARK;
       gc = rgb(120, 255, 140);
@@ -497,6 +563,14 @@ static void view_quick_reply(const app_t* app, const pending_t* p, fb_t* fb, uin
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   fb_clear(fb);
+  if (app->pair.state == PAIR_WAITING) {  // on top of everything until ✕ / ○ / timeout
+    view_connect(app, fb, now_ms);
+    return;
+  }
+  if (app->view == VIEW_COMPUTERS) {
+    view_computers(app, fb, now_ms);
+    return;
+  }
   if (app->view == VIEW_MENU) {
     view_menu(app, fb, now_ms);
     return;

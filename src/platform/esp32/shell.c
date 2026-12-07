@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/pairing.h"
+#include <nvs.h>
+#include <esp_random.h>
 #include "core/app.h"
 #include "core/router.h"
 #include <cJSON.h>
@@ -109,11 +112,43 @@ static void sync_net(void) {
   }
 }
 
+// Approved computers (pairing): one NVS blob "ctauth"/"clients". Tokens never logged.
+static void clients_save(void) {
+  nvs_handle_t h;
+  esp_err_t e = nvs_open("ctauth", NVS_READWRITE, &h);
+  if (e == ESP_OK) {
+    e = nvs_set_blob(h, "clients", s_app.clients, sizeof(s_app.clients));
+    if (e == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+  }
+  if (e == ESP_OK) ESP_LOGI(TAG, "approved computers saved (%d)", pair_client_count(&s_app));
+  else ESP_LOGE(TAG, "saving approved computers FAILED: %s", esp_err_to_name(e));
+}
+
+static void clients_load(void) {
+  static client_t buf[APP_MAX_CLIENTS];  // static: keep it off the stack
+  size_t n = sizeof(buf);
+  nvs_handle_t h;
+  if (nvs_open("ctauth", NVS_READONLY, &h) != ESP_OK) {
+    ESP_LOGI(TAG, "no approved computers yet");
+    return;
+  }
+  esp_err_t e = nvs_get_blob(h, "clients", buf, &n);
+  nvs_close(h);
+  if (e == ESP_OK && n == sizeof(buf)) pair_load(&s_app, buf, APP_MAX_CLIENTS);
+  else ESP_LOGW(TAG, "approved computers not loaded: %s (size %u, want %u)", esp_err_to_name(e), (unsigned)n, (unsigned)sizeof(buf));
+  memset(buf, 0, sizeof(buf));
+}
+
 static void run_effects(fx_list_t* fx) {
   for (int i = 0; i < fx->n; i++) {
     fx_t* f = &fx->v[i];
     if (f->kind == FX_PAD) {
       pad_feedback(f->r, f->g, f->b, f->rumble_ms);
+      continue;
+    }
+    if (f->kind == FX_CLIENTS_SAVE) {
+      clients_save();
       continue;
     }
     if (f->kind == FX_BT_FORGET) {
@@ -317,6 +352,8 @@ int shell_start(const char* token, const char* transport_label) {
   cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
   cJSON_InitHooks(&hooks);
   app_init(&s_app, now_ms());
+  s_app.rng = esp_random;  // hardware RNG (true random while the radio is on) for pairing tokens
+  clients_load();
   // No button on the Tidbyt: power-on = 30 s pairing window. Countdown screen only if nothing ever paired;
   // otherwise straight to normal and the search runs quietly (a stolen/forgotten controller can re-pair).
   app_boot_window(&s_app, now_ms(), 30000, !pad_paired_once());

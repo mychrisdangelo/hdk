@@ -36,9 +36,10 @@ def test_connect_over_wifi_writes_token_hooks(tmp_path):
         h = cfg["hooks"]["PermissionRequest"][0]["hooks"][0]
         assert h["type"] == "command" and h["command"].startswith("curl -sf ") and h["command"].endswith("|| true")
         assert hook_target(h) == (url, TOKEN)
-        # wrong token → refuses to write
+        # no token the Tidbyt accepts → offers controller-approved pairing instead, writes nothing
         bad = run_tb("connect", "--url", url, "--dir", str(tmp_path / "other"), env_extra={"TIDBYT_TOKEN": "nope"})
-        assert bad.returncode != 0 and "does not accept our token" in bad.stderr
+        assert bad.returncode == 0 and "ask the Tidbyt to pair" in bad.stdout
+        assert not (tmp_path / "other" / ".claude" / "settings.local.json").exists()
         # disconnect removes them again
         assert run_tb("disconnect", "--dir", str(tmp_path), "--yes").returncode == 0
         assert not (tmp_path / ".claude" / "settings.local.json").exists()

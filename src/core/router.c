@@ -1,5 +1,6 @@
 #include "core/router.h"
 #include "core/mcp.h"
+#include "core/pairing.h"
 #include "core/setup_page.h"
 
 #include <cJSON.h>
@@ -52,7 +53,7 @@ static char* health_json(const app_t* app, uint32_t now, bool authed) {
   char buf[1536];
   if (!authed) {  // anyone on the LAN may ask "are you there?" — nothing more
     snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"version\":\"%s\",\"auth\":true,"
-             "\"authed\":false}", APP_VERSION);
+             "\"authed\":false,\"pair\":1}", APP_VERSION);
     return dup_str(buf);
   }
   char net[96] = "";
@@ -60,7 +61,7 @@ static char* health_json(const app_t* app, uint32_t now, bool authed) {
     snprintf(net, sizeof(net), ",\"wifi\":\"%s\",\"ip\":\"%s\",\"mdns\":\"%s\"", app->net_state, app->net_ip, app->net_host);
   snprintf(buf, sizeof(buf),
            "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"version\":\"%s\",\"transport\":\"%s\",\"uptime_ms\":%u,"
-           "\"sessions\":%d,\"pending\":%d,\"auth\":%s,\"authed\":true%s%s%s}",
+           "\"sessions\":%d,\"pending\":%d,\"auth\":%s,\"authed\":true,\"pair\":1%s%s%s}",
            APP_VERSION, app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
            app->token[0] ? "true" : "false", net, app->health_extra[0] ? ",\"device\":" : "", app->health_extra);
   return dup_str(buf);
@@ -76,7 +77,9 @@ static bool token_eq(const char* a, const char* b) {
 
 static bool is_authed(const app_t* app, const http_req_t* req) {
   if (req->trusted || !app->token[0]) return true;  // USB tether, or a dev sim without a token
-  return req->token && token_eq(req->token, app->token);
+  if (!req->token) return false;
+  if (pair_client_for_token(app, req->token) >= 0) return true;  // a computer approved on the controller
+  return token_eq(req->token, app->token);  // the developer token baked in at flash time
 }
 
 static char* state_json(const app_t* app) {
@@ -234,6 +237,19 @@ static char* status_page(const app_t* app) {
            "if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done);return}"
            "var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();"
            "try{document.execCommand('copy');done()}catch(e){}document.body.removeChild(a)}</script>");
+  // Computers approved on the controller (names only, never tokens).
+  sb_s(&b, "<h2 style='font-size:15px;margin:22px 0 6px'>Computers</h2>");
+  int nc = 0;
+  for (int i = 0; i < APP_MAX_CLIENTS; i++) {
+    if (!app->clients[i].used) continue;
+    sb_s(&b, "<div class=row>");
+    sb_esc(&b, app->clients[i].name);
+    sb_s(&b, "</div>");
+    nc++;
+  }
+  if (!nc) sb_s(&b, "<div class='row dim'>None approved yet.</div>");
+  sb_s(&b, "<div class=dim style='font-size:12px;margin-top:4px'>A computer asks to connect, you press \u2715 on the "
+           "controller. Remove one: PS \u2192 COMPUTERS.</div>");
   // Endpoints: what this Tidbyt serves. The token is never on this page (anyone on the network can open it).
   static const char* const EP[][3] = {
       {"/", "this page", "open"},
@@ -241,6 +257,7 @@ static char* status_page(const app_t* app) {
       {"/hooks", "Claude Code hooks: session status", "token"},
       {"/hooks/decide", "Claude Code hooks: permissions, questions, wait-for-me", "token"},
       {"/api/v1/health", "version, WiFi, sessions (more with the token)", "open"},
+      {"/api/v1/pair", "ask to connect (POST {name}); approve with \u2715 on the controller", "open"},
       {"/api/v1/state", "sessions + prompts as JSON", "token"},
       {"/api/v1/focus", "set a session's word (POST)", "token"},
       {"/api/v1/input", "press a controller button (POST)", "token"},
@@ -404,6 +421,23 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
       LOG_W(TAG, "req %u: WiFi change refused over the LAN (setup network / USB only)", (unsigned)req->req_id);
       reply_error(fx, req->req_id, 403, "WiFi can only be changed from the Tidbyt's own setup network");
     } else reply_error(fx, req->req_id, 401, "unauthorized");
+    return;
+  }
+  // Pairing (no token: this is how a computer gets one). Never from the setup network.
+  if (!strcmp(req->path, "/api/v1/pair") && post && !req->setup_link) {
+    cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+    const char* name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "name"));
+    char out[160];
+    int st = pair_start(app, name ? name : (req->host ? req->host : ""), now, out, sizeof(out));
+    cJSON_Delete(root);
+    reply_json(fx, req->req_id, st, dup_str(out));
+    return;
+  }
+  if (!strncmp(req->path, "/api/v1/pair/", 13) && get && !req->setup_link) {
+    char out[160];
+    int st = pair_poll(app, req->path + 13, now, out, sizeof(out), fx);
+    reply_json(fx, req->req_id, st, dup_str(out));
+    memset(out, 0, sizeof(out));  // may have held the token
     return;
   }
   if (!strcmp(req->path, "/mcp") && !req->setup_link) {  // MCP server (Streamable HTTP, JSON replies, no SSE)

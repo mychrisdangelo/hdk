@@ -20,6 +20,28 @@
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_FOCUS_MAX 16
 #define APP_SCAN_MAX 12
+#define APP_MAX_CLIENTS 8       // computers approved on the controller (per-computer tokens)
+#define APP_PAIR_TTL_MS 60000u  // a connect request waits this long for ✕ / ○
+#define APP_PAIR_COOLDOWN_MS 10000u  // after ○ (no), new requests are refused this long
+
+// A computer you approved on the controller. Saved by the shell (NVS) via FX_CLIENTS_SAVE.
+typedef struct {
+  bool used;
+  char name[24];   // what the computer called itself ("Chriss-MacBook-Air")
+  char token[33];  // its own X-Tidbyt-Token (32 hex). Never logged, never on the status page.
+  uint32_t seq;    // approval order (oldest is replaced when the list is full)
+} client_t;
+
+typedef enum { PAIR_NONE, PAIR_WAITING, PAIR_APPROVED, PAIR_DENIED, PAIR_EXPIRED } pair_state_t;
+typedef struct {     // the one connect request in flight
+  pair_state_t state;
+  char id[17];       // what the computer polls with (16 hex)
+  char name[24];
+  char code[5];      // 4 digits shown on the Tidbyt and on the computer, to match
+  char token[33];    // made on ✕; handed over once on the next poll
+  uint32_t deadline; // waiting → expired; approved/denied/expired → forgotten
+  uint32_t cooldown_until;
+} pair_req_t;
 typedef enum { SESS_IDLE, SESS_THINKING, SESS_TOOL, SESS_NEEDS_YOU, SESS_DONE } sess_status_t;
 
 typedef struct {
@@ -72,15 +94,15 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT } view_t;  // VIEW_BOOT: pairing window at power-on  // VIEW_NET: network info app
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS } view_t;  // VIEW_BOOT: pairing window at power-on  // VIEW_NET: network info app
 
 // One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_INFO_NETWORK } menu_kind_t;
+typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // MENU_SESSION: index into sessions
 } menu_item_t;
-#define APP_MENU_MAX (APP_MAX_SESSIONS + 4)
+#define APP_MENU_MAX (APP_MAX_SESSIONS + 5)
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
@@ -106,6 +128,12 @@ typedef struct {
   uint32_t boot_window_ms;  // the power-on window's length (for the countdown bar)
   bool forget_armed;   // VIEW_PAIR: △ pressed once; △ again forgets every controller
   uint32_t forgot_at;  // when pairings were last forgotten (screen confirms for a few seconds)
+  client_t clients[APP_MAX_CLIENTS];  // approved computers (shell loads them at boot)
+  uint32_t client_seq;
+  pair_req_t pair;     // connect request in flight (drawn on top of everything while waiting)
+  int computers_cursor;  // VIEW_COMPUTERS selection
+  bool computers_armed;  // VIEW_COMPUTERS: △ once; △ again removes the selected computer
+  uint32_t (*rng)(void);  // shell's random source (esp_random / arc4random); NULL = weak fallback (tests)
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
   uint32_t pad_hz;     // controller reports/s
   char health_extra[768];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
@@ -129,7 +157,7 @@ typedef struct {
   } scan[APP_SCAN_MAX];
 } app_t;
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET } fx_kind_t;  // FX_BT_FORGET: delete all controller pairings  // FX_BT_PAIR: search for controllers on/off (rumble_ms = 1/0)
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE } fx_kind_t;  // FX_CLIENTS_SAVE: persist app->clients  // FX_BT_FORGET: delete all controller pairings  // FX_BT_PAIR: search for controllers on/off (rumble_ms = 1/0)
 typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
 typedef struct {
   fx_kind_t kind;

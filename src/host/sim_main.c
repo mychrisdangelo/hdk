@@ -206,6 +206,10 @@ static void run_effects(fx_list_t* fx) {
       simnet_effect(f);
       continue;
     }
+    if (f->kind == FX_CLIENTS_SAVE) {
+      LOG_I(TAG, "pairing: approved computers saved (sim keeps them in memory)");
+      continue;
+    }
     if (f->kind == FX_BT_FORGET) {
       LOG_I(TAG, "bt: all controller pairings forgotten");
       continue;
@@ -548,6 +552,8 @@ static void on_key(void) {
 
 // ---------------------------------------------------------------- main
 
+static uint32_t sim_random(void) { return arc4random(); }  // pairing tokens
+
 int main(int argc, char** argv) {
   int port = 8064;
   const char* listen_addr = "127.0.0.1";
@@ -593,6 +599,7 @@ int main(int argc, char** argv) {
   atexit(restore_term);
 
   app_init(&app, now_ms());
+  app.rng = sim_random;
   snprintf(app.transport, sizeof(app.transport), "sim");
   if (token && *token) snprintf(app.token, sizeof(app.token), "%s", token);
   if (timeout_ms > 0) app.decide_timeout_ms = (uint32_t)timeout_ms;

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/pairing.h"
 #include "core/util.h"
 
 static const char* TAG = "app";
@@ -589,6 +590,7 @@ const char* app_view_name(view_t v) {
     case VIEW_PAIR: return "pair";
     case VIEW_NET: return "network";
     case VIEW_BOOT: return "boot";
+    case VIEW_COMPUTERS: return "computers";
   }
   return "?";
 }
@@ -600,6 +602,7 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_CONTROLLER, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PAIR, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_SNAKE, .session = -1};
+  if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_COMPUTERS, .session = -1};
   if (app->net_state[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_INFO_NETWORK, .session = -1};  // ✕ = WiFi setup
   return n;
 }
@@ -702,6 +705,11 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
       else if (app->snake.state == SNAKE_PLAYING) app->snake.state = SNAKE_PAUSED;  // resume where you left it
       app->view = VIEW_SNAKE;
       LOG_I(TAG, "menu → snake (score %d)", app->snake.score);
+    } else if (it->kind == MENU_APP_COMPUTERS) {
+      app->view = VIEW_COMPUTERS;
+      app->computers_cursor = 0;
+      app->computers_armed = false;
+      LOG_I(TAG, "menu → computers (%d approved)", pair_client_count(app));
     } else if (it->kind == MENU_INFO_NETWORK) {
       // Info only. The phone setup network is parked (§4a): it pauses the controller and phones can't join it
       // reliably; WiFi comes from the Mac over USB (tb.py wifi).
@@ -722,6 +730,10 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   app->now_ms = now;
   app->held = held;
   LOG_I(TAG, "press 0x%05x held=0x%05x view=%s", (unsigned)b, (unsigned)held, app_view_name(app->view));
+  if (pair_waiting(app)) {  // CONNECT <computer>? is on top of everything: ✕ yes, ○ no
+    pair_press(app, b, now, fx);
+    return;
+  }
   if (b == BTN_PS) {
     open_menu(app);
   } else if (b == BTN_CREATE) {  // shortcut: controller test on/off
@@ -747,6 +759,27 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     LOG_I(TAG, "pairing window skipped");
   } else if (app->view == VIEW_NET) {
     if (b == BTN_CIRCLE) open_menu(app);
+  } else if (app->view == VIEW_COMPUTERS) {
+    // Approved computers: ↑/↓ select, △ then △ removes the selected one, ○ back.
+    int idx[APP_MAX_CLIENTS], n = 0;
+    for (int i = 0; i < APP_MAX_CLIENTS; i++)
+      if (app->clients[i].used) idx[n++] = i;
+    if (app->computers_cursor >= n) app->computers_cursor = n ? n - 1 : 0;
+    if (b == BTN_CIRCLE) {
+      app->computers_armed = false;
+      open_menu(app);
+    } else if (b == BTN_TRIANGLE && n && !app->computers_armed) {
+      app->computers_armed = true;
+      LOG_I(TAG, "computers: remove '%s'? (△ again)", app->clients[idx[app->computers_cursor]].name);
+    } else if (b == BTN_TRIANGLE && n) {
+      app->computers_armed = false;
+      pair_forget(app, idx[app->computers_cursor], fx);
+      if (app->computers_cursor > 0 && app->computers_cursor >= n - 1) app->computers_cursor--;
+    } else {
+      app->computers_armed = false;
+      if (n && b == BTN_UP) app->computers_cursor = (app->computers_cursor + n - 1) % n;
+      if (n && b == BTN_DOWN) app->computers_cursor = (app->computers_cursor + 1) % n;
+    }
   } else if (app->view == VIEW_PAIR) {
     if (b == BTN_TRIANGLE && !app->forget_armed) {
       app->forget_armed = true;
@@ -826,6 +859,7 @@ bool app_boot_searching(const app_t* app, uint32_t now) {
 
 void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   app->now_ms = now;
+  pair_tick(app, now);
   if (app->boot_until && (time_reached(now, app->boot_until) || app->pad.connected)) {
     LOG_I(TAG, "pairing window over (%s)", app->pad.connected ? "controller connected" : "time up");
     app->boot_until = 0;
