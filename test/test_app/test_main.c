@@ -452,7 +452,7 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(12, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Wisp + Screensaver + Computers + Controller settings + About
+  TEST_ASSERT_EQUAL_INT(12, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Prism + Screensaver + Computers + Controller settings + About
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
@@ -460,7 +460,7 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(MENU_APP_SNAKE, items[4].kind);
   TEST_ASSERT_EQUAL(MENU_APP_LANDER, items[5].kind);  // the games sit together
   TEST_ASSERT_EQUAL(MENU_APP_DUSTRUN, items[6].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_WISP, items[7].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_PRISM, items[7].kind);
   TEST_ASSERT_EQUAL(MENU_APP_SAVER, items[8].kind);
   TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[9].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
@@ -1757,85 +1757,99 @@ static void test_dustrun_shows_the_bang_when_a_prompt_waits_and_switch_labels(vo
   render_golden("dustrun_app_title_switch");
 }
 
-// ================================================================ WISP (in the app; the game itself: test_wisp)
+// ================================================================ PRISM (in the app; the game itself: test_prism)
 
-static void test_wisp_from_the_menu_flies_pauses_and_comes_back(void) {
-  int row = menu_index(MENU_APP_WISP);
+static void test_prism_from_the_menu_plays_pauses_and_comes_back(void) {
+  int row = menu_index(MENU_APP_PRISM);
   TEST_ASSERT_EQUAL_INT(menu_index(MENU_APP_DUSTRUN) + 1, row);  // with the other games
-  open_app(MENU_APP_WISP);
-  TEST_ASSERT_EQUAL(VIEW_WISP, app.view);
-  wisp_t* g = &app.wisp;
-  TEST_ASSERT_EQUAL(WISP_TITLE, g->state);
-  render_golden("wisp_app_title");
-  press(BTN_CROSS, 0);  // fly
-  TEST_ASSERT_EQUAL(WISP_PLAYING, g->state);
+  open_app(MENU_APP_PRISM);
+  TEST_ASSERT_EQUAL(VIEW_PRISM, app.view);
+  prism_t* g = &app.prism;
+  TEST_ASSERT_EQUAL(PRISM_TITLE, g->state);
+  render_golden("prism_app_title");
+  press(BTN_CROSS, 0);  // start
+  TEST_ASSERT_EQUAL(PRISM_PLAYING, g->state);
   fx_free(&fx);
-  app_on_tick(&app, now, &fx);
-  TEST_ASSERT_TRUE(rumbled(80));  // the start: a tick
   uint32_t t = now;
+  app_on_tick(&app, t += 25, &fx);
+  TEST_ASSERT_TRUE(rumbled(80));  // the start: a tick
   for (int i = 0; i < 4; i++) app_on_tick(&app, t += 25, &fx);
   now = t;
   TEST_ASSERT_TRUE(g->scroll_q > 0);
   press(BTN_OPTIONS, 0);  // OPTIONS pauses in the game
-  TEST_ASSERT_EQUAL(WISP_PAUSED, g->state);
+  TEST_ASSERT_EQUAL(PRISM_PAUSED, g->state);
   uint32_t q = g->scroll_q;
   for (int i = 1; i <= 5; i++) app_on_tick(&app, now + 100u * i, &fx);
   TEST_ASSERT_EQUAL_UINT32(q, g->scroll_q);
   press(BTN_OPTIONS, 0);
-  TEST_ASSERT_EQUAL(WISP_PLAYING, g->state);
+  TEST_ASSERT_EQUAL(PRISM_PLAYING, g->state);
   g->score = 42;
   press(BTN_CIRCLE, 0);  // ○ → the PS menu, and the run pauses
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  TEST_ASSERT_EQUAL(WISP_PAUSED, g->state);
+  TEST_ASSERT_EQUAL(PRISM_PAUSED, g->state);
   app.menu_cursor = row;
-  render_golden("menu_wisp_paused");  // WISP (PAUSED 42)
-  open_app(MENU_APP_WISP);  // the same run, still paused; OPTIONS goes on
-  TEST_ASSERT_EQUAL(WISP_PAUSED, g->state);
+  render_golden("menu_prism_paused");  // PRISM (PAUSED 42)
+  open_app(MENU_APP_PRISM);  // the same run, still paused; OPTIONS goes on
+  TEST_ASSERT_EQUAL(PRISM_PAUSED, g->state);
   TEST_ASSERT_EQUAL_INT(42, g->score);
   press(BTN_OPTIONS, 0);
-  TEST_ASSERT_EQUAL(WISP_PLAYING, g->state);
+  TEST_ASSERT_EQUAL(PRISM_PLAYING, g->state);
 }
 
-static void test_wisp_pauses_when_a_prompt_or_ps_takes_the_screen(void) {
-  open_app(MENU_APP_WISP);
+static void test_prism_pauses_when_a_prompt_or_ps_takes_the_screen(void) {
+  open_app(MENU_APP_PRISM);
   press(BTN_CROSS, 0);
-  TEST_ASSERT_TRUE(wisp_running(&app.wisp));
+  TEST_ASSERT_TRUE(prism_running(&app.prism));
   post("/hooks/decide", "permission_request_bash", "mac-a");
   app_on_tick(&app, now, &fx);
-  TEST_ASSERT_EQUAL(WISP_PAUSED, app.wisp.state);
+  TEST_ASSERT_EQUAL(PRISM_PAUSED, app.prism.state);
   press(BTN_CIRCLE, 0);  // prompt → Home (it stays waiting)
-  open_app(MENU_APP_WISP);
+  open_app(MENU_APP_PRISM);
   press(BTN_OPTIONS, 0);
-  TEST_ASSERT_TRUE(wisp_running(&app.wisp));
+  TEST_ASSERT_TRUE(prism_running(&app.prism));
   press(BTN_PS, 0);
   app_on_tick(&app, now, &fx);
-  TEST_ASSERT_EQUAL(WISP_PAUSED, app.wisp.state);
+  TEST_ASSERT_EQUAL(PRISM_PAUSED, app.prism.state);
 }
 
-static void test_wisp_rises_on_the_held_switch_a_and_rumbles_on_the_rock(void) {
-  open_app(MENU_APP_WISP);
+static void test_prism_fires_on_the_held_switch_a_and_buzzes_at_game_over(void) {
+  open_app(MENU_APP_PRISM);
   press(BTN_CROSS, 0);
-  wisp_t* g = &app.wisp;
+  prism_t* g = &app.prism;
   app.pad.connected = true;
   app.pad.kind = PAD_KIND_SWITCH_PRO;  // A (right face button) is confirm on a Switch pad
-  app.pad.buttons = BTN_CIRCLE;
+  app.pad.buttons = BTN_CIRCLE | BTN_UP;
   uint32_t t = now;
-  for (int i = 0; i < 12; i++) app_on_tick(&app, t += 25, &fx);
-  TEST_ASSERT_TRUE(g->vy < 0);  // rising while A is held
-  app.pad.buttons = 0;  // let go: it sinks into the floor
+  int y0 = (int)g->y;
+  for (int i = 0; i < 8; i++) app_on_tick(&app, t += 25, &fx);
+  int shots = 0;
+  for (int i = 0; i < PRISM_SHOTS; i++) shots += g->shots[i].used;
+  TEST_ASSERT_TRUE(shots > 0);  // firing while A is held
+  TEST_ASSERT_TRUE((int)g->y < y0);  // and moving up with the d-pad
+  app.pad.buttons = 0;
+  app.pad.ly = 400;  // the stick moves too (down)
+  int y1 = (int)g->y;
+  for (int i = 0; i < 4; i++) app_on_tick(&app, t += 25, &fx);
+  TEST_ASSERT_TRUE((int)g->y > y1);
+  app.pad.ly = 0;
+  // the last life: an enemy bullet right on the ship
+  g->lives = 1;
+  g->invuln_until = 0;
+  g->hot[0] = (prism_bullet_t){.x = g->x + 2 * 256, .y = g->y + 256, .used = true};
   fx_free(&fx);
   bool buzz = false;
-  for (int i = 0; i < 400 && g->state == WISP_PLAYING; i++) {
+  for (int i = 0; i < 3 && g->state == PRISM_PLAYING; i++) {
     app_on_tick(&app, t += 25, &fx);
-    buzz = buzz || rumbled(400);
+    buzz = buzz || rumbled(600);
   }
-  TEST_ASSERT_EQUAL(WISP_OVER, g->state);
-  TEST_ASSERT_TRUE(buzz);  // the rock: a long buzz
-  render_golden_at("wisp_app_over_switch", g->ended_at + WISP_GUARD_MS);  // A AGAIN
+  TEST_ASSERT_EQUAL(PRISM_OVER, g->state);
+  TEST_ASSERT_TRUE(buzz);  // game over: a long buzz
+  for (int i = 0; i < 40; i++) app_on_tick(&app, t += 25, &fx);  // the explosion plays out
+  render_golden_at("prism_app_over_switch", g->ended_at + PRISM_GUARD_MS + 1000);  // A AGAIN
   app.pad.connected = false;
   press(BTN_CIRCLE, 0);
-  open_app(MENU_APP_WISP);  // after game over the menu starts a fresh run on the title
-  TEST_ASSERT_EQUAL(WISP_TITLE, g->state);
+  open_app(MENU_APP_PRISM);  // after game over the menu starts a fresh run on the title
+  TEST_ASSERT_EQUAL(PRISM_TITLE, g->state);
   TEST_ASSERT_EQUAL_INT(0, g->score);
 }
 
@@ -2606,9 +2620,9 @@ int main(void) {
   RUN_TEST(test_dustrun_drives_from_the_held_controller_and_rumbles_on_a_hit);
   RUN_TEST(test_dustrun_time_up_rumbles_and_the_menu_starts_a_new_race);
   RUN_TEST(test_dustrun_shows_the_bang_when_a_prompt_waits_and_switch_labels);
-  RUN_TEST(test_wisp_from_the_menu_flies_pauses_and_comes_back);
-  RUN_TEST(test_wisp_pauses_when_a_prompt_or_ps_takes_the_screen);
-  RUN_TEST(test_wisp_rises_on_the_held_switch_a_and_rumbles_on_the_rock);
+  RUN_TEST(test_prism_from_the_menu_plays_pauses_and_comes_back);
+  RUN_TEST(test_prism_pauses_when_a_prompt_or_ps_takes_the_screen);
+  RUN_TEST(test_prism_fires_on_the_held_switch_a_and_buzzes_at_game_over);
   RUN_TEST(test_network_row_opens_the_network_level);
   RUN_TEST(test_wifi_off_and_on_from_the_tidbyt);
   RUN_TEST(test_forget_wifi_asks_first);
