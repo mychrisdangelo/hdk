@@ -212,6 +212,10 @@ static void run_effects(fx_list_t* fx) {
                  padmap_player_leds(((uint32_t)f->r << 16) | ((uint32_t)f->g << 8) | f->b), f->rumble_ms);
       continue;
     }
+    if (f->kind == FX_DISPLAY) {
+      LOG_I(TAG, "display: green/blue %s (the device saves it; the sim screen is unaffected)", f->swap_gb ? "swapped" : "normal");
+      continue;
+    }
     if (f->kind == FX_PAD_LAYOUT) {  // the device saves this to NVS; the sim keeps it for this run only
       LOG_I(TAG, "pad: face layout for %s = %s (not persisted in the sim)", padmap_kind_id((pad_kind_t)f->pad_kind),
             padmap_layout_name((pad_kind_t)f->pad_kind, (face_layout_t)f->face_layout));

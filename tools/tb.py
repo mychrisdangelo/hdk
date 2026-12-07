@@ -466,7 +466,7 @@ def http_get(url: str, timeout: float = 5) -> bytes:
     return urllib.request.urlopen(req, timeout=timeout).read()
 
 
-def tether_request(method: str, path: str, timeout: float = 15) -> tuple[int, str, bytes]:
+def tether_request(method: str, path: str, timeout: float = 15, body: bytes = b"") -> tuple[int, str, bytes]:
     """One HTTP API request straight over the USB tether (when no bridge holds the port)."""
     sys.path.insert(0, str(ROOT / "tools"))
     import tether
@@ -479,9 +479,9 @@ def tether_request(method: str, path: str, timeout: float = 15) -> tuple[int, st
     link = tether.Link(ser)
     try:
         t0 = time.time()
-        status, ctype, body = link.request(method, path, timeout=timeout)
-        log.info("tether %s %s -> %d %s (%d bytes) in %.0fms", method, path, status, ctype, len(body), (time.time() - t0) * 1000)
-        return status, ctype, body
+        status, ctype, out = link.request(method, path, body, timeout=timeout)
+        log.info("tether %s %s -> %d %s (%d bytes) in %.0fms", method, path, status, ctype, len(out), (time.time() - t0) * 1000)
+        return status, ctype, out
     except (TimeoutError, IOError) as e:
         log.error("tether request failed: %s (is the Claude Tidbyt firmware flashed? `tb.py monitor` to check)", e)
         sys.exit(1)
@@ -552,6 +552,18 @@ def cmd_screen(a: argparse.Namespace) -> None:
     lit = sum(1 for i in range(0, len(rgb), 3) if max(rgb[i:i + 3]) > 40)
     log.info("screen via %s saved -> %s (%dx%d, %d/%d pixels lit >40)", via, out.relative_to(ROOT), w * s, h * s, lit, w * h)
     print(out)
+
+
+def cmd_display(a: argparse.Namespace) -> None:
+    """This unit's LED colour order over USB: some Gen1 panels have green and blue swapped (orange looks purple)."""
+    import json
+    if a.swap_gb is None:
+        st, _, out = tether_request("GET", "/api/v1/display")
+    else:
+        st, _, out = tether_request("POST", "/api/v1/display", body=json.dumps({"swap_gb": a.swap_gb == "on"}).encode())
+    print(out.decode(errors="replace"))
+    if st != 200:
+        sys.exit(1)
 
 
 def cmd_health(a: argparse.Namespace) -> None:
@@ -1052,6 +1064,8 @@ def main() -> None:
     br.add_argument("bridge_args", nargs=argparse.REMAINDER); br.set_defaults(fn=cmd_bridge)
     he = sub.add_parser("health"); he.add_argument("--host"); he.add_argument("--serial", action="store_true")
     he.set_defaults(fn=cmd_health)
+    dp = sub.add_parser("display", help="this unit's LED colour order over USB (green/blue swapped panels)")
+    dp.add_argument("--swap-gb", choices=["on", "off"]); dp.set_defaults(fn=cmd_display)
     a = p.parse_args()
     log.info("tb %s", " ".join(sys.argv[1:]))
     if a.cmd in PORT_COMMANDS:

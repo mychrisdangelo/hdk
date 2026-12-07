@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -31,6 +32,7 @@ typedef struct {
 } display_stats_t;
 
 void display_push(const uint8_t *rgb);
+void display_set_swap_gb(bool on);  // this unit's panel has green and blue swapped
 // Snapshot; resets the *_max fields.
 void display_stats(display_stats_t *out);
 

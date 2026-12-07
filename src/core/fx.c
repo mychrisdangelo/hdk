@@ -69,6 +69,11 @@ void fx_pad_layout(fx_list_t* fx, uint8_t pad_kind, uint8_t face_layout) {
   f->face_layout = face_layout;
 }
 
+void fx_display(fx_list_t* fx, bool swap_gb) {
+  fx_t* f = fx_slot(fx, FX_DISPLAY);
+  if (f) f->swap_gb = swap_gb;
+}
+
 void fx_wifi(fx_list_t* fx, wifi_op_t op, const char* ssid, const char* password) {
   fx_t* f = fx_slot(fx, FX_WIFI);
   if (!f) return;

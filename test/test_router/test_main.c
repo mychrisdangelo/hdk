@@ -375,8 +375,25 @@ static void test_circle_on_the_setup_screen_closes_setup(void) {
   TEST_ASSERT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
 }
 
+static void test_display_colour_order_is_a_saved_setting(void) {
+  uint32_t id = request_trusted("GET", "/api/v1/display", NULL);
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"swap_gb\":false"));
+  fx_free(&fx);
+  id = request_trusted("POST", "/api/v1/display", "{\"swap_gb\":true}");
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"swap_gb\":true"));
+  TEST_ASSERT_TRUE(app.display_swap_gb);
+  int saved = 0;
+  for (int i = 0; i < fx.n; i++) saved += fx.v[i].kind == FX_DISPLAY && fx.v[i].swap_gb;
+  TEST_ASSERT_EQUAL_INT(1, saved);
+  TEST_ASSERT_EQUAL_INT(400, status_of(request_trusted("POST", "/api/v1/display", "{\"swap_gb\":1}")));
+  snprintf(app.token, sizeof(app.token), "s3cret");  // on WiFi it needs the token like every control endpoint
+  TEST_ASSERT_EQUAL_INT(401, status_of(send("POST", "/api/v1/display", "{\"swap_gb\":false}", NULL, NULL, false, false)));
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_display_colour_order_is_a_saved_setting);
   // auth
   RUN_TEST(test_health_is_public_but_minimal_without_the_token);
   RUN_TEST(test_every_control_endpoint_needs_the_token_on_the_lan);

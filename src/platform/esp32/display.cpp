@@ -122,6 +122,12 @@ extern "C" bool __wrap_i2s_parallel_is_previous_buffer_free() {
 
 // ---------------------------------------------------------------- timed push
 static display_stats_t s_stats;  // render task only (display_stats is called from the same task)
+static volatile bool s_swap_gb;   // some Gen1 panels have G and B swapped; set from NVS / the API
+
+void display_set_swap_gb(bool on) {
+  s_swap_gb = on;
+  ESP_LOGI(TAG, "colour order: %s", on ? "R B G (green/blue swapped panel)" : "R G B");
+}
 
 void display_push(const uint8_t *rgb) {
   if (!_matrix) return;  // headless (display failed to start): the API still works
@@ -129,7 +135,8 @@ void display_push(const uint8_t *rgb) {
   for (int y = 0; y < 32; y++)
     for (int x = 0; x < 64; x++) {
       const uint8_t *p = &rgb[(y * 64 + x) * 3];
-      _matrix->drawPixelRGB888(x, y, p[0], p[1], p[2]);
+      if (s_swap_gb) _matrix->drawPixelRGB888(x, y, p[0], p[2], p[1]);
+      else _matrix->drawPixelRGB888(x, y, p[0], p[1], p[2]);
     }
   int64_t t1 = esp_timer_get_time();
   _matrix->flipDMABuffer();
