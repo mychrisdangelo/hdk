@@ -33,6 +33,10 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - 📌 Pairing UX on screen for new controllers.
 - 💤 (parked by user 2026-12-06, not for a while) One DualSense, several Tidbyts: a DualSense remembers only one paired host, so one Tidbyt holds the controller and relays presses to the others over WiFi. Home menu → DEVICES → pick a Tidbyt; hold PS to come back. Tidbyts pair with each other with the same on-screen code (§4b). Not for a while; would need WiFi + pairing first.
 - ✏️ Security model: pair a computer by typing the code shown on the Tidbyt into the Claude session → per-machine token (pencilled in §4b).
+- 📌 Interactive session screen (user, 2026-12-06): arrow around the Claude Code screen and select things on it, like the terminal. E.g. focus **⏵⏵ AUTO** → ✕ cycles the mode; focus **N SHELLS** → ✕ lists what the background shells are running. Design notes:
+  - Mode: hooks can't push a change at any time; Claude Code takes `setMode` only inside a hook answer (PermissionRequest allow → `updatedPermissions`). So a picked mode is **queued** and applied with that session's next permission answer ("AUTO → EDITS at next prompt"), unless another channel turns up (check PreToolUse output fields).
+  - Shells: keep the Stop payload's `background_tasks` entries (not just the count) and list them; live output isn't in any hook, so v1 = what's running, not its output.
+  - One focus model for every screen (the permission buttons' underline): ←/→ between footer items, ✕ acts, ○ back.
 - ✏️ Flash over WiFi with a supervisor that can't be wiped: A/B slots + rollback + tiny recovery app (§4d).
 - ✏️ WiFi password from a web page: Tidbyt shows its own setup network + password + address in big text; you join and type your WiFi password there (pencilled in §4c).
 
@@ -441,3 +445,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — Tidbyt looked out of sync with the terminal: this session's hooks were off and the bridge stopped, so the last state stayed on screen with a live timer. Now a working session with no hook for 3 min shows grey **NO NEWS · <time> AGO** (no fake spinner, no ○ STOP hint), grey in Home too.
 - **2026-12-06** — Pencilled in §4c: WiFi setup via the Tidbyt's own setup network + web page (captive portal), password write-only in NVS; `.env` becomes a dev shortcut.
 - **2026-12-06** — Pencilled in §4d: update over WiFi (OTA into the existing app0/app1 slots, rollback), then a tiny supervisor `factory` partition that can always get on WiFi and take a new image; updates need a paired token + a confirm on the device. Also: user's ○ stopped me mid-command (PreToolUse deny) — the stop works on this session.
+- **2026-12-06** — Request logged: interactive session screen (select ⏵⏵ mode to switch it, select N SHELLS to see them). Constraint: mode changes ride on a hook answer → queued until the next permission prompt.
