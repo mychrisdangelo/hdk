@@ -39,6 +39,10 @@
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_FOCUS_MAX 16
+#define APP_CLIENT_NAME_MAX 23  // a computer's name (client_t.name - 1): rename from the page or the Tidbyt
+#define CLIENT_USED_HOOKS 1u    // its key came with Claude Code hooks (/hooks…)
+#define CLIENT_USED_PAGE 2u     // its key came with the web page's own calls (/api/…)
+#define APP_NAME_EDIT_MAX (APP_CLIENT_NAME_MAX > APP_FOCUS_MAX ? APP_CLIENT_NAME_MAX : APP_FOCUS_MAX)
 // READ view (△ on a session's screen): Claude's latest words in big letters, full screen.
 #define APP_SAID_MAX 256        // cleaned text kept per session (ASCII the panel font can draw)
 #define APP_READ_PAUSE_MS 1500  // the start of the text holds still this long before it scrolls (each lap)
@@ -242,8 +246,12 @@ typedef struct {
   // picks one of the suggested names (core/names.h). Which session by id (its slot could be reused meanwhile).
   struct {
     char host[sizeof(((session_t*)0)->host)], id[sizeof(((session_t*)0)->id)];
-    char buf[APP_FOCUS_MAX + 1];  // the keyboard's name so far
+    char buf[APP_NAME_EDIT_MAX + 1];  // the keyboard's name so far
     uint8_t len, kx, ky;
+    uint8_t max;                  // longest name for what is being named (APP_FOCUS_MAX / APP_CLIENT_NAME_MAX)
+    bool computer;                // naming a computer (PS → COMPUTERS → □ RENAME), not a session
+    int8_t client;                // …that computer's slot, and its approval number (the slot could be reused meanwhile)
+    uint32_t client_seq;
     bool typed;                   // a key was pressed since the keyboard opened (the hint gives way to the name)
     int16_t pick;                 // VIEW_NAME_LIST: index into NAME_SUGGESTIONS
   } name_edit;
@@ -274,6 +282,10 @@ typedef struct {
   uint32_t pad_gap_ms;       // shell: worst gap between controller reports, last window
   client_t clients[APP_MAX_CLIENTS];  // approved computers (shell loads them at boot)
   uint32_t client_seen[APP_MAX_CLIENTS];  // RAM only (not in the NVS blob): last request with its token, ms; 0 = not since boot
+  // RAM only, since boot (pair_touch): what each computer used its key for (CLIENT_USED_*), and the X-Tidbyt-Host its
+  // Claude Code hooks send. The NVS blob stays client_t[] unchanged (a size change would drop every saved computer).
+  uint8_t client_used[APP_MAX_CLIENTS];
+  char client_host[APP_MAX_CLIENTS][24];
   uint32_t client_seq;
   pair_req_t pair;     // connect request in flight (drawn on top of everything while waiting)
   int computers_cursor;  // VIEW_COMPUTERS selection

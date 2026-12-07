@@ -67,7 +67,7 @@ static char* connect_md(const app_t* app) {
 
 // GET /api/v1/home: what the page shows anyone who can reach it. "via" = the link THIS request came over ("usb":
 // the USB bridge on the Mac; "network": WiFi or the simulator's HTTP), so the page can say which it is on.
-static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
+static cJSON* home_json(const app_t* app, const http_req_t* req, bool authed, uint32_t now) {
   cJSON* r = cJSON_CreateObject();
   cJSON_AddStringToObject(r, "version", APP_VERSION);
   cJSON_AddStringToObject(r, "commit", app_build_commit());
@@ -120,6 +120,25 @@ static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
   for (int i = 0; i < APP_MAX_CLIENTS; i++)
     if (app->clients[i].used)
       cJSON_AddItemToArray(seen, cJSON_CreateNumber(app->client_seen[i] ? (double)((now - app->client_seen[i]) / 1000) : -1));
+  {  // same order again, one object each: what it uses its key for (since restart), its hooks' host, and "self" =
+     // the key on this request. uses/host only for a connected browser or the USB cable.
+    int me = req->token ? pair_client_for_token(app, req->token) : -1;
+    cJSON* ci = cJSON_AddArrayToObject(r, "computers_info");
+    for (int i = 0; i < APP_MAX_CLIENTS; i++) {
+      if (!app->clients[i].used) continue;
+      cJSON* o = cJSON_CreateObject();
+      cJSON_AddStringToObject(o, "name", app->clients[i].name);
+      cJSON_AddNumberToObject(o, "seen_s", app->client_seen[i] ? (double)((now - app->client_seen[i]) / 1000) : -1);
+      cJSON_AddBoolToObject(o, "self", i == me);
+      if (authed) {
+        cJSON* u = cJSON_AddArrayToObject(o, "uses");
+        if (app->client_used[i] & CLIENT_USED_HOOKS) cJSON_AddItemToArray(u, cJSON_CreateString("hooks"));
+        if (app->client_used[i] & CLIENT_USED_PAGE) cJSON_AddItemToArray(u, cJSON_CreateString("page"));
+        cJSON_AddStringToObject(o, "host", app->client_host[i]);
+      }
+      cJSON_AddItemToArray(ci, o);
+    }
+  }
   cJSON* c = cJSON_AddObjectToObject(r, "controller");
   cJSON_AddBoolToObject(c, "connected", app->pad.connected);
   cJSON_AddStringToObject(c, "name", app->pad_name);
@@ -214,7 +233,7 @@ bool web_handle(app_t* app, const http_req_t* req, bool authed, uint32_t now, fx
     return true;
   }
   if (get && !strcmp(p, "/api/v1/home")) {
-    json_reply(fx, req->req_id, 200, home_json(app, req, now));
+    json_reply(fx, req->req_id, 200, home_json(app, req, authed, now));
     return true;
   }
   if (!strcmp(p, "/api/v1/answer")) {
@@ -248,6 +267,43 @@ bool web_handle(app_t* app, const http_req_t* req, bool authed, uint32_t now, fx
     cJSON* r = cJSON_CreateObject();
     cJSON_AddBoolToObject(r, "ok", true);
     cJSON_AddStringToObject(r, "state", app_pair_state_id(app));
+    json_reply(fx, req->req_id, 200, r);
+    return true;
+  }
+  // POST /api/v1/computers/name {"index": n | "self": true, "name": "Desk Mac"}: rename a computer (the page renames any,
+  // a computer itself with "self"). 1..23 printable characters, trimmed. Saved on the Tidbyt. Never logs keys.
+  if (!strcmp(p, "/api/v1/computers/name")) {
+    if (!authed) return error(fx, req->req_id, 401, "unauthorized: connect this browser first"), true;
+    if (!post) return error(fx, req->req_id, 405, "POST {\"index\": n or \"self\": true, \"name\": \"...\"}"), true;
+    cJSON* root = json_parse_bounded(req->body, req->body_len);
+    const cJSON* jn = cJSON_GetObjectItemCaseSensitive(root, "name");
+    const cJSON* ji = cJSON_GetObjectItemCaseSensitive(root, "index");
+    const bool self = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "self"));
+    const bool has_name = cJSON_IsString(jn);
+    char name[64] = "";
+    if (has_name) snprintf(name, sizeof(name), "%s", jn->valuestring);
+    int idx = cJSON_IsNumber(ji) ? ji->valueint : -1;
+    cJSON_Delete(root);
+    int slot = -1;
+    if (self) {
+      slot = req->token ? pair_client_for_token(app, req->token) : -1;
+      if (slot < 0) return error(fx, req->req_id, 404, "this key isn't a connected computer"), true;
+    } else {
+      for (int i = 0, k = -1; i < APP_MAX_CLIENTS && slot < 0; i++)
+        if (app->clients[i].used && ++k == idx) slot = i;
+      if (slot < 0) return error(fx, req->req_id, 404, "no such computer"), true;
+    }
+    char clean[APP_CLIENT_NAME_MAX + 1];
+    if (!has_name || !pair_name_ok(name, clean, sizeof(clean))) {
+      LOG_W(TAG, "req %u: computer name refused", (unsigned)req->req_id);
+      return error(fx, req->req_id, 400, "need a name of 1-23 printable characters"), true;
+    }
+    LOG_I(TAG, "%s renames computer '%s' (from %s)", self ? "the computer itself" : "the page", app->clients[slot].name,
+          req->trusted ? "the USB cable" : "the network");
+    pair_rename(app, slot, clean, fx);
+    cJSON* r = cJSON_CreateObject();
+    cJSON_AddBoolToObject(r, "ok", true);
+    cJSON_AddStringToObject(r, "name", app->clients[slot].name);
     json_reply(fx, req->req_id, 200, r);
     return true;
   }
