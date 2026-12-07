@@ -100,6 +100,11 @@ void app_on_request_closed(app_t* app, uint32_t req_id, uint32_t now_ms, fx_list
 // Forget every session; parked prompts are answered {} (the terminal asks instead). POST /api/v1/reset.
 void app_clear(app_t* app, fx_list_t* fx);
 
+// Permission prompt buttons, left to right; pending_t.cursor is the underlined one.
+typedef enum { PB_NONE, PB_YES, PB_ALWAYS, PB_NO } perm_button_t;
+int app_permission_buttons(const pending_t* p);
+perm_button_t app_permission_button(const pending_t* p, int i);
+
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
 int app_session_count(const app_t* app);
 int app_pending_count(const app_t* app);

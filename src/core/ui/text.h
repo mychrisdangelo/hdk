@@ -18,5 +18,7 @@ static inline int text_draw(fb_t* fb, int x, int y, const char* s, rgb_t c) {
 // Static if s fits in w pixels, otherwise scrolls left at ~20px/s (pauses 1s at the start) within [x, x+w).
 void text_ticker(fb_t* fb, int x, int y, int w, const char* s, rgb_t c, uint32_t now_ms);
 // 5x5 glyph sprites for controller buttons.
-typedef enum { GLYPH_CROSS, GLYPH_CIRCLE, GLYPH_TRIANGLE, GLYPH_SQUARE, GLYPH_SPARK, GLYPH_CHECK, GLYPH_BANG } glyph_t;
+typedef enum { GLYPH_CROSS, GLYPH_CIRCLE, GLYPH_TRIANGLE, GLYPH_SQUARE, GLYPH_SPARK, GLYPH_CHECK, GLYPH_BANG,
+              GLYPH_FF /* ⏵⏵ */, GLYPH_PAUSE /* ⏸ */,
+              GLYPH_DOT /* ⏺ */, GLYPH_CHEVRON /* ❯ */ } glyph_t;
 void glyph_draw(fb_t* fb, int x, int y, glyph_t g, rgb_t c);

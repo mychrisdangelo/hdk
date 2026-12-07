@@ -120,6 +120,20 @@ static void test_permission_always_allow_with_r2_cross(void) {
   TEST_ASSERT_NOT_NULL(strstr(r->body, "updatedPermissions"));
 }
 
+static void test_arrows_move_focus_and_cross_presses_it(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");  // has a suggestion → YES ALWAYS NO
+  TEST_ASSERT_EQUAL_INT(3, app_permission_buttons(&app.pending[app.focus_pending]));
+  press(BTN_RIGHT, 0);
+  press(BTN_RIGHT, 0);  // → NO
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(id)));
+  id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_LEFT, 0);   // wraps YES → NO
+  press(BTN_LEFT, 0);   // → ALWAYS
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "updatedPermissions"));
+}
+
 static void test_circle_backs_out_and_cross_reopens(void) {
   uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
   press(BTN_CIRCLE, 0);
@@ -265,6 +279,10 @@ static void test_golden_views(void) {
   press(BTN_R1, 0);
   post("/hooks/decide", "permission_request_bash", "mac-a");
   render_golden("claude_permission");
+  press(BTN_RIGHT, 0);
+  press(BTN_RIGHT, 0);
+  render_golden("claude_permission_focus_no");
+  press(BTN_RIGHT, 0);  // back to YES
   post("/hooks/decide", "pre_tool_use_ask", "mac-b");
   press(BTN_R1, 0);  // next prompt: the question
   render_golden("claude_question");
@@ -277,6 +295,7 @@ int main(void) {
   RUN_TEST(test_permission_is_parked_then_allowed_with_cross);
   RUN_TEST(test_permission_deny_with_triangle);
   RUN_TEST(test_permission_always_allow_with_r2_cross);
+  RUN_TEST(test_arrows_move_focus_and_cross_presses_it);
   RUN_TEST(test_circle_backs_out_and_cross_reopens);
   RUN_TEST(test_queue_of_prompts_across_machines);
   RUN_TEST(test_timeout_answers_empty_so_terminal_asks);

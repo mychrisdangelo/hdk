@@ -6,11 +6,18 @@ description: Opt a Claude Code install (this machine or another on the LAN) into
 
 The device is self-describing; this skill just follows it. (Phase 2 — check planning.md for status.)
 
-**USB (works today, incl. VPN'd work Macs):** the Tidbyt is plugged into this Mac → start the bridge
-(skill `tidbyt-bridge`), then the Tidbyt is `http://127.0.0.1:8064`. Generate hooks with
-`python3 tools/tb.py hooks --url http://127.0.0.1:8064 --host $(hostname -s)`, show the user the diff, and
-merge them into `~/.claude/settings.json` (or project `.claude/settings.local.json`). For a one-off session
-without touching settings: `claude --settings <file>`. Pairing (steps 3–4 below) is not implemented yet.
+**Connect / disconnect (works today over USB, incl. VPN'd work Macs).** The bridge must be running
+(skill `tidbyt-bridge`); the Tidbyt is then `http://127.0.0.1:8064`.
+- Status: `python3 tools/tb.py where [--dir PROJECT]` — which settings files are connected.
+- Connect: `python3 tools/tb.py connect [--scope local|project|user] [--dir PROJECT]` prints the diff
+  only. **Show the user the diff**, then re-run with `--yes`. Scopes: `local` (default) = just this
+  project, just you (`.claude/settings.local.json`, git-ignored); `user` = every Claude Code session
+  on this Mac (`~/.claude/settings.json`); `project` = shared with the repo (rarely wanted).
+- Disconnect: `python3 tools/tb.py disconnect [--scope …] --yes` removes only the Tidbyt hooks
+  (identified by their `X-Tidbyt-Host` header); everything else in the file is kept. A `.bak-tidbyt`
+  backup is written before every change.
+- Running sessions: tell the user to type `/hooks` to reload. New sessions pick it up automatically.
+- One-off session without touching settings: `python3 tools/tb.py hooks > /tmp/h.json && claude --settings /tmp/h.json`.
 
 **WiFi / other machines (not yet — Phase 2):**
 

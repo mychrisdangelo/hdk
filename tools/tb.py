@@ -515,6 +515,108 @@ def hooks_config(base: str, host: str, token: bool, decide_timeout: int = 300) -
     return {"hooks": hooks}
 
 
+def _settings_path(scope: str, directory: str | None) -> Path:
+    if scope == "user":
+        return Path.home() / ".claude" / "settings.json"
+    base = Path(directory or os.getcwd()).resolve()
+    return base / ".claude" / ("settings.local.json" if scope == "local" else "settings.json")
+
+
+def _is_tidbyt_hook(h: dict) -> bool:
+    return isinstance(h, dict) and "X-Tidbyt-Host" in (h.get("headers") or {})
+
+
+def _strip_tidbyt(cfg: dict) -> int:
+    """Remove every Tidbyt hook (identified by its X-Tidbyt-Host header); returns how many were removed."""
+    removed = 0
+    hooks = cfg.get("hooks") or {}
+    for ev in list(hooks):
+        groups = []
+        for g in hooks[ev]:
+            keep = [h for h in g.get("hooks", []) if not _is_tidbyt_hook(h)]
+            removed += len(g.get("hooks", [])) - len(keep)
+            if keep:
+                groups.append({**g, "hooks": keep})
+        if groups:
+            hooks[ev] = groups
+        else:
+            del hooks[ev]
+    if "hooks" in cfg and not cfg["hooks"]:
+        del cfg["hooks"]
+    return removed
+
+
+def _apply_settings(path: Path, new: dict, yes: bool, what: str) -> None:
+    import difflib, json, shutil
+    old_text = path.read_text() if path.exists() else ""
+    new_text = json.dumps(new, indent=2) + "\n" if new else ""
+    if old_text == new_text:
+        log.info("%s: already %s — nothing to change", path, what)
+        print(f"{path}: no change")
+        return
+    diff = "".join(difflib.unified_diff(old_text.splitlines(True), new_text.splitlines(True), str(path), str(path) + " (new)"))
+    print(diff or "(file will be removed)")
+    if not yes:
+        print(f"\nNot written. Re-run with --yes to apply ({what}).")
+        log.info("dry run for %s (%s)", path, what)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        bak = path.with_name(path.name + ".bak-tidbyt")
+        shutil.copy2(path, bak)
+        log.info("backup -> %s", bak)
+    if new_text:
+        path.write_text(new_text)
+    else:
+        path.unlink()
+    log.info("%s: %s", path, what)
+    print(f"\n{what}: {path}\nRunning sessions: type /hooks to reload. New sessions pick it up automatically.")
+
+
+def cmd_connect(a: argparse.Namespace) -> None:
+    """Merge Tidbyt hooks into a Claude Code settings file (shows the diff; --yes writes)."""
+    import json
+    path = _settings_path(a.scope, a.dir)
+    cfg = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
+    _strip_tidbyt(cfg)  # idempotent: replace any older Tidbyt hooks
+    host = a.host or socket.gethostname().split(".")[0]
+    for ev, groups in hooks_config(a.url, host, a.token)["hooks"].items():
+        cfg.setdefault("hooks", {}).setdefault(ev, []).extend(groups)
+    log.info("connect scope=%s url=%s host=%s", a.scope, a.url, host)
+    _apply_settings(path, cfg, a.yes, "connected to the Tidbyt")
+
+
+def cmd_disconnect(a: argparse.Namespace) -> None:
+    """Remove only the Tidbyt hooks from a Claude Code settings file (shows the diff; --yes writes)."""
+    import json
+    path = _settings_path(a.scope, a.dir)
+    if not path.exists():
+        print(f"{path}: doesn't exist — nothing connected there")
+        return
+    cfg = json.loads(path.read_text() or "{}")
+    n = _strip_tidbyt(cfg)
+    log.info("disconnect scope=%s: %d tidbyt hook(s) found", a.scope, n)
+    if not n:
+        print(f"{path}: no Tidbyt hooks")
+        return
+    _apply_settings(path, cfg, a.yes, f"disconnected ({n} hooks removed)")
+
+
+def cmd_where(a: argparse.Namespace) -> None:
+    """Show which settings files currently connect Claude Code to the Tidbyt."""
+    import json
+    for scope in ("user", "project", "local"):
+        path = _settings_path(scope, a.dir)
+        n = 0
+        if path.exists():
+            try:
+                cfg = json.loads(path.read_text() or "{}")
+                n = sum(_is_tidbyt_hook(h) for gs in (cfg.get("hooks") or {}).values() for g in gs for h in g.get("hooks", []))
+            except ValueError:
+                log.warning("%s is not valid JSON", path)
+        print(f"{scope:8s} {'CONNECTED' if n else '-':10s} {path}" + (f"  ({n} hooks)" if n else ""))
+
+
 def cmd_hooks(a: argparse.Namespace) -> None:
     import json
     cfg = hooks_config(a.url, a.host or socket.gethostname().split(".")[0], a.token)
@@ -545,6 +647,18 @@ def main() -> None:
     sc.add_argument("--serial", action="store_true", help="force USB serial instead of HTTP"); sc.set_defaults(fn=cmd_screen)
     pn = sub.add_parser("png"); pn.add_argument("ppm", nargs="+"); pn.add_argument("--scale", type=int, default=10)
     pn.set_defaults(fn=cmd_png)
+    for name, fn, hlp in (("connect", cmd_connect, "add Tidbyt hooks to Claude Code settings"),
+                          ("disconnect", cmd_disconnect, "remove Tidbyt hooks from Claude Code settings")):
+        c = sub.add_parser(name, help=hlp)
+        c.add_argument("--scope", choices=["local", "project", "user"], default="local",
+                       help="local = <dir>/.claude/settings.local.json (default, just you, this project); "
+                            "project = <dir>/.claude/settings.json (shared via git); user = ~/.claude/settings.json (every project)")
+        c.add_argument("--dir", help="project directory (default: current)")
+        c.add_argument("--url", default="http://127.0.0.1:8064"); c.add_argument("--host")
+        c.add_argument("--token", action="store_true"); c.add_argument("--yes", action="store_true", help="write (default: show diff only)")
+        c.set_defaults(fn=fn)
+    wh = sub.add_parser("where", help="which settings files connect Claude Code to the Tidbyt")
+    wh.add_argument("--dir"); wh.set_defaults(fn=cmd_where)
     hk = sub.add_parser("hooks", help="print a Claude Code hooks block for a Tidbyt URL")
     hk.add_argument("--url", default="http://127.0.0.1:8064"); hk.add_argument("--host")
     hk.add_argument("--token", action="store_true", help="send X-Tidbyt-Token from $TIDBYT_TOKEN")

@@ -17,27 +17,6 @@
 #define C_YELLOW rgb(255, 210, 61)
 #define C_RED rgb(255, 90, 106)
 
-static rgb_t status_rgb(sess_status_t s) {
-  switch (s) {
-    case SESS_IDLE: return C_BLUE;
-    case SESS_THINKING: return C_ORANGE;
-    case SESS_TOOL: return C_AMBER;
-    case SESS_NEEDS_YOU: return C_MAGENTA;
-    case SESS_DONE: return C_GREEN;
-  }
-  return C_DIM;
-}
-
-static void status_label(const session_t* s, char* out, size_t n) {
-  switch (s->status) {
-    case SESS_IDLE: snprintf(out, n, "IDLE"); break;
-    case SESS_THINKING: snprintf(out, n, "THINKING"); break;
-    case SESS_TOOL: snprintf(out, n, "%s", s->tool[0] ? s->tool : "TOOL"); break;
-    case SESS_NEEDS_YOU: snprintf(out, n, "NEEDS YOU"); break;
-    case SESS_DONE: snprintf(out, n, "DONE"); break;
-  }
-}
-
 static int ordinal(const app_t* app, int si, int* total) {
   int k = 0, pos = 0;
   for (int i = 0; i < APP_MAX_SESSIONS; i++)
@@ -56,7 +35,7 @@ static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
   text_ticker(fb, 0, 26, 64, app->transport[0] ? "CONNECT A CLAUDE CODE SESSION" : "", C_FAINT, now);
 }
 
-// Claude Code's permission mode as a short coloured badge (like the terminal's "⏵⏵ auto mode on").
+// Claude Code's permission mode, as its terminal footer shows it ("⏵⏵ auto mode on", "⏸ plan mode on").
 static const char* mode_badge(const char* m, rgb_t* c) {
   if (!m[0] || !strcmp(m, "default")) return NULL;
   if (!strcmp(m, "auto")) { *c = C_AMBER; return "AUTO"; }
@@ -67,14 +46,30 @@ static const char* mode_badge(const char* m, rgb_t* c) {
   return m;  // unknown future mode: show it raw (the font upper-cases)
 }
 
-// "22S" / "3M" / "2H" — time since the turn started, like the terminal spinner's "(22s · …)".
+// "22S" / "1M41S" / "2H5M" — the terminal spinner's "(1m 41s)".
 static void fmt_elapsed(uint32_t ms, char* out, size_t n) {
   uint32_t s = ms / 1000;
   if (s < 60) snprintf(out, n, "%uS", (unsigned)s);
-  else if (s < 3600) snprintf(out, n, "%uM", (unsigned)(s / 60));
-  else snprintf(out, n, "%uH", (unsigned)(s / 3600));
+  else if (s < 3600) snprintf(out, n, "%uM%uS", (unsigned)(s / 60), (unsigned)(s % 60));
+  else snprintf(out, n, "%uH%uM", (unsigned)(s / 3600), (unsigned)(s / 60 % 60));
 }
 
+// Our own spinner words (Claude Code picks a random one per turn too); stable for the whole turn.
+static const char* spinner_word(uint32_t turn_ms) {
+  static const char* W[] = {"THINKING", "PONDERING", "TINKERING", "BREWING", "NOODLING",
+                            "CRAFTING", "SCHEMING", "MUSING", "WHIRRING", "CONJURING"};
+  return W[(turn_ms / 7) % (sizeof(W) / sizeof(W[0]))];
+}
+
+#define C_CYAN rgb(80, 200, 220)
+#define C_RULE rgb(60, 60, 72)
+
+// Home: one session, laid out like the Claude Code terminal.
+//   ✽ TINKERING   1M41S        spinner (orange) · or ✓ DONE (green) · ❯ READY (idle)
+//   ⏺ BASH PIO TEST -E…        current tool + what it's doing · or the prompt / last message
+//   HDK @ MACBOOK        2!    project @ machine · waiting prompts
+//   ───────────────────────
+//   ⏵⏵ AUTO · 1 SHELL          mode (amber) · background shells (cyan), like the terminal footer
 static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
   int si = app->focus_session;
   if (si < 0 || !app->sessions[si].used) {
@@ -83,49 +78,70 @@ static void view_home(const app_t* app, fb_t* fb, uint32_t now) {
   }
   const session_t* s = &app->sessions[si];
   int total, pos = ordinal(app, si, &total);
-  char buf[48];
-  // row 0: project · mode badge
-  rgb_t mc;
-  const char* badge = mode_badge(s->mode, &mc);
-  int bw = badge ? text_width(badge) : 0;
-  if (badge) text_draw(fb, 64 - bw, 0, badge, mc);
-  text_ticker(fb, 0, 0, 64 - (bw ? bw + 3 : 0), s->project[0] ? s->project : "SESSION", C_WHITE, now);
-  fb_rect(fb, 0, 6, 64, 1, C_FAINT);
-  // row 1: status icon + label · elapsed while working
-  rgb_t sc = status_rgb(s->status);
+  char buf[64];
   bool working = s->status == SESS_THINKING || s->status == SESS_TOOL || s->status == SESS_NEEDS_YOU;
-  bool pulse = working && (now / 300) % 2;
-  glyph_t g = s->status == SESS_DONE ? GLYPH_CHECK : s->status == SESS_NEEDS_YOU ? GLYPH_BANG : GLYPH_SPARK;
-  glyph_draw(fb, 0, 9, g, pulse ? rgb_dim(sc, 50) : sc);
-  int ew = 0;
+
+  // row 0: spinner / state
   if (working) {
-    char el[12];
+    rgb_t sc = s->status == SESS_NEEDS_YOU ? C_MAGENTA : C_ORANGE;
+    glyph_draw(fb, 0, 0, s->status == SESS_NEEDS_YOU ? GLYPH_BANG : GLYPH_SPARK, (now / 300) % 2 ? rgb_dim(sc, 55) : sc);
+    char el[16];
     fmt_elapsed(now > s->turn_ms ? now - s->turn_ms : 0, el, sizeof(el));
-    ew = text_width(el);
-    text_draw(fb, 64 - ew, 9, el, C_DIM);
+    int ew = text_width(el);
+    text_draw(fb, 64 - ew, 0, el, C_DIM);
+    text_ticker(fb, 7, 0, 57 - ew - 2, s->status == SESS_NEEDS_YOU ? "NEEDS YOU" : spinner_word(s->turn_ms), sc, now);
+  } else if (s->status == SESS_DONE) {
+    glyph_draw(fb, 0, 0, GLYPH_CHECK, C_GREEN);
+    text_draw(fb, 7, 0, "DONE", C_GREEN);
+  } else {
+    glyph_draw(fb, 0, 0, GLYPH_CHEVRON, C_DIM);
+    text_draw(fb, 7, 0, "READY", C_DIM);
   }
-  status_label(s, buf, sizeof(buf));
-  text_ticker(fb, 7, 9, 57 - (ew ? ew + 2 : 0), buf, sc, now);
-  // row 2: detail ticker
-  text_ticker(fb, 0, 16, 64, s->detail, C_DIM, now);
-  // row 3: host (+ subagents) · background tasks · waiting prompts
+
+  // row 1: ⏺ TOOL detail  (or the prompt / Claude's last message)
+  if (s->status == SESS_TOOL || (s->status == SESS_NEEDS_YOU && s->tool[0])) {
+    glyph_draw(fb, 0, 7, GLYPH_DOT, C_GREEN);
+    int tw = text_width(s->tool);  // tool name stays put, like "⏺ Bash(…)"; only the details scroll
+    if (tw > 30) tw = 30;
+    text_draw_clip(fb, 6, 7, s->tool, C_WHITE, 6, 6 + tw);
+    text_ticker(fb, 6 + tw + 3, 7, 58 - tw - 3, s->detail, C_DIM, now);
+  } else {
+    glyph_draw(fb, 0, 7, s->status == SESS_DONE ? GLYPH_DOT : GLYPH_CHEVRON, s->status == SESS_DONE ? C_WHITE : C_DIM);
+    text_ticker(fb, 6, 7, 58, s->detail, s->status == SESS_DONE ? C_WHITE : C_DIM, now);
+  }
+
+  // row 2: project @ machine (+ subagents) · waiting prompts
   int right = 64;
   int waiting = app_pending_count(app);
   if (waiting) {
     snprintf(buf, sizeof(buf), "%d!", waiting);
     right -= text_width(buf);
-    text_draw(fb, right, 23, buf, (now / 500) % 2 ? C_MAGENTA : rgb(120, 20, 90));
+    text_draw(fb, right, 14, buf, (now / 500) % 2 ? C_MAGENTA : rgb(120, 20, 90));
     right -= 3;
+  }
+  if (s->subagents) snprintf(buf, sizeof(buf), "%s @ %s +%dAG", s->project[0] ? s->project : "?", s->host, s->subagents);
+  else snprintf(buf, sizeof(buf), "%s @ %s", s->project[0] ? s->project : "?", s->host);
+  text_ticker(fb, 0, 14, right, buf, C_FAINT, now);
+
+  // rule + footer: ⏵⏵ AUTO · 1 SHELL
+  fb_rect(fb, 0, 21, 64, 1, C_RULE);
+  int x = 0;
+  rgb_t mc;
+  const char* badge = mode_badge(s->mode, &mc);
+  if (badge) {
+    glyph_draw(fb, x, 24, strcmp(s->mode, "plan") ? GLYPH_FF : GLYPH_PAUSE, mc);
+    text_draw(fb, x + 6, 24, badge, mc);
+    x += 6 + text_width(badge);
   }
   if (s->bg_tasks > 0) {
-    snprintf(buf, sizeof(buf), "%dBG", s->bg_tasks);
-    right -= text_width(buf);
-    text_draw(fb, right, 23, buf, C_BLUE);
-    right -= 3;
+    if (x) {
+      fb_px(fb, x + 2, 26, C_DIM);  // the terminal's " · " separator
+      x += 5;
+    }
+    snprintf(buf, sizeof(buf), "%d SHELL%s", s->bg_tasks, s->bg_tasks == 1 ? "" : "S");
+    text_draw(fb, x, 24, buf, C_CYAN);
   }
-  if (s->subagents) snprintf(buf, sizeof(buf), "%s +%dAG", s->host, s->subagents);
-  else snprintf(buf, sizeof(buf), "%s", s->host);
-  text_ticker(fb, 0, 23, right, buf, C_FAINT, now);
+
   // bottom: which session you're on — only when there is more than one
   if (total > 1)
     for (int i = 0; i < total && i < 12; i++) fb_rect(fb, i * 5, 31, 3, 1, i == pos ? C_ORANGE : C_FAINT);
@@ -150,11 +166,26 @@ static void view_permission(const app_t* app, const pending_t* p, fb_t* fb, uint
   char who[48];
   snprintf(who, sizeof(who), "%s @ %s", s->project[0] ? s->project : "?", s->host);
   text_ticker(fb, 0, 16, 64, who, C_DIM, now);
-  glyph_draw(fb, 0, 25, GLYPH_CROSS, C_BLUE);
-  text_draw(fb, 7, 25, (app->held & BTN_R2) && p->suggestions_json ? "ALWAYS" : "YES", C_BLUE);
-  glyph_draw(fb, 34, 25, GLYPH_TRIANGLE, C_GREEN);
-  text_draw(fb, 41, 25, "NO", C_GREEN);
-  glyph_draw(fb, 59, 25, GLYPH_CIRCLE, C_FAINT);
+  // buttons spread across the bottom; the focused one is bright and underlined (✕ presses it)
+  int n = app_permission_buttons(p);
+  int focus = (app->held & BTN_R2) && p->suggestions_json ? 1 : p->cursor;  // holding R2 previews ALWAYS
+  const char* label[3];
+  int w[3], total = 0;
+  for (int i = 0; i < n; i++) {
+    perm_button_t pb = app_permission_button(p, i);
+    label[i] = pb == PB_YES ? "YES" : pb == PB_ALWAYS ? "ALWAYS" : "NO";
+    w[i] = text_width(label[i]);
+    total += w[i];
+  }
+  int gap = (64 - total) / (n + 1), x = gap;
+  for (int i = 0; i < n; i++) {
+    perm_button_t pb = app_permission_button(p, i);
+    rgb_t c = pb == PB_NO ? C_GREEN : C_BLUE;
+    bool on = i == focus;
+    text_draw(fb, x, 24, label[i], on ? c : rgb_dim(c, 35));
+    if (on) fb_rect(fb, x - 1, 30, w[i] + 2, 1, C_WHITE);
+    x += w[i] + gap;
+  }
 }
 
 static void view_question(const app_t* app, const pending_t* p, fb_t* fb, uint32_t now) {

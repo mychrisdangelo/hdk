@@ -366,6 +366,13 @@ static void finish_question(app_t* app, int pi, fx_list_t* fx) {
   resolve(app, pi, body ? body : hook_reply_empty(), "answered from controller", fx);
 }
 
+int app_permission_buttons(const pending_t* p) { return p->suggestions_json ? 3 : 2; }
+
+perm_button_t app_permission_button(const pending_t* p, int i) {
+  if (p->suggestions_json) return i == 0 ? PB_YES : i == 1 ? PB_ALWAYS : PB_NO;
+  return i == 0 ? PB_YES : PB_NO;
+}
+
 static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
   int pi = app->focus_pending;
   pending_t* p = &app->pending[pi];
@@ -379,13 +386,22 @@ static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
     return;
   }
   if (p->kind == PEND_PERMISSION) {
-    if (b == BTN_CROSS) {
-      bool always = (held & BTN_R2) && p->suggestions_json;
-      resolve(app, pi, hook_reply_permission_allow(always ? p->suggestions_json : NULL),
-              always ? "ALWAYS allow (R2+✕)" : "allow (✕)", fx);
+    // On-screen buttons YES · ALWAYS (only when Claude Code offered a rule) · NO; ←/→ move the underline,
+    // ✕ presses the underlined one. Shortcuts: △ = NO, R2+✕ = ALWAYS.
+    int n = app_permission_buttons(p);
+    perm_button_t pick = PB_NONE;
+    if (b == BTN_LEFT || b == BTN_UP) p->cursor = (uint8_t)((p->cursor + n - 1) % n);
+    else if (b == BTN_RIGHT || b == BTN_DOWN) p->cursor = (uint8_t)((p->cursor + 1) % n);
+    else if (b == BTN_TRIANGLE) pick = PB_NO;
+    else if (b == BTN_CROSS) pick = (held & BTN_R2) && p->suggestions_json ? PB_ALWAYS : app_permission_button(p, p->cursor);
+    if (b == BTN_LEFT || b == BTN_RIGHT || b == BTN_UP || b == BTN_DOWN)
+      LOG_I(TAG, "prompt #%u focus → %d", (unsigned)p->seq, p->cursor);
+    if (pick == PB_YES || pick == PB_ALWAYS) {
+      resolve(app, pi, hook_reply_permission_allow(pick == PB_ALWAYS ? p->suggestions_json : NULL),
+              pick == PB_ALWAYS ? "ALWAYS allow" : "allow", fx);
       fx_pad(fx, app->lightbar, 60);
-    } else if (b == BTN_TRIANGLE) {
-      resolve(app, pi, hook_reply_permission_deny("Denied from the Tidbyt controller"), "deny (△)", fx);
+    } else if (pick == PB_NO) {
+      resolve(app, pi, hook_reply_permission_deny("Denied from the Tidbyt controller"), "deny", fx);
       fx_pad(fx, app->lightbar, 200);
     }
     return;
