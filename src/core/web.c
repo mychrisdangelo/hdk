@@ -124,6 +124,35 @@ static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
   cJSON_AddStringToObject(c, "name", app->pad_name);
   cJSON_AddStringToObject(c, "yes", app_button_label(app, BTN_CROSS));  // the controller in use (PS when none yet)
   cJSON_AddStringToObject(c, "no", app_button_label(app, BTN_CIRCLE));
+  // the page's Controller section: what's connected, and the pairing search (started here or on the Tidbyt)
+  pad_kind_t k = app_pad_kind(app);
+  cJSON_AddStringToObject(c, "kind", padmap_kind_id(k));  // connected, else the last one used
+  cJSON_AddStringToObject(c, "kind_name", padmap_kind_name(k));
+  if (app->pad.connected) {
+    if (app->pad.battery != PAD_BATTERY_UNKNOWN) cJSON_AddNumberToObject(c, "battery_pct", app->pad.battery * 100 / 254);
+    cJSON_AddNumberToObject(c, "hz", app->pad_hz);
+    cJSON_AddNumberToObject(c, "gap_ms", app->pad_gap_ms);
+  }
+  cJSON* pr = cJSON_AddObjectToObject(c, "pairing");
+  cJSON_AddStringToObject(pr, "state", app_pair_state_id(app));  // searching | connected | timed_out | stopped | closed | idle
+  const bool searching = app->view == VIEW_PAIR;
+  cJSON_AddBoolToObject(pr, "from_page", searching && app->pair_web_until);
+  if (searching && app->pair_web_until && (int32_t)(app->pair_web_until - now) > 0)
+    cJSON_AddNumberToObject(pr, "left_s", (app->pair_web_until - now + 999) / 1000);
+  if (searching) cJSON_AddStringToObject(pr, "found", app->pad_found);  // a controller seen, not yet connected
+  if (app->pair_result == PAIR_RES_CONNECTED) cJSON_AddStringToObject(pr, "connected_name", app->pair_result_name);
+  if (app->pair_result != PAIR_RES_NONE)
+    cJSON_AddNumberToObject(pr, "result_s_ago", (double)((now - app->pair_result_at) / 1000));
+  cJSON* how = cJSON_AddArrayToObject(pr, "how_to");  // the pairing screen's own instructions, last kind first
+  for (int i = 0; i < app_pair_how_to_count(); i++) {
+    pad_kind_t hk;
+    const char* t = app_pair_how_to(i, &hk);
+    cJSON* o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "kind", padmap_kind_id(hk));
+    cJSON_AddStringToObject(o, "text", t);
+    if (hk == k) cJSON_InsertItemInArray(how, 0, o);
+    else cJSON_AddItemToArray(how, o);
+  }
   return r;
 }
 
@@ -174,6 +203,30 @@ bool web_handle(app_t* app, const http_req_t* req, bool authed, uint32_t now, fx
     if (!app_answer_permission(app, (uint32_t)seq, allow == 1, now, fx))
       return error(fx, req->req_id, 409, "not waiting any more (answered elsewhere?) or not a yes/no question"), true;
     reply(fx, req->req_id, 200, "application/json", dup("{\"ok\":true}"));
+    return true;
+  }
+  // POST /api/v1/controller/pair {"forget": bool} | POST /api/v1/controller/stop — the page's Controller section.
+  // Authed like every page action (token, or the USB cable); the setup network never gets here (top of web_handle).
+  if (!strcmp(p, "/api/v1/controller/pair") || !strcmp(p, "/api/v1/controller/stop")) {
+    if (!authed) return error(fx, req->req_id, 401, "unauthorized: connect this browser first"), true;
+    if (!post) return error(fx, req->req_id, 405, "POST"), true;
+    const char* why = "";
+    int st;
+    if (!strcmp(p, "/api/v1/controller/stop")) {
+      st = app_controller_pair_stop(app, now, fx, &why);
+    } else {
+      cJSON* root = json_parse_bounded(req->body, req->body_len);
+      const bool forget = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "forget"));
+      cJSON_Delete(root);
+      LOG_I(TAG, "page: pair a controller%s (from %s)", forget ? " after forgetting all" : "",
+            req->trusted ? "the USB cable" : "the network");
+      st = app_controller_pair(app, forget, now, fx, &why);
+    }
+    if (st != 200) return error(fx, req->req_id, st, why), true;
+    cJSON* r = cJSON_CreateObject();
+    cJSON_AddBoolToObject(r, "ok", true);
+    cJSON_AddStringToObject(r, "state", app_pair_state_id(app));
+    json_reply(fx, req->req_id, 200, r);
     return true;
   }
   if (!strcmp(p, "/api/v1/computers/forget")) {

@@ -112,6 +112,168 @@ static void test_admin_removes_a_computer(void) {
   TEST_ASSERT_EQUAL_INT(401, status_of(send("GET", "/api/v1/state", NULL, NULL, "0123456789abcdef0123456789abcdef", false, false)));
 }
 
+// ---------------------------------------------------------------- the Controller section: pairing from the page
+
+static bool search_is(bool on) {
+  for (int i = fx.n - 1; i >= 0; i--)
+    if (fx.v[i].kind == FX_BT_PAIR) return fx.v[i].rumble_ms == (on ? 1 : 0);
+  return false;
+}
+
+static cJSON* home_controller(cJSON** root) {
+  uint32_t id = send("GET", "/api/v1/home", NULL, NULL, NULL, false, false);
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  *root = cJSON_Parse(body_of(id));
+  TEST_ASSERT_NOT_NULL(*root);
+  return cJSON_GetObjectItem(*root, "controller");
+}
+
+static const char* pairing_state(void) {
+  static char st[16];
+  cJSON* root;
+  cJSON* c = home_controller(&root);
+  snprintf(st, sizeof(st), "%s", cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetObjectItem(c, "pairing"), "state")));
+  cJSON_Delete(root);
+  return st;
+}
+
+static void connect_pad(const char* name) {
+  pad_state_t st = {.connected = true, .battery = 127, .kind = PAD_KIND_JOYCON};
+  app_set_pad(&app, &st, name, 60);
+}
+
+static void test_page_pairs_a_controller_and_the_search_closes_when_one_connects(void) {
+  snprintf(app.token, sizeof(app.token), "dev");
+  TEST_ASSERT_EQUAL_INT(401, status_of(send("POST", "/api/v1/controller/pair", "{}", NULL, NULL, false, false)));
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_EQUAL_STRING("idle", pairing_state());
+  TEST_ASSERT_EQUAL_INT(405, status_of(send("GET", "/api/v1/controller/pair", NULL, NULL, "dev", false, false)));
+  uint32_t id = send("POST", "/api/v1/controller/pair", "{}", NULL, "dev", false, false);
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_NOT_NULL(strstr(body_of(id), "\"state\":\"searching\""));
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);  // the Tidbyt shows the pairing screen (the how-to) too
+  TEST_ASSERT_TRUE(search_is(true));
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_BT_FORGET));
+  fb_t f;
+  app_render(&app, &f, now + 1);  // at its own time: SEARCHING 3:00 (it gives up by itself), the first how-to page
+  golden_check(&f, "pair_from_page");
+  now += 1000;
+  app_set_pad_link(&app, 12, "Joy-Con (R)");  // seen, not connected yet
+  cJSON* root;
+  cJSON* c = home_controller(&root);
+  cJSON* pr = cJSON_GetObjectItem(c, "pairing");
+  TEST_ASSERT_EQUAL_STRING("searching", cJSON_GetStringValue(cJSON_GetObjectItem(pr, "state")));
+  TEST_ASSERT_EQUAL_STRING("Joy-Con (R)", cJSON_GetStringValue(cJSON_GetObjectItem(pr, "found")));
+  TEST_ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(pr, "from_page")));
+  TEST_ASSERT_EQUAL_INT(179, cJSON_GetObjectItem(pr, "left_s")->valueint);
+  cJSON* how = cJSON_GetObjectItem(pr, "how_to");  // the pairing screen's own text; the last kind used first
+  TEST_ASSERT_EQUAL_INT(3, cJSON_GetArraySize(how));
+  TEST_ASSERT_EQUAL_STRING("dualsense", cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(how, 0), "kind")));
+  TEST_ASSERT_NOT_NULL(strstr(cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(how, 1), "text")), "SYNC"));
+  cJSON_Delete(root);
+  now += 500;
+  connect_pad("Joy-Con (R)");
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);  // "ON: Joy-Con (R)" for a moment
+  TEST_ASSERT_EQUAL_STRING("connected", pairing_state());
+  now += APP_PAIR_WEB_CLOSE_MS;
+  fx_free(&fx);
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);  // closed by itself: the radio is free again
+  TEST_ASSERT_TRUE(search_is(false));
+  TEST_ASSERT_EQUAL_STRING("PAIRED: JOY-CON (R)", app.hint);
+  c = home_controller(&root);
+  pr = cJSON_GetObjectItem(c, "pairing");
+  TEST_ASSERT_EQUAL_STRING("connected", cJSON_GetStringValue(cJSON_GetObjectItem(pr, "state")));
+  TEST_ASSERT_EQUAL_STRING("Joy-Con (R)", cJSON_GetStringValue(cJSON_GetObjectItem(pr, "connected_name")));
+  TEST_ASSERT_EQUAL_STRING("joycon", cJSON_GetStringValue(cJSON_GetObjectItem(c, "kind")));
+  TEST_ASSERT_EQUAL_INT(60, cJSON_GetObjectItem(c, "hz")->valueint);
+  TEST_ASSERT_EQUAL_INT(12, cJSON_GetObjectItem(c, "gap_ms")->valueint);
+  TEST_ASSERT_EQUAL_INT(50, cJSON_GetObjectItem(c, "battery_pct")->valueint);
+  TEST_ASSERT_EQUAL_STRING("joycon",  // the Joy-Con's instructions now come first
+      cJSON_GetStringValue(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(pr, "how_to"), 0), "kind")));
+  cJSON_Delete(root);
+}
+
+static void test_page_pairing_gives_up_after_three_minutes(void) {
+  snprintf(app.token, sizeof(app.token), "dev");
+  TEST_ASSERT_EQUAL_INT(200, status_of(send("POST", "/api/v1/controller/pair", "{}", NULL, "dev", false, false)));
+  now += APP_PAIR_WEB_MS - 1;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
+  now += 1;
+  fx_free(&fx);
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_TRUE(search_is(false));
+  TEST_ASSERT_EQUAL_STRING("timed_out", pairing_state());
+  TEST_ASSERT_EQUAL_STRING("PAIRING TIMED OUT", app.hint);
+}
+
+static void test_pairing_opened_on_the_tidbyt_never_times_out(void) {  // someone is there; ○ closes it
+  open_app(MENU_APP_PAIR);
+  now += 10 * APP_PAIR_WEB_MS;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
+  TEST_ASSERT_EQUAL_STRING("searching", pairing_state());
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL_STRING("closed", pairing_state());
+}
+
+static void test_page_stops_the_search(void) {
+  snprintf(app.token, sizeof(app.token), "dev");
+  TEST_ASSERT_EQUAL_INT(409, status_of(send("POST", "/api/v1/controller/stop", "{}", NULL, "dev", false, false)));
+  TEST_ASSERT_EQUAL_INT(200, status_of(send("POST", "/api/v1/controller/pair", "{}", NULL, "dev", false, false)));
+  TEST_ASSERT_EQUAL_INT(401, status_of(send("POST", "/api/v1/controller/stop", "{}", NULL, NULL, false, false)));
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
+  fx_free(&fx);
+  TEST_ASSERT_EQUAL_INT(200, status_of(send("POST", "/api/v1/controller/stop", "{}", NULL, "dev", false, false)));
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_TRUE(search_is(false));
+  TEST_ASSERT_EQUAL_STRING("stopped", pairing_state());
+}
+
+static void test_page_forgets_controllers_once_then_pairs(void) {
+  connect_pad("Joy-Con (R)");
+  uint32_t id = request_trusted("POST", "/api/v1/controller/pair", "{\"forget\":true}");  // the USB cable is trusted
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_EQUAL_INT(1, count_fx(FX_BT_FORGET));
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
+  now += 2000;  // a double click / a retry: refused, nothing forgotten twice
+  TEST_ASSERT_EQUAL_INT(429, status_of(request_trusted("POST", "/api/v1/controller/pair", "{\"forget\":true}")));
+  TEST_ASSERT_EQUAL_INT(1, count_fx(FX_BT_FORGET));
+  TEST_ASSERT_EQUAL_INT(200, status_of(request_trusted("POST", "/api/v1/controller/pair", "{}")));  // plain pair: fine
+  // the same controller paired again after the forget counts as connected (it dropped when its keys went)
+  pad_state_t gone = {.connected = false, .battery = PAD_BATTERY_UNKNOWN, .kind = PAD_KIND_JOYCON};
+  app_set_pad(&app, &gone, "", 0);
+  app_on_tick(&app, now, &fx);
+  connect_pad("Joy-Con (R)");
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL_STRING("connected", pairing_state());
+  now += APP_PAIR_FORGET_GUARD_MS;
+  TEST_ASSERT_EQUAL_INT(200, status_of(request_trusted("POST", "/api/v1/controller/pair", "{\"forget\":true}")));
+  TEST_ASSERT_EQUAL_INT(2, count_fx(FX_BT_FORGET));
+}
+
+static void test_page_pairing_refused_during_wifi_setup_and_on_the_setup_network(void) {
+  snprintf(app.token, sizeof(app.token), "dev");
+  TEST_ASSERT_EQUAL_INT(403, status_of(send("POST", "/api/v1/controller/pair", "{}", NULL, NULL, false, true)));
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  app_set_network(&app, "setup", "", "");
+  TEST_ASSERT_EQUAL_INT(409, status_of(send("POST", "/api/v1/controller/pair", "{}", NULL, "dev", false, false)));
+  TEST_ASSERT_TRUE(app.view != VIEW_PAIR);
+}
+
+static void test_page_pairing_pauses_a_game_like_the_menu_does(void) {
+  snprintf(app.token, sizeof(app.token), "dev");
+  open_app(MENU_APP_SNAKE);
+  TEST_ASSERT_EQUAL_INT(200, status_of(send("POST", "/api/v1/controller/pair", "{}", NULL, "dev", false, false)));
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
+  TEST_ASSERT_EQUAL_INT(200, status_of(send("POST", "/api/v1/controller/pair", "{}", NULL, "dev", false, false)));  // again: restarts
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
+  TEST_ASSERT_TRUE(search_is(true));
+}
+
 static void test_a_computer_removes_itself_with_its_own_token(void) {
   snprintf(app.token, sizeof(app.token), "dev");
   client_t c[2] = {{.used = true, .name = "mac-a", .token = "0123456789abcdef0123456789abcdef", .seq = 1},
@@ -233,5 +395,12 @@ int main(void) {
   RUN_TEST(test_a_computer_removes_itself_with_its_own_token);
   RUN_TEST(test_connect_md_names_this_tidbyt);
   RUN_TEST(test_tidbyt_name_is_set_from_the_page_and_tells_units_apart);
+  RUN_TEST(test_page_pairs_a_controller_and_the_search_closes_when_one_connects);
+  RUN_TEST(test_page_pairing_gives_up_after_three_minutes);
+  RUN_TEST(test_pairing_opened_on_the_tidbyt_never_times_out);
+  RUN_TEST(test_page_stops_the_search);
+  RUN_TEST(test_page_forgets_controllers_once_then_pairs);
+  RUN_TEST(test_page_pairing_refused_during_wifi_setup_and_on_the_setup_network);
+  RUN_TEST(test_page_pairing_pauses_a_game_like_the_menu_does);
   return UNITY_END();
 }

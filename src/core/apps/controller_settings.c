@@ -48,6 +48,12 @@ void app_set_pad(app_t* app, const pad_state_t* st, const char* name, uint32_t r
   app->pad_hz = report_hz;
 }
 
+void app_set_pad_link(app_t* app, uint32_t gap_ms, const char* found) {
+  if (found && found[0] && strcmp(found, app->pad_found)) LOG_I(TAG, "controller seen while searching: '%s'", found);
+  str_copy(app->pad_found, sizeof(app->pad_found), found ? found : "");
+  app->pad_gap_ms = gap_ms;
+}
+
 static void row(const app_t* app, char* label, size_t n, glyph_t* g, rgb_t* c) {
   (void)app;
   *g = GLYPH_PAD;

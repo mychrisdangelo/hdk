@@ -14,6 +14,7 @@ typedef struct {
   uint32_t max_gap_ms;    // worst gap between reports, last window
   uint32_t presses;       // total button-down edges
   char name[24];
+  char found[24];         // last named controller seen while searching ("" = none since the search started)
 } pad_info_t;
 
 void pad_info(pad_info_t* out);  // any task

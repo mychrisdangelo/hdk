@@ -1,7 +1,7 @@
 // Claude Tidbyt simulator: the real core (router + reducer + views) behind a POSIX HTTP server.
 //
 //   python3 tools/tb.py sim [--port 8064] [--listen 127.0.0.1] [--token T] [--timeout-ms N] [--term] [--record DIR]
-//                           [--tether [--tether-noise]] [--wifi] [--pad KIND] [--unit ID] [--clients FILE]
+//                           [--tether [--tether-noise]] [--wifi] [--pad KIND] [--pair-finds KIND] [--unit ID] [--clients FILE]
 //
 // Auth mirrors the device: HTTP is an untrusted network link (with --token, everything but a minimal health needs
 // X-Tidbyt-Token); the tether pty is trusted like the USB cable. --wifi also pretends WiFi is up (NETWORK row,
@@ -84,6 +84,10 @@ static unsigned record_n;
 // ---- USB tether over a pty (same protocol as the device UART)
 static int tether_fd = -1, tether_slave = -1;
 static bool tether_noise;
+// --pair-finds KIND: plays a controller turning up while PAIR CONTROLLER searches (integration tests of the
+// page's pairing): seen 1 s after the search starts, connected at 2.5 s. -1 = off.
+static int pair_finds = -1;
+static uint32_t pair_search_at;  // when the current search started (0 = not searching)
 static tether_rx_t tether_rx;
 static char tether_line[TETHER_LINE_MAX * 2];
 static size_t tether_line_len;
@@ -195,7 +199,21 @@ static void core_job(void* arg) {
   switch (j->kind) {
     case JOB_REQUEST: router_handle(&app, j->req, j->now, j->fx); break;
     case JOB_CLOSED: app_on_request_closed(&app, j->req_id, j->now, j->fx); break;
-    case JOB_TICK: app_on_tick(&app, j->now, j->fx); break;
+    case JOB_TICK:
+      if (pair_finds >= 0 && pair_search_at) {  // --pair-finds: a controller shows up during the search
+        char nm[32];
+        snprintf(nm, sizeof(nm), "SIM %s", padmap_kind_name((pad_kind_t)pair_finds));
+        if (j->now - pair_search_at >= 2500) {
+          pair_search_at = 0;
+          sim_set_pad_core((pad_kind_t)pair_finds);
+          LOG_I(TAG, "--pair-finds: %s connected", nm);
+        } else if (j->now - pair_search_at >= 1000 && !app.pad_found[0]) {
+          app_set_pad_link(&app, 0, nm);
+          LOG_I(TAG, "--pair-finds: %s seen", nm);
+        }
+      }
+      app_on_tick(&app, j->now, j->fx);
+      break;
     case JOB_PRESS:
       app_on_pad_press(&app, app_pad_kind(&app), j->b, j->held, j->now, j->fx);  // keys = a controller, by position
       app.held = 0;
@@ -340,6 +358,7 @@ static void run_effects(fx_list_t* fx) {
     }
     if (f->kind == FX_BT_PAIR) {
       LOG_I(TAG, "bt: controller search %s", f->rumble_ms ? "ON" : "off");
+      pair_search_at = f->rumble_ms ? (now_ms() ? now_ms() : 1) : 0;
       continue;
     }
     if (tether_reply(f)) continue;
@@ -732,14 +751,20 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--clients") && i + 1 < argc) clients_file = argv[++i];
     else if (!strcmp(argv[i], "--core-stack") && i + 1 < argc) core_stack = atol(argv[++i]);
     else if (!strcmp(argv[i], "--stack-selftest") && i + 1 < argc) selftest = atol(argv[++i]);
-    else if (!strcmp(argv[i], "--pad") && i + 1 < argc) {
+    else if (!strcmp(argv[i], "--pair-finds") && i + 1 < argc) {
+      pair_finds = padmap_kind_from_id(argv[++i]);
+      if (pair_finds < 0) {
+        fprintf(stderr, "--pair-finds: unknown kind '%s'\n", argv[i]);
+        return 2;
+      }
+    } else if (!strcmp(argv[i], "--pad") && i + 1 < argc) {
       pad_kind = padmap_kind_from_id(argv[++i]);
       if (pad_kind < 0) {
         fprintf(stderr, "--pad: unknown kind '%s' (dualsense dualshock4 switch_pro joycon other)\n", argv[i]);
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--pad KIND] [--unit ID] [--clients FILE] [--core-stack BYTES] [--stack-selftest BYTES]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--pad KIND] [--pair-finds KIND] [--unit ID] [--clients FILE] [--core-stack BYTES] [--stack-selftest BYTES]\n", argv[0]);
       return 2;
     }
   }

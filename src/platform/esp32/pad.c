@@ -301,6 +301,11 @@ void pad_set_search(bool on) {
     ESP_LOGI(TAG, "controller search %s requested before bluetooth is up: applied when it is", on ? "ON" : "off");
     return;
   }
+  if (on) {  // a fresh search: forget what the last one saw (the page shows "found" per search)
+    taskENTER_CRITICAL(&s_mux);
+    s_info.found[0] = 0;
+    taskEXIT_CRITICAL(&s_mux);
+  }
   if (on) uni_bt_start_scanning_and_autoconnect_safe();
   else uni_bt_stop_scanning_safe();
   ESP_LOGI(TAG, "controller search %s", on ? "ON" : "off (paired controllers reconnect with PS)");
@@ -328,6 +333,11 @@ static uni_error_t on_discovered(bd_addr_t addr, const char* name, uint16_t cod,
   if (((cod & UNI_BT_COD_MINOR_MASK) & UNI_BT_COD_MINOR_KEYBOARD) == UNI_BT_COD_MINOR_KEYBOARD) {
     ESP_LOGI(TAG, "ignoring keyboard");
     return UNI_ERROR_IGNORE_DEVICE;
+  }
+  if (name && name[0]) {  // for the page's pairing status ("found Joy-Con (R)" before it connects)
+    taskENTER_CRITICAL(&s_mux);
+    strlcpy(s_info.found, name, sizeof(s_info.found));
+    taskEXIT_CRITICAL(&s_mux);
   }
   return UNI_ERROR_SUCCESS;
 }
