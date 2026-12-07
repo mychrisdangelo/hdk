@@ -1,5 +1,5 @@
 // Snake: a tiny game for the PS menu while Claude works. Pure C (sim + unit tests + device).
-// 32x12 cells of 2x2 px under a 7px score bar. D-pad steers, ✕ pause/restart, ○ back (handled by app.c).
+// 32x12 cells of 2x2 px under a 7px score bar. D-pad steers, ✕ or OPTIONS pause/resume, ✕ restart, ○ back (app.c).
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

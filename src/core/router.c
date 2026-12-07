@@ -94,7 +94,7 @@ static char* state_json(const app_t* app) {
   cJSON_AddStringToObject(root, "view", app_view_name(app->view));
   if (app->view == VIEW_MENU) {  // which row is selected (tests / tools drive the menu by name)
     static const char* const ROW[] = {"session", "controller_test", "pair", "snake", "computers", "network",
-                                      "controller_settings", "stop"};
+                                      "controller_settings", "stop", "lander"};
     menu_item_t items[APP_MENU_MAX];
     int n = app_menu_items(app, items, APP_MENU_MAX);
     if (n > 0) {

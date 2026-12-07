@@ -633,6 +633,7 @@ const char* app_view_name(view_t v) {
     case VIEW_BOOT: return "boot";
     case VIEW_COMPUTERS: return "computers";
     case VIEW_PADSET: return "controller_settings";
+    case VIEW_LANDER: return "lander";
   }
   return "?";
 }
@@ -648,6 +649,7 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_CONTROLLER, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PAIR, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_SNAKE, .session = -1};
+  if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_LANDER, .session = -1};  // games together; settings stay last
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_COMPUTERS, .session = -1};
   if (app->net_state[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_INFO_NETWORK, .session = -1};  // ✕ = WiFi setup
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PADSET, .session = -1};
@@ -772,6 +774,12 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
       else if (app->snake.state == SNAKE_PLAYING) app->snake.state = SNAKE_PAUSED;  // resume where you left it
       app->view = VIEW_SNAKE;
       LOG_I(TAG, "menu → snake (score %d)", app->snake.score);
+    } else if (it->kind == MENU_APP_LANDER) {
+      lander_t* g = &app->lander;
+      if (!g->level || (g->state == LANDER_CRASHED && g->ships <= 0)) lander_reset(g, g->rng ^ 0x1a2d3e5u ^ app->now_ms);
+      else if (g->state == LANDER_PLAYING) g->state = LANDER_PAUSED;  // resume where you left it (OPTIONS goes on)
+      app->view = VIEW_LANDER;
+      LOG_I(TAG, "menu → lander (level %d, score %d, %s)", g->level, g->score, g->state == LANDER_PAUSED ? "paused" : "ready");
     } else if (it->kind == MENU_STOP_SESSION) {
       app->focus_session = it->session;
       app->view = VIEW_STOP;  // STOP CLAUDE?  ✕ stop · ○ back
@@ -947,6 +955,17 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     } else {
       snake_press(&app->snake, b, now);
     }
+  } else if (app->view == VIEW_LANDER) {
+    if (b == BTN_CIRCLE) {  // ○ = back to the menu; the game pauses
+      if (app->lander.state == LANDER_PLAYING) {
+        app->lander.state = LANDER_PAUSED;
+        app->lander.thrusting = false;
+      }
+      LOG_I(TAG, "lander → menu (level %d, score %d)", app->lander.level, app->lander.score);
+      open_menu(app);
+    } else {
+      lander_press(&app->lander, b, now);
+    }
   } else if (app->view == VIEW_PADSET) {
     press_padset(app, b, fx);
   } else if (app->view == VIEW_DIAG) {
@@ -1012,10 +1031,36 @@ void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
     app->boot_until = 0;
     if (app->view == VIEW_BOOT) app->view = VIEW_HOME;
   }
+  // A prompt or PS took the screen mid-game: the game pauses (the menu row says PAUSED; nothing runs unseen).
+  if (app->view != VIEW_SNAKE && app->snake.state == SNAKE_PLAYING) {
+    app->snake.state = SNAKE_PAUSED;
+    LOG_I(TAG, "snake paused: left the screen (%s)", app_view_name(app->view));
+  }
+  if (app->view != VIEW_LANDER && app->lander.state == LANDER_PLAYING) {
+    app->lander.state = LANDER_PAUSED;
+    app->lander.thrusting = false;
+    LOG_I(TAG, "lander paused: left the screen (%s)", app_view_name(app->view));
+  }
   if (app->view == VIEW_SNAKE) {
     int r = snake_tick(&app->snake, now);
     if (r > 0) fx_pad(fx, app->lightbar, 30);       // tiny tick when it eats
     else if (r < 0) fx_pad(fx, 0xff2030, 300);      // thud on a crash
+  }
+  if (app->view == VIEW_LANDER) {
+    // Hold to burn: a real controller reports what is held (roles, through its face layout) + the left stick.
+    // Keyboard / API presses carry no release, so the game pulses them instead (held 0).
+    uint32_t held = 0;
+    int stick = 0;
+    if (app->pad.connected) {
+      pad_kind_t k = app_pad_kind(app);
+      held = padmap_to_roles(k, app_face_layout(app, k), app->pad.buttons);
+      stick = app->pad.lx < -PAD_AXIS_MAX / 2 ? -1 : app->pad.lx > PAD_AXIS_MAX / 2 ? 1 : 0;
+    }
+    lander_set_held(&app->lander, held, stick, now);
+    int ev = lander_tick(&app->lander, now);
+    if (ev & LANDER_EV_CRASHED) fx_pad(fx, 0xff2030, 350);         // crash: a thud
+    else if (ev & LANDER_EV_LANDED) fx_pad(fx, 0x3ddc84, 140);     // landed: a soft bump
+    else if (ev & LANDER_EV_THRUST) fx_pad(fx, app->lightbar, 25); // engine lights: a tick
   }
   for (int i = 0; i < APP_MAX_PENDING; i++)
     if (app->pending[i].used && time_reached(now, app->pending[i].deadline_ms))

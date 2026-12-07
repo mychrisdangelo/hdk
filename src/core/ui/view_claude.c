@@ -548,6 +548,10 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       g = GLYPH_SPARK;
       gc = rgb(120, 255, 140);
       snprintf(label, sizeof(label), app->snake.state == SNAKE_PAUSED ? "SNAKE (PAUSED %d)" : "SNAKE", app->snake.score);
+    } else if (items[i].kind == MENU_APP_LANDER) {
+      g = GLYPH_SPARK;
+      gc = rgb(80, 220, 255);
+      snprintf(label, sizeof(label), app->lander.state == LANDER_PAUSED ? "LANDER (PAUSED %d)" : "LANDER", app->lander.score);
     } else if (items[i].kind == MENU_APP_PADSET) {
       g = GLYPH_PAD;
       gc = C_YELLOW;
@@ -655,6 +659,12 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
     char yes = padmap_face_letter(k, app_face_layout(app, k), BTN_CROSS);
     if (!yes) yes = padmap_role_position(app_face_layout(app, k), BTN_CROSS) == BTN_CIRCLE ? 'O' : 'X';
     snake_render(&app->snake, fb, now_ms, app_pending_count(app) > 0, yes);
+    return;
+  }
+  if (app->view == VIEW_LANDER) {
+    pad_kind_t k = app_pad_kind(app);
+    lander_render(&app->lander, fb, now_ms, app_pending_count(app) > 0,
+                  (lander_labels_t){.kind = k, .layout = app_face_layout(app, k)});
     return;
   }
   if (app->view == VIEW_STOP) {
