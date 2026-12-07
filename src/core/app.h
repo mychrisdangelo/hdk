@@ -283,6 +283,9 @@ void app_on_pad_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_he
 // Controller kind the screen labels follow: the connected (or last connected) controller's.
 pad_kind_t app_pad_kind(const app_t* app);
 face_layout_t app_face_layout(const app_t* app, pad_kind_t kind);
+// The button for a role on the controller in use (last connected; PS when none ever was), for text outside
+// the LEDs (web page, connect script): "✕" "○" "△" "□" on PlayStation, "A" "B" "X" "Y" on Nintendo, …
+const char* app_button_label(const app_t* app, button_t role);
 // Shell → app: the controller's latest state (every frame on the device), its Bluetooth name and reports/s.
 // Screens and the power-on window read it; logs connects / disconnects / kind changes.
 void app_set_pad(app_t* app, const pad_state_t* st, const char* name, uint32_t report_hz);

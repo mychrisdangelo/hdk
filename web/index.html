@@ -56,15 +56,20 @@ details.more{margin-top:40px}details.more>summary{cursor:pointer;font:700 15px u
 <pre id=cmd-add></pre><button class="acc copy" data-for=cmd-add>Copy</button>
 <p class="dim small" style="margin-top:12px">Want to see first? This shows exactly which files would change and the hooks it would add (key hidden), and writes nothing:</p>
 <pre id=cmd-dry></pre><button class=copy data-for=cmd-dry>Copy</button>
-<h3>What it does</h3>
-<ul class=what id=what>
-<li><b>Runs a small Python script from this Tidbyt</b> (standard library only; nothing is installed). <a href="/connect.py" target=_blank>Read the script</a>.</li>
-<li><b>Asks the Tidbyt first:</b> the Tidbyt shows the computer's name and a 4-digit code; nothing is written until you press <b>✕</b> on the controller. The computer then gets its own key.</li>
-<li><b>Adds Claude Code hooks to <code>~/.claude/settings.json</code></b>, keeping everything else in it, and saves the old file as <code>settings.json.bak-tidbyt</code>. It also takes out older per-project Tidbyt hooks so no session reports twice.</li>
-<li><b>From then on, every Claude Code session on that computer</b> tells the Tidbyt what it's doing, and asks the Tidbyt before permission prompts and questions (up to 5 minutes; then the terminal asks as usual).</li>
-<li><b>Tidbyt off or unreachable?</b> The hooks give up within seconds, silently. Claude Code works as before.</li>
-<li id=what-travels><b>What travels:</b> each hook sends Claude Code&#39;s event (it can include prompts, commands, file edits) <span id=what-path>over your local network as plain HTTP</span>. The Tidbyt keeps short summaries in memory and stores only the list of computers.</li>
-<li><b>Undo:</b> step 3.</li>
+<h3>What happens when you run it</h3>
+<ol class=what id=what>
+<li><b>It downloads one small Python script from this Tidbyt and runs it.</b> It uses only what comes with Python and installs nothing. <a href="/connect.py" target=_blank>Read the script first</a> if you like.</li>
+<li><b>The Tidbyt asks you to allow it.</b> The screen shows <i>CONNECT &lt;COMPUTER&gt;?</i> and a 4-digit code; the Terminal shows the same code. Press <b class=btn-yes>✕</b> on the controller if they match (<b class=btn-no>○</b> says no). Nothing is changed on the computer before you do. That computer then gets its own key.</li>
+<li><b>It adds hooks to <code>~/.claude/settings.json</code></b>: short commands Claude Code runs at certain moments. Everything else in the file stays as it was, and the old file is kept as <code>settings.json.bak-tidbyt</code>. Older per-project Tidbyt hooks on that computer are taken out, so no session shows up twice.</li>
+</ol>
+<h3>After that</h3>
+<ul class=what>
+<li><b>Every Claude Code session on that computer appears here</b> and on the Tidbyt: thinking, which tool it's running, done.</li>
+<li><b>The Tidbyt is a second place to answer, never the only one.</b> When Claude asks permission or a question, the Terminal asks exactly as it always does, and the same question shows on the Tidbyt. Answer in either; the first answer counts and the other one goes away.</li>
+<li><b>When Claude finishes</b>, the Tidbyt offers what's next (KEEP GOING, RUN THE TESTS…). Pick one and Claude carries on; type in the Terminal instead and the Tidbyt drops it.</li>
+<li><b>Tidbyt off or out of reach?</b> The hooks give up within a second, silently, and Claude Code works exactly as before.</li>
+<li id=what-travels><b>What gets sent:</b> each hook passes on Claude Code's event, which can include your prompt, commands and file edits, <span id=what-path>over your local network as plain HTTP</span>. The Tidbyt keeps only short summaries, in memory; the one thing it saves is the list of computers.</li>
+<li><b>To undo all of it</b>, run the command under <a href="#s-remove">Remove from a computer</a> on that computer.</li>
 </ul>
 <p class="dim small">Rather not use Terminal? Paste this into Claude Code on that computer and it does the same steps with you:</p>
 <pre id=req></pre><button class=copy data-for=req>Copy</button>
@@ -136,7 +141,7 @@ function drawComputers(){
     const c=el('div','card comp');const top=el('div','row');const a=el('div','grow');
     a.append(el('div','name',n),el('div','dim small',ago((home.computers_seen_s||[])[i]??-1)));top.append(a);
     const b=el('button',null,'Remove');b.disabled=!tok;b.title=tok?'Forget its key on the Tidbyt':'Connect this browser first (bottom of the page)';
-    b.onclick=async()=>{if(confirm('Forget '+n+' on the Tidbyt? Its hooks stay on that computer and fail silently until you run the remove command there (step 3).')){await api('/api/v1/computers/forget',{method:'POST',body:JSON.stringify({index:i})});tick()}};
+    b.onclick=async()=>{if(confirm('Forget '+n+' on the Tidbyt? Its hooks stay on that computer and fail silently until you run the remove command there (see Remove from a computer).')){await api('/api/v1/computers/forget',{method:'POST',body:JSON.stringify({index:i})});tick()}};
     top.append(b);c.append(top);
     home.sessions.forEach((s,k)=>{if(sameHost(n,s.host)){used.add(k);c.append(sessRow(s))}});
     if(!home.sessions.some(s=>sameHost(n,s.host)))c.append(el('div','dim small','no Claude Code sessions right now'));
@@ -144,7 +149,7 @@ function drawComputers(){
   const other=home.sessions.filter((s,k)=>!used.has(k));
   if(other.length){const c=el('div','card comp');c.append(el('div','name','Other sessions'),el('div','dim small','from the USB bridge or a developer key'));
     other.forEach(s=>{const r=sessRow(s);r.querySelector('.p').textContent=(s.project||'?')+' @ '+s.host;c.append(r)});cards.push(c)}
-  box.replaceChildren(...(cards.length?cards:[el('div','card dim','No computers yet. Add one with step 2.')]));
+  box.replaceChildren(...(cards.length?cards:[el('div','card dim','No computers yet. Add one below (Add a computer).')]));
   $('comp-note').textContent=home.computers.length&&!tok?'To remove a computer from here, connect this browser first (bottom of the page).':'';
 }
 function drawSteps(){
@@ -160,6 +165,7 @@ function drawSteps(){
   else if(m==='wifi'&&!cmds){u.append(el('p',null,'The Tidbyt is connecting to '+(home.wifi.ssid||'WiFi')+'… the commands appear once it is on the network.'))}
   if(!cmds)return;
   $('add-where').innerHTML=m==='usb'?'On <b>this Mac</b> (the one with the USB cable and the bridge running), open <b>Terminal</b> and run:':'On the computer you want to add (same network as the Tidbyt), open <b>Terminal</b> and run:';
+  const pc=home.controller||{};document.querySelectorAll('.btn-yes').forEach(e=>e.textContent=pc.yes||'✕');document.querySelectorAll('.btn-no').forEach(e=>e.textContent=pc.no||'○');
   $('what-path').textContent=m==='usb'?'to the bridge on this Mac, then over the USB cable (never the network)':'over your local network as plain HTTP';
   const py=' | python3 - ',get='curl -s '+b+'/connect.py';
   $('cmd-add').textContent=get+py+'--url '+b+' --yes';
@@ -172,9 +178,9 @@ function drawYou(){
   const pb=$('prompts'),bx=$('browser');bx.replaceChildren();
   if(!tok){
     const c=el('div','card');
-    if(pairing){c.append(el('div',null,'On the Tidbyt: CONNECT '+pairing.name.toUpperCase()+'? Check the code, then press ✕ on the controller.'),el('div','code',pairing.code),el('div','dim small',pairing.note||'Waiting…'))}
+    if(pairing){c.append(el('div',null,'On the Tidbyt: CONNECT '+pairing.name.toUpperCase()+'? Check the code, then press '+((home.controller||{}).yes||'✕')+' on the controller.'),el('div','code',pairing.code),el('div','dim small',pairing.note||'Waiting…'))}
     else{const b=el('button','acc','Connect this browser');b.onclick=startPair;
-      c.append(el('p',null,'Connect this browser to answer Claude\'s yes/no questions here, see the screen live and remove computers. The Tidbyt asks you to approve it with ✕.'),b)}
+      c.append(el('p',null,'Connect this browser to answer Claude\'s yes/no questions here, see the screen live and remove computers. The Tidbyt asks you to approve it with '+((home.controller||{}).yes||'✕')+'.'),b)}
     bx.append(c);pb.replaceChildren(el('div','dim small','Questions show up here once this browser is connected.'));return;
   }
   const ps=(st?st.pending:[]).map(p=>{

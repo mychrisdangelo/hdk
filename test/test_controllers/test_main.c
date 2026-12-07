@@ -109,6 +109,17 @@ static void test_controller_settings_without_a_controller(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
 }
 
+// Text outside the LEDs (the web page, the connect script) names the buttons of the controller in use: PS by default.
+static void test_button_labels_for_the_page_and_the_connect_script(void) {
+  TEST_ASSERT_EQUAL_STRING("\xe2\x9c\x95", app_button_label(&app, BTN_CROSS));  // ✕ before any controller
+  TEST_ASSERT_EQUAL_STRING("\xe2\x97\x8b", app_button_label(&app, BTN_CIRCLE));  // ○
+  connect_pad(PAD_KIND_SWITCH_PRO, "Pro Controller");
+  TEST_ASSERT_EQUAL_STRING("A", app_button_label(&app, BTN_CROSS));
+  TEST_ASSERT_EQUAL_STRING("B", app_button_label(&app, BTN_CIRCLE));
+  app.pad.connected = false;  // asleep: still the Switch names
+  TEST_ASSERT_EQUAL_STRING("A", app_button_label(&app, BTN_CROSS));
+}
+
 static void test_labels_follow_the_switch_controller(void) {
   connect_pad(PAD_KIND_SWITCH_PRO, "Pro Controller");
   render_golden("claude_empty_switch");  // HOME = MENU
@@ -160,6 +171,7 @@ int main(void) {
   RUN_TEST(test_controller_settings_toggle_saves_per_kind);
   RUN_TEST(test_controller_settings_without_a_controller);
   RUN_TEST(test_labels_follow_the_switch_controller);
+  RUN_TEST(test_button_labels_for_the_page_and_the_connect_script);
   RUN_TEST(test_state_reports_the_controller);
   return UNITY_END();
 }

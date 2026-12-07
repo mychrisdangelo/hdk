@@ -107,7 +107,7 @@ def pair(base, name):
     except urllib.error.HTTPError as e:
         sys.exit(f"[tidbyt-connect] the Tidbyt refused to pair: HTTP {e.code} {e.read().decode()[:160]}")
     print(f"\nThe Tidbyt shows: CONNECT {name.upper()}?  CODE {r['code']}\n"
-          f"If the code matches, press ✕ on the controller (○ refuses). Waiting up to {r.get('expires_s', 60)} s…\n",
+          f"If the code matches, press {r.get('yes', '✕')} on the controller ({r.get('no', '○')} refuses). Waiting up to {r.get('expires_s', 60)} s…\n",
           flush=True)
     end = time.time() + 75
     while time.time() < end:

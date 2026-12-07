@@ -10,7 +10,7 @@ Nothing is installed or left running. Don't look for other tools or repos: this 
    60 s for the user, so use a long timeout (120 s) or run it in the background and read its output:
    `curl -s TIDBYT/connect.py | python3 - --url TIDBYT --yes`
 2. As soon as it prints `CODE nnnn`, tell the user in one line: *"The Tidbyt shows CONNECT <this computer>? with
-   code nnnn. If it matches, press ✕ on the controller."*
+   code nnnn. If it matches, press ✕ on the controller."* (use the button the script prints: A on a Switch controller)
 3. When it says Connected, tell the user: sessions already open need `/hooks` typed once (this one too); new
    sessions show up by themselves.
 

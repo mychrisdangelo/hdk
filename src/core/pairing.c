@@ -64,8 +64,10 @@ int pair_start(app_t* app, const char* name, uint32_t now, char* out, size_t n) 
   snprintf(app->pair.code, sizeof(app->pair.code), "%04u", (unsigned)(rnd(app) % 10000));
   app->pair.deadline = now + APP_PAIR_TTL_MS;
   LOG_I(TAG, "connect request from '%s' (code %s): waiting for ✕ / ○ on the controller", app->pair.name, app->pair.code);
-  snprintf(out, n, "{\"pair_id\":\"%s\",\"code\":\"%s\",\"expires_s\":%u}", app->pair.id, app->pair.code,
-           (unsigned)(APP_PAIR_TTL_MS / 1000));
+  // yes / no: the buttons of the controller in use, so the script says "press A" on a Switch pad
+  snprintf(out, n, "{\"pair_id\":\"%s\",\"code\":\"%s\",\"expires_s\":%u,\"yes\":\"%s\",\"no\":\"%s\"}", app->pair.id,
+           app->pair.code, (unsigned)(APP_PAIR_TTL_MS / 1000), app_button_label(app, BTN_CROSS),
+           app_button_label(app, BTN_CIRCLE));
   return 202;
 }
 

@@ -2,6 +2,7 @@
 // saved per controller kind (FX_PAD_LAYOUT → NVS). The d-pad and △ never swap, so you can't lose the way back.
 // Owns app->face_layout (and the app_pad_kind / app_face_layout lookups every screen uses for button labels).
 #include <stdio.h>
+#include <string.h>
 
 #include "core/apps/apps.h"
 #include "core/log.h"
@@ -12,6 +13,16 @@ static const char* TAG = "app.padset";
 
 pad_kind_t app_pad_kind(const app_t* app) {
   return app->pad.kind < PAD_KIND_COUNT ? (pad_kind_t)app->pad.kind : PAD_KIND_OTHER;
+}
+
+const char* app_button_label(const app_t* app, button_t role) {
+  pad_kind_t k = app_pad_kind(app);
+  const char* n = padmap_button_name(k, app_face_layout(app, k), role);
+  if (!strcmp(n, "CROSS")) return "\xe2\x9c\x95";     // ✕
+  if (!strcmp(n, "CIRCLE")) return "\xe2\x97\x8b";    // ○
+  if (!strcmp(n, "TRIANGLE")) return "\xe2\x96\xb3";  // △
+  if (!strcmp(n, "SQUARE")) return "\xe2\x96\xa1";    // □
+  return n;
 }
 
 face_layout_t app_face_layout(const app_t* app, pad_kind_t kind) {

@@ -117,6 +117,8 @@ static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
   cJSON* c = cJSON_AddObjectToObject(r, "controller");
   cJSON_AddBoolToObject(c, "connected", app->pad.connected);
   cJSON_AddStringToObject(c, "name", app->pad_name);
+  cJSON_AddStringToObject(c, "yes", app_button_label(app, BTN_CROSS));  // the controller in use (PS when none yet)
+  cJSON_AddStringToObject(c, "no", app_button_label(app, BTN_CIRCLE));
   return r;
 }
 
