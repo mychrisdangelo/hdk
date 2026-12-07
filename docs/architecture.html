@@ -44,7 +44,7 @@
 <body>
 <main>
   <h1>Claude <span>Tidbyt</span> — architecture</h1>
-  <p class="dim">A 64×32 big-pixel console for Claude Code, controlled with a PS5 DualSense. Living document. Last updated 2026-12-06 (Phase 0). Plan and status live in <code>planning.md</code>.</p>
+  <p class="dim">A 64×32 big-pixel console for Claude Code, controlled with a PS5 DualSense. Living document. Last updated 2026-12-06 (Phase 1: core + simulator). Plan and status live in <code>planning.md</code>.</p>
   <nav>
     <a href="#overview">overview</a><a href="#components">components</a><a href="#modules">modules</a>
     <a href="#runtime">runtime model</a><a href="#seq-status">seq: status</a><a href="#seq-permission">seq: permission</a>
@@ -142,7 +142,8 @@
   <h2 id="api">HTTP API v1 <span class="badge next">Phase 2</span></h2>
   <table>
     <tr><th>Method</th><th>Path</th><th>Auth</th><th>Behaviour</th></tr>
-    <tr><td>POST</td><td><code>/hooks</code></td><td>token</td><td>All Claude Code hook events, routed on <code>hook_event_name</code>. Status events: <code>200 {}</code> right away. Decision events: <b>parked</b> until a button press, then reply JSON. On device timeout: <code>200 {}</code> (no decision, so the terminal prompt takes over).</td></tr>
+    <tr><td>POST</td><td><code>/hooks</code></td><td>token</td><td>Status events (all hooks), routed on <code>hook_event_name</code>. Always <code>200 {}</code> right away.</td></tr>
+    <tr><td>POST</td><td><code>/hooks/decide</code></td><td>token</td><td><code>PermissionRequest</code> and <code>PreToolUse(AskUserQuestion)</code>: <b>parked</b> until a button press, then reply JSON. On device timeout or nothing to decide: <code>200 {}</code>, so the terminal prompt takes over.</td></tr>
     <tr><td>GET</td><td><code>/connect.md</code></td><td>—</td><td>Setup instructions written for Claude Code, with the device URL filled in</td></tr>
     <tr><td>GET</td><td><code>/api/v1/hooks.json</code></td><td>—</td><td>Hooks block to merge into <code>settings.json</code></td></tr>
     <tr><td>POST</td><td><code>/api/v1/pair</code></td><td>—</td><td><code>{hostname}</code>. Held while the screen asks <code>PAIR &lt;HOST&gt;?</code>. ✕ returns <code>{token}</code>; ○ or timeout returns 403</td></tr>
@@ -168,16 +169,16 @@ anything else      → {}   (200, empty = no opinion)
 "hooks": {
   "SessionStart":      [{"hooks":[{"type":"http","url":"http://claude-tidbyt.local/hooks","timeout":5,  "headers":{"X-Tidbyt-Token":"…"}}]}],
   "UserPromptSubmit":  [{"hooks":[{"type":"http","url":"…/hooks","timeout":5,   …}]}],
-  "PreToolUse":        [{"matcher":"AskUserQuestion","hooks":[{"type":"http","url":"…/hooks","timeout":300, …}]},
+  "PreToolUse":        [{"matcher":"AskUserQuestion","hooks":[{"type":"http","url":"…/hooks/decide","timeout":300, …}]},
                         {"matcher":"*","hooks":[{"type":"http","url":"…/hooks","timeout":5, …}]}],
   "PostToolUse":       [{"hooks":[{"type":"http","url":"…/hooks","timeout":5,   …}]}],
-  "PermissionRequest": [{"hooks":[{"type":"http","url":"…/hooks","timeout":300, …}]}],
+  "PermissionRequest": [{"hooks":[{"type":"http","url":"…/hooks/decide","timeout":300, …}]}],
   "Notification":      [{"hooks":[{"type":"http","url":"…/hooks","timeout":5,   …}]}],
   "Stop":              [{"hooks":[{"type":"http","url":"…/hooks","timeout":5,   …}]}],   // 300 in couch mode
   "SessionEnd":        [{"hooks":[{"type":"http","url":"…/hooks","timeout":2,   …}]}]
 }
 </pre>
-  <p class="dim">Open question (Phase 4): when the hook matching both <code>AskUserQuestion</code> and <code>*</code> fires, the fast <code>*</code> entry returns <code>{}</code> and the parked entry carries the answer. We still need to verify how Claude Code merges the two replies.</p>
+  <p class="dim">Why two URLs: a <code>PreToolUse</code> for <code>AskUserQuestion</code> matches both the <code>*</code> entry (status, instant <code>{}</code>) and the <code>AskUserQuestion</code> entry (parked). Separate endpoints keep the two from ever colliding. Generate this block with <code>python3 tools/tb.py hooks --url … --host …</code>.</p>
 
   <h2 id="ui">Screens <span class="badge later">mockups; real views render from core/ui</span></h2>
   <div class="grid">

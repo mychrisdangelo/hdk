@@ -1,0 +1,445 @@
+#include "core/app.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/util.h"
+
+static const char* TAG = "app";
+
+// ------------------------------------------------------------------ effects
+
+static void fx_reply(fx_list_t* fx, uint32_t req_id, int status, char* body) {
+  if (fx->n >= FX_MAX) {
+    LOG_E(TAG, "effect list full; dropping reply for req %u", (unsigned)req_id);
+    free(body);
+    return;
+  }
+  fx_t* f = &fx->v[fx->n++];
+  memset(f, 0, sizeof(*f));
+  f->kind = FX_REPLY;
+  f->req_id = req_id;
+  f->status = status;
+  f->content_type = "application/json";
+  f->body = body;
+  f->body_len = body ? strlen(body) : 0;
+}
+
+static void fx_pad(fx_list_t* fx, uint32_t rgb, uint16_t rumble_ms) {
+  if (fx->n >= FX_MAX) return;
+  fx_t* f = &fx->v[fx->n++];
+  memset(f, 0, sizeof(*f));
+  f->kind = FX_PAD;
+  f->r = (uint8_t)(rgb >> 16);
+  f->g = (uint8_t)(rgb >> 8);
+  f->b = (uint8_t)rgb;
+  f->rumble_ms = rumble_ms;
+}
+
+void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len) {
+  fx_reply(fx, req_id, status, body);
+  if (fx->n && fx->v[fx->n - 1].body == body) {
+    fx->v[fx->n - 1].content_type = content_type;
+    fx->v[fx->n - 1].body_len = len;
+  }
+}
+
+void fx_free(fx_list_t* fx) {
+  for (int i = 0; i < fx->n; i++)
+    if (fx->v[i].kind == FX_REPLY) free(fx->v[i].body);
+  fx->n = 0;
+}
+
+// ------------------------------------------------------------------ helpers
+
+const char* app_status_name(sess_status_t s) {
+  switch (s) {
+    case SESS_IDLE: return "idle";
+    case SESS_THINKING: return "thinking";
+    case SESS_TOOL: return "tool";
+    case SESS_NEEDS_YOU: return "needs_you";
+    case SESS_DONE: return "done";
+  }
+  return "?";
+}
+
+static bool time_reached(uint32_t now, uint32_t deadline) { return (int32_t)(now - deadline) >= 0; }
+
+int app_session_count(const app_t* app) {
+  int n = 0;
+  for (int i = 0; i < APP_MAX_SESSIONS; i++) n += app->sessions[i].used;
+  return n;
+}
+
+int app_pending_count(const app_t* app) {
+  int n = 0;
+  for (int i = 0; i < APP_MAX_PENDING; i++) n += app->pending[i].used;
+  return n;
+}
+
+static int session_pending_count(const app_t* app, int si) {
+  int n = 0;
+  for (int i = 0; i < APP_MAX_PENDING; i++) n += app->pending[i].used && app->pending[i].session == si;
+  return n;
+}
+
+static int oldest_pending(const app_t* app, int session_or_minus1) {
+  int best = -1;
+  for (int i = 0; i < APP_MAX_PENDING; i++) {
+    const pending_t* p = &app->pending[i];
+    if (!p->used || (session_or_minus1 >= 0 && p->session != session_or_minus1)) continue;
+    if (best < 0 || p->seq < app->pending[best].seq) best = i;
+  }
+  return best;
+}
+
+static uint32_t status_color(sess_status_t s) {
+  switch (s) {
+    case SESS_IDLE: return 0x1440ff;
+    case SESS_THINKING:
+    case SESS_TOOL: return 0xff8a00;
+    case SESS_NEEDS_YOU: return 0xff00a0;
+    case SESS_DONE: return 0x00c83c;
+  }
+  return 0x101010;
+}
+
+static void update_lightbar(app_t* app, fx_list_t* fx) {
+  uint32_t c = 0x101030;
+  if (app_pending_count(app)) c = status_color(SESS_NEEDS_YOU);
+  else if (app->focus_session >= 0) c = status_color(app->sessions[app->focus_session].status);
+  if (c != app->lightbar) {
+    app->lightbar = c;
+    fx_pad(fx, c, 0);
+  }
+}
+
+static void focus_any_session(app_t* app) {
+  app->focus_session = -1;
+  uint32_t newest = 0;
+  for (int i = 0; i < APP_MAX_SESSIONS; i++)
+    if (app->sessions[i].used && (app->focus_session < 0 || app->sessions[i].updated_ms >= newest)) {
+      app->focus_session = i;
+      newest = app->sessions[i].updated_ms;
+    }
+}
+
+static void open_prompt(app_t* app, int pi) {
+  app->view = VIEW_PROMPT;
+  app->focus_pending = pi;
+  app->focus_session = app->pending[pi].session;
+  LOG_I(TAG, "showing prompt #%u (%s %s)", (unsigned)app->pending[pi].seq,
+        app->pending[pi].kind == PEND_PERMISSION ? "permission" : "question", app->pending[pi].tool);
+}
+
+// ------------------------------------------------------------------ sessions
+
+static int find_session(const app_t* app, const char* host, const char* id) {
+  for (int i = 0; i < APP_MAX_SESSIONS; i++)
+    if (app->sessions[i].used && !strcmp(app->sessions[i].host, host) && !strcmp(app->sessions[i].id, id)) return i;
+  return -1;
+}
+
+static int get_or_create_session(app_t* app, const char* host, const char* id, uint32_t now) {
+  int si = find_session(app, host, id);
+  if (si >= 0) return si;
+  for (int i = 0; i < APP_MAX_SESSIONS && si < 0; i++)
+    if (!app->sessions[i].used) si = i;
+  if (si < 0) {  // evict the least recently updated session that isn't waiting on you
+    for (int i = 0; i < APP_MAX_SESSIONS; i++)
+      if (!session_pending_count(app, i) && (si < 0 || app->sessions[i].updated_ms < app->sessions[si].updated_ms)) si = i;
+    if (si < 0) {
+      LOG_E(TAG, "session table full and every session has pending prompts");
+      return -1;
+    }
+    LOG_W(TAG, "evicting session %s/%.8s to make room", app->sessions[si].host, app->sessions[si].id);
+  }
+  session_t* s = &app->sessions[si];
+  memset(s, 0, sizeof(*s));
+  s->used = true;
+  str_copy(s->host, sizeof(s->host), host);
+  str_copy(s->id, sizeof(s->id), id);
+  s->created_ms = s->updated_ms = now;
+  s->status = SESS_IDLE;
+  LOG_I(TAG, "new session %s/%.8s (slot %d)", s->host, s->id, si);
+  if (app->focus_session < 0) app->focus_session = si;
+  return si;
+}
+
+// ------------------------------------------------------------------ pending (parked requests)
+
+static void pending_release(app_t* app, int pi) {
+  pending_t* p = &app->pending[pi];
+  free(p->tool_input_json);
+  free(p->suggestions_json);
+  int si = p->session;
+  memset(p, 0, sizeof(*p));
+  if (si >= 0 && app->sessions[si].used && !session_pending_count(app, si) &&
+      app->sessions[si].status == SESS_NEEDS_YOU)
+    app->sessions[si].status = SESS_THINKING;
+  if (app->view == VIEW_PROMPT && app->focus_pending == pi) {
+    int next = oldest_pending(app, -1);
+    if (next >= 0) open_prompt(app, next);
+    else app->view = VIEW_HOME;
+  }
+}
+
+// Reply (body may be NULL → no reply, the connection is gone) and free the slot.
+static void resolve(app_t* app, int pi, char* body, const char* why, fx_list_t* fx) {
+  pending_t* p = &app->pending[pi];
+  LOG_I(TAG, "resolve #%u req=%u (%s): %s", (unsigned)p->seq, (unsigned)p->req_id, p->tool, why);
+  if (body) fx_reply(fx, p->req_id, 200, body);
+  pending_release(app, pi);
+}
+
+static void park(app_t* app, const hook_t* h, int si, uint32_t req_id, pend_kind_t kind, uint32_t now, fx_list_t* fx) {
+  int pi = -1;
+  for (int i = 0; i < APP_MAX_PENDING && pi < 0; i++)
+    if (!app->pending[i].used) pi = i;
+  if (pi < 0) {
+    LOG_W(TAG, "pending table full; answering {} so the terminal asks instead");
+    fx_reply(fx, req_id, 200, hook_reply_empty());
+    return;
+  }
+  pending_t* p = &app->pending[pi];
+  memset(p, 0, sizeof(*p));
+  p->used = true;
+  p->req_id = req_id;
+  p->session = si;
+  p->kind = kind;
+  str_copy(p->tool, sizeof(p->tool), h->tool_name);
+  str_copy(p->detail, sizeof(p->detail), h->detail);
+  if (h->tool_input_json) p->tool_input_json = strdup(h->tool_input_json);
+  if (h->suggestions_json) p->suggestions_json = strdup(h->suggestions_json);
+  p->n_questions = h->n_questions;
+  memcpy(p->questions, h->questions, sizeof(p->questions));
+  p->created_ms = now;
+  p->deadline_ms = now + app->decide_timeout_ms;
+  p->seq = ++app->seq;
+  app->sessions[si].status = SESS_NEEDS_YOU;
+  LOG_I(TAG, "parked #%u req=%u %s %s '%.40s' (timeout %us)", (unsigned)p->seq, (unsigned)req_id,
+        kind == PEND_PERMISSION ? "permission" : "question", p->tool, p->detail,
+        (unsigned)(app->decide_timeout_ms / 1000));
+  if (app->view != VIEW_PROMPT) open_prompt(app, pi);
+  fx_pad(fx, status_color(SESS_NEEDS_YOU), 120);
+  app->lightbar = status_color(SESS_NEEDS_YOU);
+}
+
+static void remove_session(app_t* app, int si, fx_list_t* fx) {
+  for (int i = 0; i < APP_MAX_PENDING; i++)
+    if (app->pending[i].used && app->pending[i].session == si) resolve(app, i, hook_reply_empty(), "session ended", fx);
+  LOG_I(TAG, "session %s/%.8s ended", app->sessions[si].host, app->sessions[si].id);
+  memset(&app->sessions[si], 0, sizeof(app->sessions[si]));
+  if (app->focus_session == si) focus_any_session(app);
+}
+
+// ------------------------------------------------------------------ public API
+
+void app_init(app_t* app, uint32_t now_ms) {
+  memset(app, 0, sizeof(*app));
+  app->focus_session = -1;
+  app->focus_pending = -1;
+  app->decide_timeout_ms = APP_DEFAULT_DECIDE_TIMEOUT_MS;
+  app->boot_ms = now_ms;
+  str_copy(app->transport, sizeof(app->transport), "sim");
+  LOG_I(TAG, "app init (max %d sessions, %d pending)", APP_MAX_SESSIONS, APP_MAX_PENDING);
+}
+
+void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id, bool decide, uint32_t now,
+                 fx_list_t* fx) {
+  if (!host || !host[0]) host = "local";
+  int si = get_or_create_session(app, host, h->session_id, now);
+  if (si < 0) {
+    fx_reply(fx, req_id, 200, hook_reply_empty());
+    return;
+  }
+  session_t* s = &app->sessions[si];
+  s->updated_ms = now;
+  if (h->cwd_base[0]) str_copy(s->project, sizeof(s->project), h->cwd_base);
+  LOG_I(TAG, "hook %s%s %s/%.8s tool=%s", h->event_name, decide ? " (decide)" : "", host, h->session_id, h->tool_name);
+
+  if (decide) {
+    if (h->kind == HOOK_PERMISSION_REQUEST) park(app, h, si, req_id, PEND_PERMISSION, now, fx);
+    else if (h->kind == HOOK_PRE_TOOL_USE && !strcmp(h->tool_name, "AskUserQuestion") && h->n_questions > 0)
+      park(app, h, si, req_id, PEND_QUESTION, now, fx);
+    else {
+      LOG_I(TAG, "decide endpoint got %s/%s: nothing to decide", h->event_name, h->tool_name);
+      fx_reply(fx, req_id, 200, hook_reply_empty());
+    }
+    return;
+  }
+
+  bool waiting = session_pending_count(app, si) > 0;
+  switch (h->kind) {
+    case HOOK_SESSION_START:
+      s->status = SESS_IDLE;
+      str_copy(s->detail, sizeof(s->detail), "ready");
+      break;
+    case HOOK_USER_PROMPT_SUBMIT:
+      s->status = waiting ? SESS_NEEDS_YOU : SESS_THINKING;
+      s->tool[0] = 0;
+      str_copy(s->detail, sizeof(s->detail), h->detail);
+      break;
+    case HOOK_PRE_TOOL_USE:
+      if (!waiting) s->status = SESS_TOOL;
+      str_copy(s->tool, sizeof(s->tool), h->tool_name);
+      str_copy(s->detail, sizeof(s->detail), h->detail);
+      break;
+    case HOOK_POST_TOOL_USE:
+    case HOOK_POST_TOOL_USE_FAILURE:
+      if (!waiting) s->status = SESS_THINKING;
+      break;
+    case HOOK_NOTIFICATION:
+      if (!strcmp(h->notification_type, "idle_prompt")) {
+        s->status = SESS_IDLE;
+        str_copy(s->detail, sizeof(s->detail), h->detail[0] ? h->detail : "waiting for you");
+      }
+      break;
+    case HOOK_STOP:
+      if (!waiting) s->status = SESS_DONE;
+      s->tool[0] = 0;
+      if (h->detail[0]) str_copy(s->detail, sizeof(s->detail), h->detail);
+      break;
+    case HOOK_SUBAGENT_START: s->subagents++; break;
+    case HOOK_SUBAGENT_STOP:
+      if (s->subagents) s->subagents--;
+      break;
+    case HOOK_SESSION_END:
+      fx_reply(fx, req_id, 200, hook_reply_empty());
+      remove_session(app, si, fx);
+      update_lightbar(app, fx);
+      return;
+    default: LOG_I(TAG, "ignoring %s", h->event_name); break;
+  }
+  fx_reply(fx, req_id, 200, hook_reply_empty());
+  update_lightbar(app, fx);
+}
+
+static void cycle_session(app_t* app, int dir) {
+  for (int step = 1; step <= APP_MAX_SESSIONS; step++) {
+    int i = ((app->focus_session < 0 ? 0 : app->focus_session) + dir * step + APP_MAX_SESSIONS * 2) % APP_MAX_SESSIONS;
+    if (app->sessions[i].used) {
+      app->focus_session = i;
+      LOG_I(TAG, "focus session %s/%.8s", app->sessions[i].host, app->sessions[i].id);
+      return;
+    }
+  }
+}
+
+static void cycle_pending(app_t* app, int dir) {
+  // order pending by seq and move to the neighbour of the focused one
+  int cur = app->focus_pending, best = -1;
+  for (int i = 0; i < APP_MAX_PENDING; i++) {
+    const pending_t* p = &app->pending[i];
+    if (!p->used || i == cur) continue;
+    bool after = dir > 0 ? p->seq > app->pending[cur].seq : p->seq < app->pending[cur].seq;
+    if (!after) continue;
+    if (best < 0 || (dir > 0 ? p->seq < app->pending[best].seq : p->seq > app->pending[best].seq)) best = i;
+  }
+  if (best >= 0) open_prompt(app, best);
+}
+
+static void finish_question(app_t* app, int pi, fx_list_t* fx) {
+  pending_t* p = &app->pending[pi];
+  char answers[HOOK_MAX_QUESTIONS][HOOK_MAX_OPTIONS * 50];
+  const char* ptrs[HOOK_MAX_QUESTIONS];
+  for (int q = 0; q < p->n_questions; q++) {
+    answers[q][0] = 0;
+    for (int o = 0; o < p->questions[q].n_options; o++) {
+      if (!(p->chosen[q] & (1u << o))) continue;
+      if (answers[q][0]) strncat(answers[q], ", ", sizeof(answers[q]) - strlen(answers[q]) - 1);
+      strncat(answers[q], p->questions[q].options[o], sizeof(answers[q]) - strlen(answers[q]) - 1);
+    }
+    ptrs[q] = answers[q];
+    LOG_I(TAG, "answer q%d '%.40s' = '%s'", q + 1, p->questions[q].text, answers[q]);
+  }
+  char* body = hook_reply_question(p->tool_input_json, ptrs, p->n_questions);
+  resolve(app, pi, body ? body : hook_reply_empty(), "answered from controller", fx);
+}
+
+static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
+  int pi = app->focus_pending;
+  pending_t* p = &app->pending[pi];
+  if (b == BTN_CIRCLE) {
+    app->view = VIEW_HOME;
+    LOG_I(TAG, "back to home; prompt #%u stays pending", (unsigned)p->seq);
+    return;
+  }
+  if (b == BTN_L1 || b == BTN_R1) {
+    cycle_pending(app, b == BTN_R1 ? 1 : -1);
+    return;
+  }
+  if (p->kind == PEND_PERMISSION) {
+    if (b == BTN_CROSS) {
+      bool always = (held & BTN_R2) && p->suggestions_json;
+      resolve(app, pi, hook_reply_permission_allow(always ? p->suggestions_json : NULL),
+              always ? "ALWAYS allow (R2+✕)" : "allow (✕)", fx);
+      fx_pad(fx, app->lightbar, 60);
+    } else if (b == BTN_TRIANGLE) {
+      resolve(app, pi, hook_reply_permission_deny("Denied from the Tidbyt controller"), "deny (△)", fx);
+      fx_pad(fx, app->lightbar, 200);
+    }
+    return;
+  }
+  // question
+  hook_question_t* q = &p->questions[p->q_index];
+  int n = q->n_options > 0 ? q->n_options : 1;
+  switch (b) {
+    case BTN_UP: p->cursor = (uint8_t)((p->cursor + n - 1) % n); break;
+    case BTN_DOWN: p->cursor = (uint8_t)((p->cursor + 1) % n); break;
+    case BTN_CROSS:
+      if (q->multi) {
+        p->chosen[p->q_index] ^= (uint8_t)(1u << p->cursor);
+        break;
+      }
+      p->chosen[p->q_index] = (uint8_t)(1u << p->cursor);
+      /* fallthrough: single-select advances immediately */
+    case BTN_SQUARE:
+      if (b == BTN_SQUARE && !(q->multi && p->chosen[p->q_index])) break;
+      if (++p->q_index >= p->n_questions) finish_question(app, pi, fx);
+      else p->cursor = 0;
+      break;
+    case BTN_TRIANGLE: resolve(app, pi, hook_reply_empty(), "declined (△) → terminal will ask", fx); break;
+    default: break;
+  }
+}
+
+void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
+  (void)now;
+  app->held = held;
+  LOG_I(TAG, "press 0x%05x held=0x%05x view=%s", (unsigned)b, (unsigned)held, app->view == VIEW_PROMPT ? "prompt" : "home");
+  if (b == BTN_PS) {
+    app->view = VIEW_HOME;
+  } else if (app->view == VIEW_PROMPT && app->focus_pending >= 0 && app->pending[app->focus_pending].used) {
+    press_prompt(app, b, held, fx);
+  } else {
+    app->view = VIEW_HOME;
+    if (b == BTN_LEFT || b == BTN_L1) cycle_session(app, -1);
+    else if (b == BTN_RIGHT || b == BTN_R1) cycle_session(app, 1);
+    else if (b == BTN_CROSS) {
+      int pi = oldest_pending(app, app->focus_session);
+      if (pi < 0) pi = oldest_pending(app, -1);
+      if (pi >= 0) open_prompt(app, pi);
+    }
+  }
+  update_lightbar(app, fx);
+}
+
+void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
+  for (int i = 0; i < APP_MAX_PENDING; i++)
+    if (app->pending[i].used && time_reached(now, app->pending[i].deadline_ms))
+      resolve(app, i, hook_reply_empty(), "device timeout → terminal will ask", fx);
+  update_lightbar(app, fx);
+}
+
+void app_on_request_closed(app_t* app, uint32_t req_id, uint32_t now, fx_list_t* fx) {
+  (void)now;
+  for (int i = 0; i < APP_MAX_PENDING; i++)
+    if (app->pending[i].used && app->pending[i].req_id == req_id) {
+      LOG_I(TAG, "client closed parked req=%u (answered elsewhere?)", (unsigned)req_id);
+      resolve(app, i, NULL, "client went away", fx);
+    }
+  update_lightbar(app, fx);
+}

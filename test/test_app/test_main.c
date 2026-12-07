@@ -1,0 +1,275 @@
+// Reducer + router behaviour, driven exactly like the shells drive it.
+#include <cJSON.h>
+#include <string.h>
+#include <unity.h>
+
+#include "../fixture.h"
+#include "../golden.h"
+#include "core/router.h"
+
+static app_t app;
+static fx_list_t fx;
+static uint32_t now, next_id;
+
+void setUp(void) {
+  now = 1000;
+  next_id = 1;
+  app_init(&app, now);
+  fx.n = 0;
+}
+void tearDown(void) { fx_free(&fx); }
+
+// POST a fixture; returns req_id. Effects accumulate in fx.
+static uint32_t post(const char* path, const char* name, const char* host) {
+  size_t n;
+  char* body = fixture(name, &n);
+  http_req_t r = {.method = "POST", .path = path, .body = body, .body_len = n, .host = host, .req_id = next_id++};
+  router_handle(&app, &r, now, &fx);
+  free(body);
+  return r.req_id;
+}
+
+static uint32_t request(const char* method, const char* path, const char* body, const char* token) {
+  http_req_t r = {.method = method, .path = path, .body = body, .body_len = body ? strlen(body) : 0,
+                  .token = token, .req_id = next_id++};
+  router_handle(&app, &r, now, &fx);
+  return r.req_id;
+}
+
+static fx_t* reply_for(uint32_t id) {
+  for (int i = 0; i < fx.n; i++)
+    if (fx.v[i].kind == FX_REPLY && fx.v[i].req_id == id) return &fx.v[i];
+  return NULL;
+}
+
+static void press(button_t b, uint32_t held) { app_on_press(&app, b, held | b, now, &fx); }
+
+static const char* behavior(const fx_t* r) {
+  static char out[16];
+  cJSON* root = cJSON_Parse(r->body);
+  cJSON* b = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(root, "hookSpecificOutput"), "decision"), "behavior");
+  snprintf(out, sizeof(out), "%s", cJSON_IsString(b) ? b->valuestring : "");
+  cJSON_Delete(root);
+  return out;
+}
+
+// ---------------------------------------------------------------- status
+
+static void test_status_flow_replies_immediately(void) {
+  uint32_t a = post("/hooks", "session_start", "mac-a");
+  TEST_ASSERT_NOT_NULL(reply_for(a));
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(a)->body);
+  TEST_ASSERT_EQUAL_INT(1, app_session_count(&app));
+  TEST_ASSERT_EQUAL_STRING("hdk", app.sessions[0].project);
+  post("/hooks", "user_prompt_submit", "mac-a");
+  TEST_ASSERT_EQUAL(SESS_THINKING, app.sessions[0].status);
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  TEST_ASSERT_EQUAL(SESS_TOOL, app.sessions[0].status);
+  TEST_ASSERT_EQUAL_STRING("Bash", app.sessions[0].tool);
+  post("/hooks", "post_tool_use_bash", "mac-a");
+  TEST_ASSERT_EQUAL(SESS_THINKING, app.sessions[0].status);
+  post("/hooks", "stop", "mac-a");
+  TEST_ASSERT_EQUAL(SESS_DONE, app.sessions[0].status);
+  post("/hooks", "session_end", "mac-a");
+  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
+}
+
+static void test_same_session_id_on_two_machines_is_two_sessions(void) {
+  post("/hooks", "session_start", "mac-a");
+  post("/hooks", "session_start", "mac-b");
+  post("/hooks", "session_start", NULL);  // no header → "local"
+  TEST_ASSERT_EQUAL_INT(3, app_session_count(&app));
+  int first = app.focus_session;
+  press(BTN_R1, 0);
+  TEST_ASSERT_NOT_EQUAL(first, app.focus_session);
+  press(BTN_R1, 0);
+  press(BTN_R1, 0);
+  TEST_ASSERT_EQUAL_INT(first, app.focus_session);  // wraps around
+}
+
+// ---------------------------------------------------------------- permission
+
+static void test_permission_is_parked_then_allowed_with_cross(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  TEST_ASSERT_NULL(reply_for(id));  // parked: no reply yet
+  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  TEST_ASSERT_EQUAL(SESS_NEEDS_YOU, app.sessions[0].status);
+  press(BTN_CROSS, 0);
+  fx_t* r = reply_for(id);
+  TEST_ASSERT_NOT_NULL(r);
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(r));
+  TEST_ASSERT_NULL(strstr(r->body, "updatedPermissions"));
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+}
+
+static void test_permission_deny_with_triangle(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_TRIANGLE, 0);
+  TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(id)));
+}
+
+static void test_permission_always_allow_with_r2_cross(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CROSS, BTN_R2);
+  fx_t* r = reply_for(id);
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(r));
+  TEST_ASSERT_NOT_NULL(strstr(r->body, "updatedPermissions"));
+}
+
+static void test_circle_backs_out_and_cross_reopens(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CIRCLE, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_NULL(reply_for(id));
+  press(BTN_CROSS, 0);  // reopen from home
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  press(BTN_CROSS, 0);  // allow
+  TEST_ASSERT_EQUAL_STRING("allow", behavior(reply_for(id)));
+}
+
+static void test_queue_of_prompts_across_machines(void) {
+  uint32_t a = post("/hooks/decide", "permission_request_bash", "mac-a");
+  uint32_t b = post("/hooks/decide", "permission_request_bash", "mac-b");
+  TEST_ASSERT_EQUAL_INT(2, app_pending_count(&app));
+  press(BTN_CROSS, 0);  // oldest first (mac-a)
+  TEST_ASSERT_NOT_NULL(reply_for(a));
+  TEST_ASSERT_NULL(reply_for(b));
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);  // next one opens automatically
+  press(BTN_TRIANGLE, 0);
+  TEST_ASSERT_EQUAL_STRING("deny", behavior(reply_for(b)));
+}
+
+static void test_timeout_answers_empty_so_terminal_asks(void) {
+  app.decide_timeout_ms = 5000;
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  now += 4999;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_NULL(reply_for(id));
+  now += 1;
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+}
+
+static void test_client_closed_clears_without_reply(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  app_on_request_closed(&app, id, now, &fx);
+  TEST_ASSERT_NULL(reply_for(id));
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+}
+
+static void test_session_end_releases_its_prompts(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  post("/hooks", "session_end", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+}
+
+// ---------------------------------------------------------------- AskUserQuestion
+
+static void test_question_picker_two_questions(void) {
+  uint32_t status = post("/hooks", "pre_tool_use_ask", "mac-a");  // status copy (matcher "*")
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(status)->body);
+  uint32_t id = post("/hooks/decide", "pre_tool_use_ask", "mac-a");
+  TEST_ASSERT_NULL(reply_for(id));
+  press(BTN_DOWN, 0);   // React -> Vue
+  press(BTN_CROSS, 0);  // single-select: choose + advance
+  press(BTN_CROSS, 0);  // q2 multi: toggle Tests
+  press(BTN_DOWN, 0);
+  press(BTN_DOWN, 0);
+  press(BTN_CROSS, 0);  // toggle CI
+  TEST_ASSERT_NULL(reply_for(id));
+  press(BTN_SQUARE, 0);  // send
+  fx_t* r = reply_for(id);
+  TEST_ASSERT_NOT_NULL(r);
+  cJSON* root = cJSON_Parse(r->body);
+  cJSON* ans = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(root, "hookSpecificOutput"), "updatedInput"), "answers");
+  TEST_ASSERT_EQUAL_STRING("Vue", cJSON_GetObjectItem(ans, "Which framework should the dashboard use?")->valuestring);
+  TEST_ASSERT_EQUAL_STRING("Tests, CI", cJSON_GetObjectItem(ans, "Which extras do you want?")->valuestring);
+  cJSON_Delete(root);
+}
+
+static void test_question_decline_with_triangle(void) {
+  uint32_t id = post("/hooks/decide", "pre_tool_use_ask", "mac-a");
+  press(BTN_TRIANGLE, 0);
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+}
+
+static void test_decide_endpoint_ignores_non_decisions(void) {
+  uint32_t id = post("/hooks/decide", "pre_tool_use_bash", "mac-a");
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+}
+
+// ---------------------------------------------------------------- router
+
+static void test_router_auth_and_errors(void) {
+  snprintf(app.token, sizeof(app.token), "s3cret");
+  uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
+  TEST_ASSERT_EQUAL_INT(200, reply_for(h)->status);  // health is public
+  uint32_t a = request("POST", "/hooks", "{}", NULL);
+  TEST_ASSERT_EQUAL_INT(401, reply_for(a)->status);
+  uint32_t b = request("POST", "/hooks", "garbage", "s3cret");
+  TEST_ASSERT_EQUAL_INT(400, reply_for(b)->status);
+  uint32_t c = request("GET", "/nope", NULL, "s3cret");
+  TEST_ASSERT_EQUAL_INT(404, reply_for(c)->status);
+  uint32_t d = request("POST", "/api/v1/input", "{\"button\":\"banana\"}", "s3cret");
+  TEST_ASSERT_EQUAL_INT(400, reply_for(d)->status);
+}
+
+static void test_router_input_and_state_and_screen(void) {
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-a");
+  uint32_t s = request("GET", "/api/v1/state", NULL, NULL);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(s)->body, "\"kind\":\"permission\""));
+  uint32_t i = request("POST", "/api/v1/input", "{\"button\":\"cross\",\"hold\":[\"r2\"]}", NULL);
+  TEST_ASSERT_EQUAL_INT(200, reply_for(i)->status);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "updatedPermissions"));  // R2 chord via API
+  uint32_t p = request("GET", "/api/v1/screen.ppm", NULL, NULL);
+  TEST_ASSERT_EQUAL_STRING("image/x-portable-pixmap", reply_for(p)->content_type);
+  TEST_ASSERT_EQUAL_MEMORY("P6\n64 32\n255\n", reply_for(p)->body, 13);
+}
+
+// ---------------------------------------------------------------- golden frames (time fixed at t=0 phase)
+
+static void render_golden(const char* name) {
+  fb_t fb;
+  app_render(&app, &fb, 0);
+  golden_check(&fb, name);
+}
+
+static void test_golden_views(void) {
+  render_golden("claude_empty");
+  post("/hooks", "session_start", "mac-a");
+  post("/hooks", "user_prompt_submit", "mac-a");
+  post("/hooks", "pre_tool_use_bash", "mac-a");
+  post("/hooks", "session_start", "mac-b");
+  render_golden("claude_home_tool");
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  render_golden("claude_permission");
+  post("/hooks/decide", "pre_tool_use_ask", "mac-b");
+  press(BTN_R1, 0);  // next prompt: the question
+  render_golden("claude_question");
+}
+
+int main(void) {
+  UNITY_BEGIN();
+  RUN_TEST(test_status_flow_replies_immediately);
+  RUN_TEST(test_same_session_id_on_two_machines_is_two_sessions);
+  RUN_TEST(test_permission_is_parked_then_allowed_with_cross);
+  RUN_TEST(test_permission_deny_with_triangle);
+  RUN_TEST(test_permission_always_allow_with_r2_cross);
+  RUN_TEST(test_circle_backs_out_and_cross_reopens);
+  RUN_TEST(test_queue_of_prompts_across_machines);
+  RUN_TEST(test_timeout_answers_empty_so_terminal_asks);
+  RUN_TEST(test_client_closed_clears_without_reply);
+  RUN_TEST(test_session_end_releases_its_prompts);
+  RUN_TEST(test_question_picker_two_questions);
+  RUN_TEST(test_question_decline_with_triangle);
+  RUN_TEST(test_decide_endpoint_ignores_non_decisions);
+  RUN_TEST(test_router_auth_and_errors);
+  RUN_TEST(test_router_input_and_state_and_screen);
+  RUN_TEST(test_golden_views);
+  return UNITY_END();
+}

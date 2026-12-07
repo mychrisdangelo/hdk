@@ -8,3 +8,4 @@ backups/
 logs/
 __pycache__/
 spikes/*/sdkconfig.old
+.DS_Store

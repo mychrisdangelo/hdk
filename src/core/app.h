@@ -1,0 +1,101 @@
+// App state + reducer. One owner (the app task / sim loop) calls app_* functions;
+// they never block and report side effects through fx_list_t for the shell to execute.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "core/hooks.h"
+#include "core/input.h"
+#include "core/ui/fb.h"
+
+#define APP_MAX_SESSIONS 12
+#define APP_MAX_PENDING 8
+#define APP_DEFAULT_DECIDE_TIMEOUT_MS 240000u  // < hook timeout (300s) so we always answer first
+
+typedef enum { SESS_IDLE, SESS_THINKING, SESS_TOOL, SESS_NEEDS_YOU, SESS_DONE } sess_status_t;
+
+typedef struct {
+  bool used;
+  char host[20];        // machine label (X-Tidbyt-Host header), "local" if absent
+  char id[48];          // Claude Code session_id
+  char project[24];     // basename(cwd)
+  sess_status_t status;
+  char tool[24];
+  char detail[160];     // what it's doing / last message
+  uint16_t subagents;
+  uint32_t created_ms, updated_ms;
+} session_t;
+
+typedef enum { PEND_PERMISSION, PEND_QUESTION } pend_kind_t;
+
+typedef struct {
+  bool used;
+  uint32_t req_id;      // HTTP request parked by the shell
+  int session;          // index into sessions
+  pend_kind_t kind;
+  char tool[24];
+  char detail[160];
+  char* tool_input_json;   // owned
+  char* suggestions_json;  // owned, may be NULL
+  int n_questions;
+  hook_question_t questions[HOOK_MAX_QUESTIONS];
+  uint8_t chosen[HOOK_MAX_QUESTIONS];  // bitmask of options per question
+  uint8_t q_index, cursor;             // UI progress through questions
+  uint32_t created_ms, deadline_ms;
+  uint32_t seq;                         // arrival order
+} pending_t;
+
+typedef enum { VIEW_HOME, VIEW_PROMPT } view_t;
+
+typedef struct {
+  session_t sessions[APP_MAX_SESSIONS];
+  pending_t pending[APP_MAX_PENDING];
+  view_t view;
+  int focus_session;   // -1 none
+  int focus_pending;   // valid when view == VIEW_PROMPT
+  uint32_t held;       // buttons currently held (for chords like R2+✕)
+  uint32_t seq;
+  uint32_t decide_timeout_ms;
+  uint32_t boot_ms;
+  char token[48];      // required X-Tidbyt-Token when non-empty
+  char transport[12];  // "sim" | "wifi" | "usb"
+  uint32_t lightbar;   // last lightbar colour sent (0xRRGGBB), to avoid resending
+} app_t;
+
+typedef enum { FX_REPLY, FX_PAD } fx_kind_t;
+typedef struct {
+  fx_kind_t kind;
+  // FX_REPLY
+  uint32_t req_id;
+  int status;
+  const char* content_type;
+  char* body;      // malloc'd; owned by the list — call fx_free() after executing effects
+  size_t body_len;
+  // FX_PAD
+  uint8_t r, g, b;
+  uint16_t rumble_ms;
+} fx_t;
+
+#define FX_MAX 16
+typedef struct {
+  fx_t v[FX_MAX];
+  int n;
+} fx_list_t;
+
+void app_init(app_t* app, uint32_t now_ms);
+// Hook from POST /hooks (decide=false: status only, replies {} immediately) or
+// POST /hooks/decide (decide=true: PermissionRequest / AskUserQuestion are parked).
+void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id, bool decide, uint32_t now_ms,
+                 fx_list_t* fx);
+// One button went down; `held` = all buttons held at that moment (for chords).
+void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now_ms, fx_list_t* fx);
+void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);
+// The HTTP client behind a parked request went away (e.g. answered in the terminal).
+void app_on_request_closed(app_t* app, uint32_t req_id, uint32_t now_ms, fx_list_t* fx);
+
+void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
+int app_session_count(const app_t* app);
+int app_pending_count(const app_t* app);
+const char* app_status_name(sess_status_t s);
+void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len);
+void fx_free(fx_list_t* fx);  // frees reply bodies and empties the list

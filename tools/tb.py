@@ -14,11 +14,12 @@ Usage:
   python3 tools/tb.py ip      [--seconds 20]
   python3 tools/tb.py backup
   python3 tools/tb.py restore --image backups/<file>.bin --yes
-  python3 tools/tb.py test    [unit|integration|device|all]
+  python3 tools/tb.py test    [unit|integration|e2e|device|all]   # e2e = real claude -p (spends tokens)
   python3 tools/tb.py sim
   python3 tools/tb.py screen  [--host IP | --serial] [--scale 10]  # live 64x32 frame -> logs/screen-*.png
   python3 tools/tb.py health  [--host IP | --serial]
   python3 tools/tb.py png     test/golden/*.ppm          # view golden frames as PNG
+  python3 tools/tb.py hooks   [--url U] [--host NAME] [--token]   # Claude Code hooks block
 
 Config: copy .env.example to .env (gitignored) for WiFi credentials etc.
 Override the serial port with TIDBYT_PORT=/dev/cu.xxx.
@@ -316,6 +317,8 @@ def cmd_test(a: argparse.Namespace) -> None:
             results["integration"] = "pass" if run([sys.executable, "-m", "pytest", "-q", str(itest)], check=False) == 0 else "FAIL"
         else:
             results["integration"] = "not yet set up (Phase 2: test/integration)"
+    if a.suite == "e2e":
+        results["e2e"] = "pass" if run([sys.executable, "-m", "pytest", "-q", str(ROOT / "test" / "e2e")], check=False) == 0 else "FAIL"
     if a.suite in ("device", "all") and a.suite == "device":
         results["device"] = "pass" if run(["pio", "test", "-e", DEFAULT_ENV, "--upload-port", find_port()], check=False) == 0 else "FAIL"
     for k, v in results.items():
@@ -323,14 +326,15 @@ def cmd_test(a: argparse.Namespace) -> None:
     sys.exit(1 if "FAIL" in results.values() else 0)
 
 
-def cmd_sim(_: argparse.Namespace) -> None:
-    sim = ROOT / ".pio" / "build" / "sim" / "program"
-    if "[env:sim]" not in (ROOT / "platformio.ini").read_text():
-        log.error("simulator not built yet (Phase 1 deliverable: [env:sim] in platformio.ini)")
-        sys.exit(2)
+def cmd_sim(a: argparse.Namespace) -> None:
+    """Build and run the simulator. Extra args pass through: --port --listen --token --timeout-ms --term"""
     run(["pio", "run", "-e", "sim"])
-    os.execv(str(sim), [str(sim)])
-
+    sim = ROOT / ".pio" / "build" / "sim" / "program"
+    LOG_DIR.mkdir(exist_ok=True)
+    args = [str(sim)] + a.sim_args
+    log.info("exec %s", " ".join(args))
+    os.chdir(ROOT)
+    os.execv(str(sim), args)
 
 def try_host(host: str | None) -> str | None:
     """Explicit --host, else mDNS; None if the device isn't reachable over the network."""
@@ -483,6 +487,41 @@ def cmd_health(a: argparse.Namespace) -> None:
     print(json.dumps(json.loads(line[len("HEALTH "):]), indent=2))
 
 
+STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SubagentStart", "SubagentStop"]
+TOOL_STATUS_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
+
+
+def hooks_config(base: str, host: str, token: bool, decide_timeout: int = 300) -> dict:
+    """Claude Code `hooks` block pointing at a Tidbyt (device, sim or USB bridge).
+
+    /hooks          status events, always answered immediately with {}
+    /hooks/decide   PermissionRequest + PreToolUse(AskUserQuestion): held until a button press
+    """
+    base = base.rstrip("/")
+
+    def h(path: str, timeout: int) -> dict:
+        d = {"type": "http", "url": base + path, "timeout": timeout, "headers": {"X-Tidbyt-Host": host}}
+        if token:
+            d["headers"]["X-Tidbyt-Token"] = "$TIDBYT_TOKEN"
+            d["allowedEnvVars"] = ["TIDBYT_TOKEN"]
+        return d
+
+    hooks: dict = {ev: [{"hooks": [h("/hooks", 5)]}] for ev in STATUS_EVENTS}
+    for ev in TOOL_STATUS_EVENTS:
+        hooks[ev] = [{"matcher": "*", "hooks": [h("/hooks", 5)]}]
+    hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [h("/hooks/decide", decide_timeout)]})
+    hooks["PermissionRequest"] = [{"matcher": "*", "hooks": [h("/hooks/decide", decide_timeout)]}]
+    hooks["SessionEnd"] = [{"hooks": [h("/hooks", 2)]}]
+    return {"hooks": hooks}
+
+
+def cmd_hooks(a: argparse.Namespace) -> None:
+    import json
+    cfg = hooks_config(a.url, a.host or socket.gethostname().split(".")[0], a.token)
+    log.info("hooks for %s (host label %s, token=%s)", a.url, a.host or socket.gethostname().split(".")[0], a.token)
+    print(json.dumps(cfg, indent=2))
+
+
 def main() -> None:
     setup_logging()
     p = argparse.ArgumentParser(prog="tb", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -500,12 +539,16 @@ def main() -> None:
     r = sub.add_parser("restore"); r.add_argument("--image", required=True)
     r.add_argument("--yes", action="store_true"); r.set_defaults(fn=cmd_restore)
     t = sub.add_parser("test"); t.add_argument("suite", nargs="?", default="all",
-                                               choices=["unit", "integration", "device", "all"]); t.set_defaults(fn=cmd_test)
-    sub.add_parser("sim").set_defaults(fn=cmd_sim)
+                                               choices=["unit", "integration", "e2e", "device", "all"]); t.set_defaults(fn=cmd_test)
+    si = sub.add_parser("sim"); si.add_argument("sim_args", nargs=argparse.REMAINDER); si.set_defaults(fn=cmd_sim)
     sc = sub.add_parser("screen"); sc.add_argument("--host"); sc.add_argument("--scale", type=int, default=10)
     sc.add_argument("--serial", action="store_true", help="force USB serial instead of HTTP"); sc.set_defaults(fn=cmd_screen)
     pn = sub.add_parser("png"); pn.add_argument("ppm", nargs="+"); pn.add_argument("--scale", type=int, default=10)
     pn.set_defaults(fn=cmd_png)
+    hk = sub.add_parser("hooks", help="print a Claude Code hooks block for a Tidbyt URL")
+    hk.add_argument("--url", default="http://127.0.0.1:8064"); hk.add_argument("--host")
+    hk.add_argument("--token", action="store_true", help="send X-Tidbyt-Token from $TIDBYT_TOKEN")
+    hk.set_defaults(fn=cmd_hooks)
     he = sub.add_parser("health"); he.add_argument("--host"); he.add_argument("--serial", action="store_true")
     he.set_defaults(fn=cmd_health)
     a = p.parse_args()

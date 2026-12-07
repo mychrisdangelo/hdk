@@ -1,0 +1,1 @@
+{"session_id":"abc12345-0000-4000-8000-000000000001","transcript_path":"/Users/me/.claude/projects/x/abc.jsonl","cwd":"/Users/me/Developer/hdk","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pio test -e native","description":"Run unit tests"},"tool_use_id":"toolu_01"}

@@ -166,8 +166,11 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 - [x] `[env:native]` + Unity + golden-frame harness (`test/golden.h`, `UPDATE_GOLDEN=1`, `tb.py png`) — platformio.ini split into `[esp32]` base + `native`
 - [x] `core/input.h` (hardware-neutral buttons), `core/ui/fb`, `core/log.h`, first view `view_diag_pad` (6 tests) — spike S1 renders through it
 - [ ] Pixel fonts (3×5 / 5×7) + sprites
-- [ ] Reducer skeleton + views: Boot, Network(IP+QR), Carousel (fake data)
-- [ ] Simulator: terminal render (half-block truecolor), `/api/v1/screen.png`, keyboard → buttons
+- [x] **Core app** (2026-12-06): `core/hooks` (cJSON parse + replies), `core/app` (sessions keyed host+session_id, parked requests, button grammar, timeouts, client-gone), `core/router` (HTTP API v1, token), `core/ui/text` (3×5 font, tickers, glyphs), `core/ui/view_claude` (home carousel, permission, question) — 30 unit tests incl. 6 goldens
+- [x] **Simulator** `src/host/sim_main.c`: poll()-based HTTP server (parked conns), `--term` half-block screen + keyboard, `--record` hook capture; `tb.py sim|screen|hooks`
+- [x] **Integration** (pytest vs sim): 12 tests (parking, multi-machine queue, AskUserQuestion, timeout, hangup, 600KB payload, token, real-recording replay)
+- [x] **E2E** `tb.py test e2e`: real `claude -p` + http hooks → sim → ✕ allows / △ denies a Bash call (2 tests, ~9s)
+- [ ] Views: Boot, Network(IP+QR)
 - [ ] sdkconfig: enable PSRAM; mDNS `claude-tidbyt.local`
 - [ ] **First flash:** boots our UI, joins WiFi, shows IP; `tb.py ip` finds it
 
@@ -185,9 +188,10 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 Priority: USB tether is the primary transport (works at work behind VPN *and* at home); WiFi/LAN is the secondary transport for wall-power use. Same API on both.
 - [ ] **(first)** Serial transport on device (framed REQ/RES over UART, coexisting with logs) + `tools/bridge.py` (stdlib-only, localhost:8064 ↔ serial, launchd agent)
 - [ ] Integration tests run the same contract suite against sim, device-over-WiFi and device-over-bridge
-- [ ] `core/router` + `core/hooks` (cJSON) + token check; platform http adapter
-- [ ] `tb.py record` / fixture capture of **real** hook payloads → `test/fixtures/`
-- [ ] Contract tests (pytest vs sim): every event → expected state
+- [x] `core/router` + `core/hooks` (cJSON) + token check — done in core; device http adapter still to do
+- [x] Fixture capture of **real** hook payloads (`sim --record`) → `test/fixtures/real/cc-2.1.337-print/`
+- [x] Contract tests (pytest vs sim)
+- [ ] Device http adapter (esp_http_server async handlers for parked requests)
 - [ ] `/connect.md`, `/api/v1/hooks.json`, `/api/v1/pair` (approve on device, per-machine tokens in NVS)
 - [ ] `tidbyt-connect` skill = thin wrapper over `/connect.md`; real sessions appear on the device
 - [ ] mDNS service `_claude-tidbyt._tcp` with TXT `version`, `api=v1`
@@ -199,10 +203,10 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 
 ### Phase 4 — Decisions from the couch
 - [ ] Parked requests (async httpd) + device timeout → fallback
-- [ ] PermissionRequest allow / deny / always-allow
-- [ ] AskUserQuestion picker (single + multi-select)
-- [ ] Handle "answered in terminal first" (connection closed) → clear prompt
-- [ ] E2E: `claude -p` against sim, pytest presses ✕, assert tool ran
+- [x] PermissionRequest allow / deny / always-allow (core + sim + e2e)
+- [x] AskUserQuestion picker (single + multi-select) — core + sim; **e2e with real Claude Code still TODO** (needs interactive session; `-p` may not offer AskUserQuestion)
+- [x] "Answered elsewhere" (connection closed) → prompt cleared (sim); verify real Claude Code closes the hook connection
+- [x] E2E: `claude -p` against sim, ✕ allows / △ denies
 
 ### Phase 5 — Couch mode & polish
 - [ ] Opt-in Stop-hook "continue" + quick replies ("go on", "run the tests", "commit")
@@ -277,3 +281,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — DualSense paired (auto-connect, no picker): BT Classic HID works, 392Hz reports, max gap 19ms without WiFi. Work constraint (VPN, no device WiFi) → added **USB tether** transport via a localhost bridge; LAN mode stays for home.
 - **2026-12-06** — Started Phase 1 early: `src/core/` exists; controller visualiser promoted to Diagnostics → Controller (`core/ui/view_diag_pad`), 6 native tests incl. 2 goldens; spike renders through core. Priority clarified: USB tether before WiFi. Added F3 app suite (Claude / Diagnostics / original Arcade).
 - **2026-12-06** — North star set: multi-session, multi-computer Claude Code control is the priority; apps parked. Multi-computer needs network reach → device WiFi (home) or bridge LAN relay (work).
+- **2026-12-06** — Steps 1–3 done: core app + router + views, simulator, 30 unit / 12 integration / 2 e2e tests green. Real Claude Code (2.1.337, `-p`) drove the sim: PermissionRequest parked → ✕ via API → tool ran. Learnings: hooks split into `/hooks` (status, instant `{}`) and `/hooks/decide` (parks) so the `*` and `AskUserQuestion` PreToolUse matchers never collide; `-p` sessions send no SessionStart (core auto-creates sessions); real payloads also carry `prompt_id`, `effort`, `duration_ms`, `background_tasks`. Env note: `/usr/local/bin/claude` is a stale broken npm global; tests prefer `~/.claude/local/claude`.

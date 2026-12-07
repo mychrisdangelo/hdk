@@ -1,0 +1,163 @@
+#include "core/router.h"
+
+#include <cJSON.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "core/ui/fb.h"
+
+static const char* TAG = "router";
+
+static const struct {
+  const char* name;
+  uint32_t bit;
+} BUTTONS[] = {
+    {"up", BTN_UP},       {"down", BTN_DOWN},       {"left", BTN_LEFT},     {"right", BTN_RIGHT},
+    {"cross", BTN_CROSS}, {"circle", BTN_CIRCLE},   {"square", BTN_SQUARE}, {"triangle", BTN_TRIANGLE},
+    {"l1", BTN_L1},       {"r1", BTN_R1},           {"l2", BTN_L2},         {"r2", BTN_R2},
+    {"l3", BTN_L3},       {"r3", BTN_R3},           {"create", BTN_CREATE}, {"options", BTN_OPTIONS},
+    {"ps", BTN_PS},       {"mute", BTN_MUTE},
+};
+
+uint32_t router_button_from_name(const char* name) {
+  if (!name) return 0;
+  for (size_t i = 0; i < sizeof(BUTTONS) / sizeof(BUTTONS[0]); i++)
+    if (!strcmp(BUTTONS[i].name, name)) return BUTTONS[i].bit;
+  return 0;
+}
+
+static char* dup_str(const char* s) {
+  size_t n = strlen(s) + 1;
+  char* p = malloc(n);
+  if (p) memcpy(p, s, n);
+  return p;
+}
+
+static void reply_json(fx_list_t* fx, uint32_t id, int status, char* body) {
+  fx_push_reply(fx, id, status, "application/json", body, body ? strlen(body) : 0);
+}
+
+static void reply_error(fx_list_t* fx, uint32_t id, int status, const char* msg) {
+  char buf[160];
+  snprintf(buf, sizeof(buf), "{\"error\":\"%s\"}", msg);
+  LOG_W(TAG, "req %u -> %d %s", (unsigned)id, status, msg);
+  reply_json(fx, id, status, dup_str(buf));
+}
+
+static char* health_json(const app_t* app, uint32_t now) {
+  char buf[256];
+  snprintf(buf, sizeof(buf),
+           "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"transport\":\"%s\",\"uptime_ms\":%u,"
+           "\"sessions\":%d,\"pending\":%d,\"auth\":%s}",
+           app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
+           app->token[0] ? "true" : "false");
+  return dup_str(buf);
+}
+
+static char* state_json(const app_t* app) {
+  cJSON* root = cJSON_CreateObject();
+  cJSON_AddStringToObject(root, "view", app->view == VIEW_PROMPT ? "prompt" : "home");
+  cJSON* ss = cJSON_AddArrayToObject(root, "sessions");
+  for (int i = 0; i < APP_MAX_SESSIONS; i++) {
+    const session_t* s = &app->sessions[i];
+    if (!s->used) continue;
+    cJSON* o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "slot", i);
+    cJSON_AddStringToObject(o, "host", s->host);
+    cJSON_AddStringToObject(o, "session_id", s->id);
+    cJSON_AddStringToObject(o, "project", s->project);
+    cJSON_AddStringToObject(o, "status", app_status_name(s->status));
+    cJSON_AddStringToObject(o, "tool", s->tool);
+    cJSON_AddStringToObject(o, "detail", s->detail);
+    cJSON_AddNumberToObject(o, "subagents", s->subagents);
+    cJSON_AddBoolToObject(o, "focused", i == app->focus_session);
+    cJSON_AddItemToArray(ss, o);
+  }
+  cJSON* ps = cJSON_AddArrayToObject(root, "pending");
+  for (int i = 0; i < APP_MAX_PENDING; i++) {
+    const pending_t* p = &app->pending[i];
+    if (!p->used) continue;
+    cJSON* o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "seq", p->seq);
+    cJSON_AddNumberToObject(o, "req_id", p->req_id);
+    cJSON_AddStringToObject(o, "kind", p->kind == PEND_PERMISSION ? "permission" : "question");
+    cJSON_AddStringToObject(o, "host", app->sessions[p->session].host);
+    cJSON_AddStringToObject(o, "session_id", app->sessions[p->session].id);
+    cJSON_AddStringToObject(o, "tool", p->tool);
+    cJSON_AddStringToObject(o, "detail", p->detail);
+    cJSON_AddNumberToObject(o, "question", p->q_index);
+    cJSON_AddNumberToObject(o, "cursor", p->cursor);
+    cJSON_AddBoolToObject(o, "focused", app->view == VIEW_PROMPT && i == app->focus_pending);
+    cJSON_AddItemToArray(ps, o);
+  }
+  char* s = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  return s;
+}
+
+static void handle_hook(app_t* app, const http_req_t* req, bool decide, uint32_t now, fx_list_t* fx) {
+  hook_t h;
+  const char* err = NULL;
+  if (hook_parse(req->body, req->body_len, &h, &err)) {
+    reply_error(fx, req->req_id, 400, err);
+    return;
+  }
+  app_on_hook(app, &h, req->host, req->req_id, decide, now, fx);
+  hook_free(&h);
+}
+
+static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
+  cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+  const cJSON* b = cJSON_GetObjectItemCaseSensitive(root, "button");
+  uint32_t bit = router_button_from_name(cJSON_IsString(b) ? b->valuestring : NULL);
+  uint32_t held = bit;
+  const cJSON* h;
+  cJSON_ArrayForEach(h, cJSON_GetObjectItemCaseSensitive(root, "hold")) {
+    if (cJSON_IsString(h)) held |= router_button_from_name(h->valuestring);
+  }
+  cJSON_Delete(root);
+  if (!bit) {
+    reply_error(fx, req->req_id, 400, "unknown or missing button");
+    return;
+  }
+  app_on_press(app, (button_t)bit, held, now, fx);
+  app->held = 0;  // injected presses are momentary
+  reply_json(fx, req->req_id, 200, dup_str("{\"ok\":true}"));
+}
+
+static void handle_screen(const app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
+  fb_t* fb = malloc(sizeof(fb_t));
+  uint8_t* out = malloc(FB_BYTES + 32);
+  if (!fb || !out) {
+    free(fb);
+    free(out);
+    reply_error(fx, req->req_id, 500, "out of memory");
+    return;
+  }
+  app_render(app, fb, now);
+  size_t n = fb_to_ppm(fb, out, FB_BYTES + 32);
+  free(fb);
+  fx_push_reply(fx, req->req_id, 200, "image/x-portable-pixmap", (char*)out, n);
+}
+
+void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
+  const bool get = !strcmp(req->method, "GET"), post = !strcmp(req->method, "POST");
+  LOG_I(TAG, "req %u %s %s (%u bytes) host=%s", (unsigned)req->req_id, req->method, req->path,
+        (unsigned)req->body_len, req->host ? req->host : "-");
+  if (get && !strcmp(req->path, "/api/v1/health")) {
+    reply_json(fx, req->req_id, 200, health_json(app, now));
+    return;
+  }
+  if (app->token[0] && (!req->token || strcmp(req->token, app->token))) {
+    reply_error(fx, req->req_id, 401, "unauthorized");
+    return;
+  }
+  if (post && !strcmp(req->path, "/hooks")) handle_hook(app, req, false, now, fx);
+  else if (post && !strcmp(req->path, "/hooks/decide")) handle_hook(app, req, true, now, fx);
+  else if (post && !strcmp(req->path, "/api/v1/input")) handle_input(app, req, now, fx);
+  else if (get && !strcmp(req->path, "/api/v1/state")) reply_json(fx, req->req_id, 200, state_json(app));
+  else if (get && !strcmp(req->path, "/api/v1/screen.ppm")) handle_screen(app, req, now, fx);
+  else reply_error(fx, req->req_id, 404, "not found");
+}
