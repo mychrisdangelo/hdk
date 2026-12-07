@@ -42,7 +42,8 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 **Connecting**
 - ✅ USB tether (works behind VPN), bridge, `tb.py connect / disconnect / where`.
 - ❌ Bridge starts at login (launchd): dropped by rule, no software installed on the Mac. Instead: device WiFi so it's a network service.
-- 📌 Other computers: bridge `--relay` on the LAN (with a token) at work; device WiFi + mDNS at home; on-screen pairing.
+- 🔨 Device WiFi + mDNS (`claude-tidbyt.local`), token-gated, `tb.py connect --url http://claude-tidbyt.local`: built and tested on the simulator; first device run waits for `.env`. Next: on-screen pairing (§4b).
+- 📌 Other computers at work: bridge `--relay` on the LAN (with a token).
 - 📌 Verify: does the terminal show its own prompt while the Tidbyt is holding one?
 
 **Platform ideas**
@@ -235,7 +236,7 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 - [x] Skills: build, flash, debug, ip, test, sim, restore, connect, docs
 - [x] planning.md, docs/architecture.html, docs/presentation.html
 - [x] Decide language & testing (§3) → C17 core + Unity/native + pytest/sim + device smoke
-- [ ] Put WiFi creds in `.env`
+- [ ] Put WiFi creds in `.env` (**user**: `cp .env.example .env`, fill `TIDBYT_WIFI_SSID` + `TIDBYT_WIFI_PASSWORD`)
 
 ### Phase 1 — Pixel core, simulator, first flash
 - [ ] Restructure `src/` → `core/` + `platform/esp32/` + `platform/host/`; `main.c` is wiring only
@@ -248,8 +249,8 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 - [x] **Simulator** `src/host/sim_main.c`: poll()-based HTTP server (parked conns), `--term` half-block screen + keyboard, `--record` hook capture; `tb.py sim|screen|hooks`
 - [x] **Integration** (pytest vs sim): 12 tests (parking, multi-machine queue, AskUserQuestion, timeout, hangup, 600KB payload, token, real-recording replay)
 - [x] **E2E** `tb.py test e2e`: real `claude -p` + http hooks → sim → ✕ allows / △ denies a Bash call (2 tests, ~9s)
-- [ ] Views: Boot, Network(IP+QR)
-- [ ] sdkconfig: enable PSRAM; mDNS `claude-tidbyt.local`
+- [x] IP on the idle/boot screen + Home → network row (2 goldens) · [ ] QR
+- [x] sdkconfig: PSRAM; mDNS `claude-tidbyt.local` (espressif/mdns from the registry)
 - [ ] **First flash:** boots our UI, joins WiFi, shows IP; `tb.py ip` finds it
 
 ### Spike S1 — biggest risk first: DualSense + WiFi + HUB75 on Gen1  (branch `spike/s1-bluepad32`)
@@ -257,7 +258,7 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 - [x] **See the device:** `tb.py screen` grabs the pixel-exact framebuffer (HTTP `/api/v1/screen.ppm` or serial console `screen`), `tb.py health` reads live metrics; skill `tidbyt-screen`. Serial attach no longer resets the board (DTR+RTS asserted before open).
 - [x] Boot: display ~63fps + BTstack scanning stable for minutes; internal heap 170K→118K (display)→85K (BT, before WiFi), no leak; CPU fixed to 240MHz (IDF default was 160)
 - [ ] Pair DualSense; measure report rate / max gap / edge→frame latency
-- [ ] **(critical for multi-computer at home)** With WiFi (`.env`): HTTP RTT under BT load, heap after WiFi
+- [ ] **(critical for multi-computer at home)** With WiFi (`.env`): HTTP RTT under BT load, heap after WiFi, pad Hz/max gap with WiFi on (health now reports `pad_hz`, `pad_gap_ms`, `heap_internal`; boot logs `heap @after-wifi/@after-http`)
 - [x] Isolated PIO project `spikes/s1-bluepad32/` (own sdkconfig: PSRAM on, BT controller-only BTDM, coex) reusing `src/display.cpp` + `lib/HUB75`; builds (1305 KiB)
 - [ ] Measure: input latency, heap (internal vs PSRAM), display flicker, HTTP latency under BT load
 - [ ] Go/no-go; fallback = BLE controller (8BitDo etc.) or controller-on-Mac relay
@@ -266,17 +267,17 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 Priority: USB tether is the primary transport (works at work behind VPN *and* at home); WiFi/LAN is the secondary transport for wall-power use. Same API on both.
 - [x] **USB tether** (2026-12-06): `core/tether` codec (CRC32, line-framed, 12 unit tests) · device `platform/esp32/tether_uart.c` · `tools/bridge.py` (localhost:8064 ↔ serial; offline → `{}`; hang-up → cancel; reboot → release; trims >1KB strings; tees `logs/device.log`) · `tb.py bridge`, `tb.py screen|health` auto-use the bridge or talk tether directly · skill `tidbyt-bridge`
 - [x] ~~launchd agent for the bridge~~ dropped: rule, nothing installed on the Mac
-- [ ] Device WiFi + HTTP server + mDNS (`claude-tidbyt.local`): the product path; connect skill = discover + write hooks
+- [x] Device WiFi + HTTP server + mDNS (`claude-tidbyt.local`): `net.c`, `http_wifi.c`; `tb.py connect --url http://claude-tidbyt.local` = discover + token check + write hooks (built + sim-tested; **device run pending `.env`**)
 - [x] Same contract suite runs against sim, bridge→pty→sim (with log noise), and the **real Tidbyt over USB** (`TIDBYT_URL=http://127.0.0.1:8064`); device-over-WiFi still to do
 - [x] Real `claude -p` → bridge → USB → Tidbyt: ✕ allow / △ deny (e2e)
 - [ ] DualSense press on real hardware drives a real prompt (needs the user's hands)
 - [x] `core/router` + `core/hooks` (cJSON) + token check — done in core; device http adapter still to do
 - [x] Fixture capture of **real** hook payloads (`sim --record`) → `test/fixtures/real/cc-2.1.337-print/`
 - [x] Contract tests (pytest vs sim)
-- [ ] Device http adapter (esp_http_server async handlers for parked requests)
+- [x] Device http adapter (esp_http_server async handlers for parked requests; replies + hang-ups on the httpd task)
 - [ ] `/connect.md`, `/api/v1/hooks.json`, `/api/v1/pair` (approve on device, per-machine tokens in NVS)
 - [ ] `tidbyt-connect` skill = thin wrapper over `/connect.md`; real sessions appear on the device
-- [ ] mDNS service `_claude-tidbyt._tcp` with TXT `version`, `api=v1`
+- [x] mDNS service `_claude-tidbyt._tcp` with TXT `version`, `api=v1`, `hooks=/hooks`
 
 ### Phase 3 — Controller in the app
 - [x] gamepad adapter → button events (`platform/esp32/pad.c`, one controller at a time); Bluepad32 remembers pairings in NVS
@@ -285,7 +286,7 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 - [ ] Carousel navigation, details view
 
 ### Phase 4 — Decisions from the couch
-- [ ] Parked requests (async httpd) + device timeout → fallback
+- [x] Parked requests (async httpd) + device timeout → fallback (sim-tested; device over WiFi pending)
 - [x] PermissionRequest allow / deny / always-allow (core + sim + e2e)
 - [x] AskUserQuestion picker (single + multi-select) — core + sim; **e2e with real Claude Code still TODO** (needs interactive session; `-p` may not offer AskUserQuestion)
 - [x] "Answered elsewhere" (connection closed) → prompt cleared (sim); verify real Claude Code closes the hook connection
@@ -305,12 +306,15 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 | Internal RAM: HUB75 DMA + BT controller + WiFi | Enable PSRAM; put app/fonts/JSON in PSRAM; heap logging |
 | BTstack (under Bluepad32) is free for non-commercial use only | Fine for a personal project; note if that ever changes |
 | What happens to a held hook when the user answers in the terminal? | Test in Phase 4; expect connection close → clear |
-| `esp_http_server` handler blocks other requests | async handlers + worker pool; integration test with 2 concurrent sessions |
+| `esp_http_server` handler blocks other requests | ✅ every request async (`httpd_req_async_handler_begin`), replies via `httpd_queue_work`, hang-ups via `close_fn`; integration test with 2 parked sessions (sim). Device run pending |
+| Big hook bodies (Write/Edit carry whole files) exhaust RAM | body → PSRAM in chunks, `core/jsontrim` cuts long strings (AskUserQuestion verbatim), cJSON allocates in PSRAM, >1MB → 413 |
+| mDNS blocked (client isolation, mesh routers) | IP on the idle screen + Home; `tb.py connect --pin-ip` (with a DHCP reservation) |
+| Shared WiFi token until pairing lands | baked from `$TIDBYT_TOKEN`/`.device-token`; no token → WiFi locked to health; replaced by per-machine tokens in §4b |
 | Security on LAN (hook payloads contain commands, paths) | See **§4b Security model**: on-screen pairing code → per-machine token; `/input` off in production; plaintext HTTP accepted for home v1, TLS pinning later |
 | Stop-hook "continue" could surprise people | Opt-in per session, clearly shown on screen |
 | PlatformIO's bundled `cmake` is **x86-only** (runs under Rosetta → macOS "Intel-based apps" warning; breaks when Rosetta is removed). Python itself is universal/arm64 and fine | Phase 1: pin an arm64 `tool-cmake` via `platform_packages` / move to a newer espressif32 platform; `tb.py doctor` checks arch |
 | Instructions served by `/connect.md` are executed by Claude | LAN-only, Claude always shows the settings diff before writing; device text is short and static |
-| Existing `src/wifi.c` logs the WiFi **password** in plain text and gives up after N retries | Replace in Phase 1 (spike `net.c` already reconnects forever, never logs secrets) |
+| Existing `src/wifi.c` logs the WiFi **password** in plain text and gives up after N retries | ✅ replaced: `platform/esp32/net.c` reconnects forever (1→30s backoff), never logs secrets; creds reach the compiler as octal escapes |
 | `sdkconfig` churn between envs | Keep `sdkconfig.defaults` diffs small and documented here |
 
 ## 6b. Future features (parking lot)
@@ -358,7 +362,7 @@ The device is a small console with apps, launched from a home menu (PS button):
 | find the device | tidbyt-ip | `python3 tools/tb.py ip` |
 | run tests | tidbyt-test | `python3 tools/tb.py test [unit|integration|device]` |
 | run without hardware | tidbyt-sim | `python3 tools/tb.py sim` |
-| connect a Claude Code install | tidbyt-connect | (Phase 2) |
+| connect a Claude Code install | tidbyt-connect | `python3 tools/tb.py connect --url http://claude-tidbyt.local` (diff) then `--yes` |
 | go back to stock | tidbyt-restore | `python3 tools/tb.py restore --image backups/stock-gen1-v31953-20261206.bin --yes` |
 | update plan + docs | tidbyt-docs | — |
 
@@ -379,3 +383,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — RULE (user): nothing installed or left running on the Mac. The Tidbyt is a network service; a skill tells Claude how to connect (hooks in settings), that's all. Login-agent idea dropped (never installed). USB bridge demoted to a dev/debug tool run inside a session; port commands stop it. Next: device WiFi + HTTP server + mDNS so the product needs no Mac software.
 - **2026-12-06** — Pencilled in the security model (§4b): computers pair by typing the code shown on the Tidbyt into Claude → per-machine token; token gates everything but pairing/setup; `/input` off in production; plaintext HTTP accepted for home v1 with TLS pinning as the upgrade path.
 - **2026-12-06** — User approved the F4 idea "one DualSense, several Tidbyts" (the Tidbyt holding the controller relays presses to other Tidbyts over WiFi; DEVICES menu; device-to-device pairing token), then parked it: not for a while. Recorded in §0b/§6b only, no tasks.
+- **2026-12-06** — **WiFi transport (phase A) built**, sim-verified; device run blocked (no `.env`; also the Mac's CP2102N port refused `tcsetattr` → needs a replug). `net.c` (STA, backoff reconnect, mDNS `claude-tidbyt.local` + `_claude-tidbyt._tcp`), `http_wifi.c` (async esp_http_server: parked decisions never block; replies + hang-ups both on the httpd task; PSRAM bodies, trimming, 413 >1MB), router auth by link (USB trusted, WiFi needs `X-Tidbyt-Token`, minimal health otherwise), IP on the idle screen + Home network row, `tb.py connect --url http://claude-tidbyt.local` (discover → token check → literal-token hooks, diff redacted). Tests: 61 unit, 63 integration (+ new `wifi` param; 15 network-only cases skip on direct/tether), real `claude -p` e2e through the sim in WiFi mode. Learned: IDF 5.x dropped mDNS from core (registry component); httpd still selects async sockets, so a hang-up reaches `close_fn` — the clean hook for "answered in the terminal".

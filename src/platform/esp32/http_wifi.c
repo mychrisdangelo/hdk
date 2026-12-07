@@ -193,11 +193,13 @@ static esp_err_t on_request(httpd_req_t* req) {
   if (body_len > HTTP_MAX_BODY) {  // drain it (so the client sees our answer, not a reset), then 413
     s_stats.too_large++;
     ESP_LOGW(TAG, "%s %s: body %u > %u bytes → 413", method, path, (unsigned)body_len, (unsigned)HTTP_MAX_BODY);
-    char* sink = malloc(RECV_CHUNK);
+    // Up to 4x the cap is drained (a few seconds on WiFi); anything bigger, or a stalled sender, is cut off.
+    char* sink = body_len <= 4 * HTTP_MAX_BODY ? malloc(RECV_CHUNK) : NULL;
     size_t left = body_len;
+    int timeouts = 0;
     while (sink && left) {
       int n = httpd_req_recv(req, sink, left < RECV_CHUNK ? left : RECV_CHUNK);
-      if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+      if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;
       if (n <= 0) break;
       left -= (size_t)n;
     }

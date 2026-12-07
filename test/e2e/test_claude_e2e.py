@@ -31,7 +31,7 @@ def workdir(tmp_path):
 
 def run_claude(sim, workdir: Path, prompt: str, extra: tuple = ()) -> subprocess.Popen:
     settings = workdir / "settings.json"
-    settings.write_text(json.dumps(hooks_config(sim.base, "e2e-mac", token=False)))
+    settings.write_text(json.dumps(hooks_config(sim.base, "e2e-mac", token=sim.token or False)))
     return subprocess.Popen(
         [CLAUDE, "-p", prompt, "--settings", str(settings), "--permission-mode", "default", "--model", MODEL,
          "--output-format", "json", *extra],

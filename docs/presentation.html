@@ -118,7 +118,7 @@
       <li>The TV shows <code>PAIR MACBOOK?</code> → press <span class="x">✕</span></li>
       <li>Claude shows the settings diff and installs the hooks</li>
     </ol>
-    <div class="card"><p class="mono" style="font-size:16px;margin:0">The device describes itself:<br><br>mDNS <span style="color:var(--orange)">claude-tidbyt.local</span><br>GET /connect.md<br>POST /api/v1/pair → ✕ → token<br><br><span class="dim">Nothing to install on the Mac.</span></p></div>
+    <div class="card"><p class="mono" style="font-size:16px;margin:0">The device describes itself:<br><br>mDNS <span style="color:var(--orange)">claude-tidbyt.local</span><br>GET /connect.md<br>POST /api/v1/pair → ✕ → token<br><br><span class="dim">Nothing to install on the Mac.</span><br><span class="dim">Today: <code>tb.py connect --url http://claude-tidbyt.local</code> (shared token; pairing next).</span></p></div>
   </div>
 </section>
 
@@ -225,13 +225,26 @@
 </section>
 
 <section class="slide">
+  <div class="kicker">deep dive · 6b</div>
+  <h2>WiFi: the Tidbyt as a network service</h2>
+  <table>
+    <tr><td>Why</td><td>The product: USB only for power, hooks go straight to <code>http://claude-tidbyt.local/hooks</code>. Nothing on the Mac</td></tr>
+    <tr><td>Same shell</td><td><code>http_wifi.c</code> registers as <code>TRANSPORT_WIFI</code> next to the USB tether. Same router, reducer and tests</td></tr>
+    <tr><td>Parking</td><td>Every request is an async httpd request: the handler returns, other sockets keep flowing. Replies and hang-ups are both handled on the httpd task, so they can't race</td></tr>
+    <tr><td>Big hooks</td><td>Body → PSRAM in 4KB chunks; long strings trimmed like the bridge (<code>AskUserQuestion</code> verbatim); &gt;1MB → 413</td></tr>
+    <tr><td>Trust</td><td>USB = trusted (physical access). WiFi needs <code>X-Tidbyt-Token</code> for everything but a minimal health; no token → 401 at once, never parked or shown</td></tr>
+    <tr><td>Find it</td><td>mDNS <code>claude-tidbyt.local</code> + <code>_claude-tidbyt._tcp</code>; IP on the idle screen and in Home</td></tr>
+  </table>
+</section>
+
+<section class="slide">
   <div class="kicker">deep dive · 7</div>
   <h2>Testing pyramid</h2>
   <table>
     <tr><th>layer</th><th>tool</th><th>proves</th></tr>
     <tr><td>Unit</td><td>Unity · <code>pio test -e native</code></td><td>reducer, parsing, reply JSON, input</td></tr>
     <tr><td>Golden frames</td><td>PPM snapshots</td><td>every screen, pixel-exact (on hardware too, via <code>/screen.ppm</code>)</td></tr>
-    <tr><td>Integration</td><td>pytest → simulator</td><td>real recorded hook payloads, parking, timeouts</td></tr>
+    <tr><td>Integration</td><td>pytest → simulator (direct · tether · wifi) and the device</td><td>real recorded hook payloads, parking, timeouts, token gating, 413</td></tr>
     <tr><td>End-to-end</td><td><code>claude -p</code> → sim</td><td>Claude Code obeys our answers</td></tr>
     <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + pytest</td><td>boot, heap, radio coexistence</td></tr>
   </table>
@@ -261,7 +274,7 @@ tidbyt-docs     plan + these docs</pre>
     <tr><td class="mono">0 ✓</td><td>Foundation: recon, backup, tb.py, skills, docs</td></tr>
     <tr><td class="mono">1</td><td>Pixel core + simulator + first flash (IP on screen)</td></tr>
     <tr><td class="mono">S1</td><td>Spike: DualSense + WiFi + display together</td></tr>
-    <tr><td class="mono">2</td><td>HTTP + hooks, live status, zero-setup connect</td></tr>
+    <tr><td class="mono">2</td><td>HTTP + hooks, live status, USB tether ✓, WiFi + mDNS ✓ (device run waits for .env), pairing next</td></tr>
     <tr><td class="mono">3</td><td>Controller in the app: pairing, navigation, lightbar</td></tr>
     <tr><td class="mono">4</td><td>Decisions from the couch: allow / deny / pick</td></tr>
     <tr><td class="mono">5</td><td>Couch mode, polish, OTA, provisioning</td></tr>
@@ -329,6 +342,12 @@ tidbyt-docs     plan + these docs</pre>
     { q: "Claude Code is waiting on a parked permission, and you unplug the Tidbyt. What happens?",
       o: ["Claude Code hangs until its 300s hook timeout", "The bridge sees the link drop, answers {} at once, and Claude Code shows its normal prompt", "The tool is auto-denied", "The bridge queues it until the Tidbyt returns"],
       a: 1, why: "Prime directive: never get in the way. Losing the link (or a new HELLO boot id) releases every waiting hook with {}." },
+    { q: "A machine on your WiFi sends a PermissionRequest without the X-Tidbyt-Token header. What happens?",
+      o: ["It is parked like any other prompt, so you can deny it", "401 at once: never parked, never shown, and Claude Code falls back to its terminal prompt", "The device shows PAIR <HOST>? and waits", "It is accepted, because hooks are read-only"],
+      a: 1, why: "Over WiFi (untrusted) everything except a minimal health needs the token. The USB tether is trusted, since physical access already beats any token." },
+    { q: "Two Claude sessions each have a permission parked on the Tidbyt over WiFi. Why can a third session's status hooks still get through?",
+      o: ["esp_http_server starts one task per request", "Each request becomes an async httpd request, so the handler returns at once and the server keeps serving other sockets; the answer is sent later on the httpd task", "Status hooks go over UDP", "The second prompt is rejected with 503"],
+      a: 1, why: "httpd_req_async_handler_begin detaches the request. Replies are queued back onto the httpd task (httpd_queue_work), and a hang-up shows up there as close_fn." },
   ];
   const host = document.getElementById("quiz-slides");
   let score = 0, answered = 0;

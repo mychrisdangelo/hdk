@@ -4,7 +4,7 @@ description: See exactly what is on the Tidbyt's 64x32 LED screen right now (pix
 ---
 # See the screen
 
-1. `python3 tools/tb.py screen` — tries HTTP (`/api/v1/screen.ppm` via mDNS or `--host <ip>`), falls back to the USB serial console command `screen`. Force USB with `--serial`.
+1. `python3 tools/tb.py screen` — tries HTTP (the USB bridge, else `claude-tidbyt.local`, or `--host <ip|name>`; sends the device token, which WiFi requires), falls back to the USB tether. Force USB with `--serial`.
 2. It prints the PNG path (`logs/screen-*.png`, 10× scale). **Read that PNG** to actually look at it.
 3. Live state: `python3 tools/tb.py health [--serial]` (heap, WiFi, pad, report rate, latency, frames).
 
