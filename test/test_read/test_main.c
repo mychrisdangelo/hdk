@@ -1,10 +1,12 @@
 // READ view (△ on a session's screen): what a session last said — your prompt, Claude's narration between tool
 // calls (our PreToolUse hook command's "tidbyt_say"), its final message (Stop) — cleaned for the panel font and
-// shown in big letters, scrolling. Cleaning, the said / stale-text rules, the buttons, timing, and goldens.
+// shown as a teleprompter: word-wrapped rows scrolling up. Cleaning, the said / stale-text rules, the buttons, timing, and goldens.
 #include "../harness.h"
 #include "core/api_json.h"
 #include "core/app_internal.h"
 #include "core/claude/said.h"
+#include "core/ui/text.h"
+#include "core/util.h"
 
 #define SID "read-0000-4000-8000-000000000001"
 
@@ -155,21 +157,70 @@ static void test_ps_menu_open_big_goes_straight_to_read(void) {
   TEST_ASSERT_FALSE(app.read_mode);
 }
 
-static void test_scroll_holds_then_moves_one_frame_at_a_time_and_loops(void) {
-  TEST_ASSERT_EQUAL_INT(0, claude_read_offset(60, 99999, 1));  // fits: never moves
-  int tw = 400;
-  TEST_ASSERT_EQUAL_INT(0, claude_read_offset(tw, 0, 1));
-  TEST_ASSERT_EQUAL_INT(0, claude_read_offset(tw, APP_READ_PAUSE_MS - 1, 1));
-  TEST_ASSERT_EQUAL_INT(0, claude_read_offset(tw, APP_READ_PAUSE_MS + 24, 1));
-  TEST_ASSERT_EQUAL_INT(1, claude_read_offset(tw, APP_READ_PAUSE_MS + 25, 1));  // normal: 1 px per 25 ms frame
-  TEST_ASSERT_EQUAL_INT(40, claude_read_offset(tw, APP_READ_PAUSE_MS + 1000, 1));
-  TEST_ASSERT_EQUAL_INT(20, claude_read_offset(tw, APP_READ_PAUSE_MS + 1000, 0));  // slow
-  TEST_ASSERT_EQUAL_INT(80, claude_read_offset(tw, APP_READ_PAUSE_MS + 1000, 2));  // fast
-  // one lap = pause + (text + gap) px; then it starts over (with the pause)
-  uint32_t lap = APP_READ_PAUSE_MS + (uint32_t)(tw + 40) * 25;
-  TEST_ASSERT_EQUAL_INT(tw + 39, claude_read_offset(tw, lap - 1, 1));
-  TEST_ASSERT_EQUAL_INT(0, claude_read_offset(tw, lap, 1));
-  TEST_ASSERT_EQUAL_INT(0, claude_read_offset(tw, lap + APP_READ_PAUSE_MS - 1, 1));
+static void test_scroll_holds_then_creeps_up_one_px_and_loops(void) {
+  int fade;
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(23, 99999, 1, &fade));  // three rows fit: never moves
+  TEST_ASSERT_EQUAL_INT(100, fade);
+  int h = 8 * 8 - 1, range = h - 23;  // eight rows: 40 px to scroll (five rows of 8)
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, 0, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, APP_READ_HOLD_START_MS - 1, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, APP_READ_HOLD_START_MS + 124, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(1, claude_read_scroll(h, APP_READ_HOLD_START_MS + 125, 1, NULL));  // normal: 8 px/s
+  TEST_ASSERT_EQUAL_INT(8, claude_read_scroll(h, APP_READ_HOLD_START_MS + 1000, 1, NULL));
+  TEST_ASSERT_EQUAL_INT(5, claude_read_scroll(h, APP_READ_HOLD_START_MS + 1000, 0, NULL));   // slow: 5 px/s
+  TEST_ASSERT_EQUAL_INT(20, claude_read_scroll(h, APP_READ_HOLD_START_MS + 1000, 2, NULL));  // fast: 20 px/s
+  // the last rows hold at the end, fading out just before the lap restarts
+  uint32_t lap = APP_READ_HOLD_START_MS + (uint32_t)range * 125 + APP_READ_HOLD_END_MS;
+  TEST_ASSERT_EQUAL_INT(range, claude_read_scroll(h, lap - APP_READ_HOLD_END_MS, 1, &fade));
+  TEST_ASSERT_EQUAL_INT(100, fade);
+  TEST_ASSERT_EQUAL_INT(range, claude_read_scroll(h, lap - 1, 1, &fade));
+  TEST_ASSERT_TRUE(fade < 5);
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, lap, 1, &fade));  // and the first rows fade back in
+  TEST_ASSERT_EQUAL_INT(0, fade);
+  TEST_ASSERT_EQUAL_INT(0, claude_read_scroll(h, lap + APP_READ_HOLD_START_MS - 1, 1, &fade));
+  TEST_ASSERT_EQUAL_INT(100, fade);
+}
+
+static void test_wrap_breaks_at_spaces_or_hyphens_and_cuts_only_words_too_long(void) {
+  uint16_t st[16];
+  uint8_t ln[16];
+  const char* t = "MERGING THE RESET-BUTTON BRANCH NOW";
+  int n = text_wrap_big(t, 61, false, st, ln, 16);
+  for (int i = 0; i < n; i++) {
+    TEST_ASSERT_TRUE(text_width_big(t + st[i], ln[i], false) <= 61);
+    TEST_ASSERT_NOT_EQUAL(' ', t[st[i]]);
+    TEST_ASSERT_NOT_EQUAL(' ', t[st[i] + ln[i] - 1]);
+    if (i + 1 < n) TEST_ASSERT_TRUE(t[st[i] + ln[i]] == ' ' || t[st[i] + ln[i] - 1] == '-');  // at a space or a hyphen
+  }
+  TEST_ASSERT_EQUAL_INT(11, ln[0]);
+  TEST_ASSERT_EQUAL_INT(0, strncmp(t + st[0], "MERGING THE", ln[0]));
+  // a word wider than the row is cut, never loops forever
+  const char* w = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  n = text_wrap_big(w, 61, false, st, ln, 16);
+  TEST_ASSERT_TRUE(n >= 4);
+  int total = 0;
+  for (int i = 0; i < n; i++) total += ln[i];
+  TEST_ASSERT_EQUAL_INT(40, total);
+  TEST_ASSERT_EQUAL_INT(0, text_wrap_big("   ", 61, false, st, ln, 16));
+  TEST_ASSERT_EQUAL_INT(2, text_wrap_big(t, 61, false, st, ln, 2));  // bounded by max
+}
+
+static void test_title_is_the_name_or_project_never_an_id(void) {
+  session_t s;
+  memset(&s, 0, sizeof(s));
+  str_copy(s.project, sizeof(s.project), "hdk");
+  TEST_ASSERT_EQUAL_STRING("hdk", claude_read_title(&s));
+  str_copy(s.focus, sizeof(s.focus), "TESTS");
+  TEST_ASSERT_EQUAL_STRING("TESTS", claude_read_title(&s));
+  s.focus[0] = 0;
+  str_copy(s.project, sizeof(s.project), "019cd116-5ed3-8f");  // a folder named for a session: not a name
+  const char* t = claude_read_title(&s);
+  TEST_ASSERT_TRUE(strstr(t, "019") == NULL);
+  TEST_ASSERT_TRUE(t[0] != 0);
+  str_copy(s.project, sizeof(s.project), "agent-a20ffada3a89e7599");
+  TEST_ASSERT_TRUE(strstr(claude_read_title(&s), "a20ff") == NULL);
+  s.project[0] = 0;
+  TEST_ASSERT_TRUE(claude_read_title(&s)[0] != 0);  // the spinner word
 }
 
 static void render_at(const char* name, uint32_t at) {
@@ -187,10 +238,17 @@ static void test_goldens(void) {
   now += 5000;
   say("PreToolUse", "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git merge feat/reset-presses\"},"
                     "\"tidbyt_say\":\"Merging the reset-button branch; combining both sides of three small overlaps.\"");
-  render_at("read_claude_fading_in", now + APP_READ_FADE_MS / 2);
+  render_at("read_claude_sliding_in", now + APP_READ_SLIDE_MS / 2);
   render_at("read_claude_start", now + 1000);
-  render_at("read_claude_scrolled", now + APP_READ_PAUSE_MS + 25 * 120);
-  // a second session and a waiting prompt: the header blinks "1!", the footer says 1/2
+  render_at("read_claude_scrolling", now + APP_READ_HOLD_START_MS + 125 * 4);  // mid-row: edges dimmed
+  {  // the last rows, held at the end of the lap
+    uint16_t st[32];
+    uint8_t ln[32];
+    int h = text_wrap_big(app.sessions[app.focus_session].said, 61, false, st, ln, 32) * 8 - 1;
+    TEST_ASSERT_TRUE(h > 23);
+    render_at("read_claude_end", now + APP_READ_HOLD_START_MS + (uint32_t)(h - 23) * 125 + 1000);
+  }
+  // a second session and a waiting prompt: the header blinks "1!" and says 1/2
   hook("/hooks", "UserPromptSubmit", "other-session", "mac-b", "\"cwd\":\"/x/web\",\"prompt\":\"hi\"");
   hook("/hooks/decide", "PermissionRequest", SID, "mac-a",
        "\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git push\"}");
@@ -227,7 +285,9 @@ int main(void) {
   RUN_TEST(test_prompt_then_narration_then_final_message);
   RUN_TEST(test_triangle_opens_read_circle_leaves_and_prompts_come_back_to_it);
   RUN_TEST(test_ps_menu_open_big_goes_straight_to_read);
-  RUN_TEST(test_scroll_holds_then_moves_one_frame_at_a_time_and_loops);
+  RUN_TEST(test_scroll_holds_then_creeps_up_one_px_and_loops);
+  RUN_TEST(test_wrap_breaks_at_spaces_or_hyphens_and_cuts_only_words_too_long);
+  RUN_TEST(test_title_is_the_name_or_project_never_an_id);
   RUN_TEST(test_goldens);
   RUN_TEST(test_state_json_has_the_words_and_the_mode);
   return UNITY_END();
