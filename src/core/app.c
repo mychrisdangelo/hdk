@@ -269,10 +269,12 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
                     h->kind == HOOK_POST_TOOL_USE_FAILURE || h->kind == HOOK_PERMISSION_REQUEST;
     if (can_stop) {
       s->stop_requested = false;
+      s->stop_outcome = STOP_DONE;
       s->status = SESS_IDLE;
       s->tool[0] = 0;
       str_copy(s->detail, sizeof(s->detail), "stopped from the Tidbyt");
       LOG_I(TAG, "STOP delivered to %s/%.8s via %s", host, h->session_id, h->event_name);
+      fx_pad(fx, 0xff2030, 450);  // strong buzz: it really stopped
       fx_reply(fx, req_id, 200,
                h->kind == HOOK_PERMISSION_REQUEST ? hook_reply_permission_deny(STOP_REASON, true)
                                                   : hook_reply_stop(h->kind, STOP_REASON));
@@ -280,8 +282,11 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
       return;
     }
     if (h->kind == HOOK_USER_PROMPT_SUBMIT || h->kind == HOOK_STOP || h->kind == HOOK_SESSION_END) {
-      LOG_I(TAG, "stop request for %.8s dropped: turn ended / new prompt (%s)", h->session_id, h->event_name);
+      // Hooks only fire around tool calls: a reply that is just text finishes before a stop can land.
+      LOG_W(TAG, "stop for %.8s NOT delivered: %s came first (no tool call to stop at)", h->session_id, h->event_name);
       s->stop_requested = false;
+      s->stop_outcome = STOP_TOO_LATE;
+      fx_pad(fx, 0x3ddc84, 80);  // gentle tick: finished first
     }
   }
 
@@ -310,6 +315,7 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
     case HOOK_USER_PROMPT_SUBMIT:
       s->status = waiting ? SESS_NEEDS_YOU : SESS_THINKING;
       s->turn_ms = now;
+      s->stop_outcome = STOP_NONE;
       s->tool[0] = 0;
       str_copy(s->detail, sizeof(s->detail), h->detail);
       break;
@@ -403,6 +409,7 @@ static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
   if (b == BTN_CIRCLE) {  // ○ = Esc: "no, and stop" (PS leaves a prompt without answering)
     session_t* s = &app->sessions[p->session];
     s->status = SESS_IDLE;
+    s->stop_outcome = STOP_DONE;
     str_copy(s->detail, sizeof(s->detail), "stopped from the Tidbyt");
     resolve(app, pi,
             p->kind == PEND_PERMISSION ? hook_reply_permission_deny(STOP_REASON, true)

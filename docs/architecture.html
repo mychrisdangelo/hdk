@@ -219,7 +219,7 @@ anything else      → {}   (200, empty = no opinion)
     <tr><td>PS</td><td colspan="3">Home: sessions + apps. Leaves a prompt <b>unanswered</b> (it stays waiting, marked !)</td></tr>
     <tr><td>Create</td><td colspan="3">Controller test on/off</td></tr>
   </table>
-  <p class="dim">○ while working can't cut Claude off mid-sentence like Esc: hooks only fire at tool boundaries, so the stop lands on the next PreToolUse / PostToolUse (usually seconds). Verified with real <code>claude -p</code>: ○ prevents later tool calls. A control run shows △ lets Claude try its fallback, while ○ does not.</p>
+  <p class="dim">○ while working can't cut Claude off mid-sentence like Esc: hooks only fire at tool boundaries, so the stop lands on the next PreToolUse / PostToolUse (usually seconds). Verified with real <code>claude -p</code>: ○ prevents later tool calls. A control run shows △ lets Claude try its fallback, while ○ does not. The screen reports the outcome: <b>STOPPED</b> (long buzz) when the stop landed, <b>FINISHED FIRST</b> (short tick) when the reply was text-only and ended before any tool call.</p>
   <p>Feedback: the <b>lightbar</b> shows the focused session's status (blue idle · amber working · magenta needs you · green done). A short <b>rumble</b> fires when any session starts needing you.</p>
 
   <h2 id="testing">Testing architecture</h2>

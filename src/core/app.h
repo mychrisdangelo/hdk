@@ -12,6 +12,7 @@
 #define APP_MAX_PENDING 8
 #define APP_DEFAULT_DECIDE_TIMEOUT_MS 240000u  // < hook timeout (300s) so we always answer first
 
+enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 typedef enum { SESS_IDLE, SESS_THINKING, SESS_TOOL, SESS_NEEDS_YOU, SESS_DONE } sess_status_t;
 
 typedef struct {
@@ -27,6 +28,7 @@ typedef struct {
   int16_t bg_tasks;     // background tasks at last Stop; -1 unknown
   uint32_t turn_ms;     // when the current turn started (UserPromptSubmit), for the elapsed timer
   bool stop_requested;  // ○ pressed while working: the session's next hook answers "stop"
+  uint8_t stop_outcome; // what happened to the last ○: STOP_NONE / STOP_DONE (Claude stopped) / STOP_TOO_LATE
   uint32_t created_ms, updated_ms;
 } session_t;
 

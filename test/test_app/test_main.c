@@ -283,6 +283,7 @@ static void test_circle_while_working_stops_at_next_hook(void) {
   cJSON_Delete(r);
   TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
   TEST_ASSERT_EQUAL(SESS_IDLE, app.sessions[0].status);
+  TEST_ASSERT_EQUAL(STOP_DONE, app.sessions[0].stop_outcome);
   id = post("/hooks", "pre_tool_use_bash", "mac-a");  // delivered once only
   TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
 }
@@ -300,8 +301,15 @@ static void test_stop_on_pre_tool_use_also_denies_the_tool(void) {
 static void test_new_prompt_cancels_a_pending_stop(void) {
   post("/hooks", "user_prompt_submit", "mac-a");
   press(BTN_CIRCLE, 0);
-  post("/hooks", "stop", "mac-a");  // turn ended before any tool
+  post("/hooks", "stop", "mac-a");  // turn ended before any tool: a text-only reply
   TEST_ASSERT_FALSE(app.sessions[0].stop_requested);
+  TEST_ASSERT_EQUAL(STOP_TOO_LATE, app.sessions[0].stop_outcome);  // tell the user, don't pretend
+  fb_t fb;
+  app_render(&app, &fb, 5000);
+  golden_check(&fb, "claude_finished_first");
+  post("/hooks", "user_prompt_submit", "mac-a");
+  TEST_ASSERT_EQUAL(STOP_NONE, app.sessions[0].stop_outcome);
+  post("/hooks", "stop", "mac-a");
   press(BTN_CIRCLE, 0);  // done → ○ is just "back"
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
 }
