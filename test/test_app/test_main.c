@@ -448,17 +448,18 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(7, n);  // 2 sessions + Controller test + Pair + Snake + Computers + Controller settings
+  TEST_ASSERT_EQUAL_INT(8, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Computers + Controller settings
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
   TEST_ASSERT_EQUAL(MENU_APP_PAIR, items[3].kind);
   TEST_ASSERT_EQUAL(MENU_APP_SNAKE, items[4].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[5].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_LANDER, items[5].kind);  // the games sit together
+  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[6].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(8, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[6].kind);  // NETWORK, then Controller settings last
-  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[7].kind);  // NETWORK last, only on a build with WiFi
+  TEST_ASSERT_EQUAL_INT(9, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[7].kind);  // NETWORK, then Controller settings last
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[8].kind);  // NETWORK last, only on a build with WiFi
   TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
 }
 
@@ -470,7 +471,7 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   app_menu_items(&app, items, APP_MENU_MAX);
   app.menu_cursor = 0;
   press(BTN_UP, 0);  // wraps to the last row: Controller settings
-  TEST_ASSERT_EQUAL_INT(6, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(7, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);  // its submenu
@@ -1261,20 +1262,147 @@ static void test_snake_only_moves_while_on_screen(void) {
   TEST_ASSERT_NOT_EQUAL(SNAKE_DEAD, app.snake.state);
 }
 
+static void test_options_pauses_and_resumes_snake(void) {
+  open_app(MENU_APP_SNAKE);
+  press(BTN_RIGHT, 0);
+  TEST_ASSERT_EQUAL(SNAKE_PLAYING, app.snake.state);
+  press(BTN_OPTIONS, 0);  // OPTIONS / START (+ on a Switch pad)
+  TEST_ASSERT_EQUAL(SNAKE_PAUSED, app.snake.state);
+  TEST_ASSERT_EQUAL(VIEW_SNAKE, app.view);  // stays on the game
+  int head = app.snake.head;
+  for (int i = 1; i <= 5; i++) app_on_tick(&app, now + 1000u * i, &fx);
+  TEST_ASSERT_EQUAL_INT(head, app.snake.head);  // frozen
+  press(BTN_OPTIONS, 0);
+  TEST_ASSERT_EQUAL(SNAKE_PLAYING, app.snake.state);
+  press(BTN_OPTIONS, 0);
+  press(BTN_CROSS, 0);  // ✕ still resumes too
+  TEST_ASSERT_EQUAL(SNAKE_PLAYING, app.snake.state);
+  // a Switch Pro's + arrives as OPTIONS through the controller mapping
+  app_on_pad_press(&app, PAD_KIND_SWITCH_PRO, BTN_OPTIONS, BTN_OPTIONS, now, &fx);
+  TEST_ASSERT_EQUAL(SNAKE_PAUSED, app.snake.state);
+}
+
+static void test_game_pauses_when_a_prompt_takes_the_screen(void) {
+  open_app(MENU_APP_SNAKE);
+  press(BTN_RIGHT, 0);
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(SNAKE_PAUSED, app.snake.state);  // the menu row will say PAUSED
+  press(BTN_CIRCLE, 0);  // prompt → Home (it stays waiting)
+  open_app(MENU_APP_LANDER);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(LANDER_PLAYING, app.lander.state);
+  press(BTN_PS, 0);
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(LANDER_PAUSED, app.lander.state);
+}
+
+// ================================================================ LANDER (in the app; the game itself: test_lander)
+
+static void test_lander_from_the_menu_flies_pauses_and_comes_back(void) {
+  int row = menu_index(MENU_APP_LANDER);
+  TEST_ASSERT_EQUAL_INT(menu_index(MENU_APP_SNAKE) + 1, row);  // right under SNAKE
+  open_app(MENU_APP_LANDER);
+  TEST_ASSERT_EQUAL(VIEW_LANDER, app.view);
+  lander_t* g = &app.lander;
+  TEST_ASSERT_EQUAL(LANDER_READY, g->state);
+  TEST_ASSERT_EQUAL_INT(1, g->level);
+  press(BTN_CROSS, 0);  // launch (and a burn)
+  TEST_ASSERT_EQUAL(LANDER_PLAYING, g->state);
+  fx_free(&fx);
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_TRUE(rumbled(25));  // the engine lit: a light tick
+  TEST_ASSERT_TRUE(g->fuel < g->fuel_max);
+  press(BTN_OPTIONS, 0);  // OPTIONS pauses in the game
+  TEST_ASSERT_EQUAL(LANDER_PAUSED, g->state);
+  TEST_ASSERT_EQUAL(VIEW_LANDER, app.view);
+  int32_t y = g->y;
+  for (int i = 1; i <= 5; i++) app_on_tick(&app, now + 100u * i, &fx);
+  TEST_ASSERT_EQUAL_INT32(y, g->y);
+  press(BTN_OPTIONS, 0);
+  TEST_ASSERT_EQUAL(LANDER_PLAYING, g->state);
+  g->score = 150;
+  press(BTN_CIRCLE, 0);  // ○ → the PS menu, and the game pauses
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL(LANDER_PAUSED, g->state);
+  app.menu_cursor = row;
+  render_golden("menu_lander_paused");  // LANDER (PAUSED 150)
+  uint8_t ground[LANDER_W];
+  memcpy(ground, g->ground, sizeof(ground));
+  open_app(MENU_APP_LANDER);  // the same flight, still paused
+  TEST_ASSERT_EQUAL(LANDER_PAUSED, g->state);
+  TEST_ASSERT_EQUAL_MEMORY(ground, g->ground, sizeof(ground));
+  TEST_ASSERT_EQUAL_INT(150, g->score);
+}
+
+static void test_lander_crash_rumbles_and_game_over_restarts_from_the_menu(void) {
+  open_app(MENU_APP_LANDER);
+  lander_t* g = &app.lander;
+  for (int ship = 0; ship < LANDER_SHIPS; ship++) {
+    press(BTN_CROSS, 0);
+    TEST_ASSERT_EQUAL(LANDER_PLAYING, g->state);
+    g->thrust_until = now;
+    g->vy = 40 * 1638;  // way too fast: straight down
+    fx_free(&fx);
+    uint32_t t = now;
+    while (g->state == LANDER_PLAYING && t < now + 10000) app_on_tick(&app, t += 25, &fx);
+    TEST_ASSERT_EQUAL(LANDER_CRASHED, g->state);
+    TEST_ASSERT_TRUE(rumbled(350));
+    now = t + LANDER_GUARD_MS;
+    if (ship < LANDER_SHIPS - 1) press(BTN_CROSS, 0);  // retry
+  }
+  TEST_ASSERT_EQUAL_INT(0, g->ships);
+  press(BTN_CIRCLE, 0);
+  open_app(MENU_APP_LANDER);  // after game over the menu starts a new game
+  TEST_ASSERT_EQUAL(LANDER_READY, g->state);
+  TEST_ASSERT_EQUAL_INT(LANDER_SHIPS, g->ships);
+}
+
+static void test_lander_holds_thrust_from_the_real_controller(void) {
+  open_app(MENU_APP_LANDER);
+  lander_t* g = &app.lander;
+  app.pad.connected = true;
+  app.pad.kind = PAD_KIND_SWITCH_PRO;  // A (right face button) confirms on a Switch pad
+  app_on_pad_press(&app, PAD_KIND_SWITCH_PRO, BTN_CIRCLE, BTN_CIRCLE, now, &fx);  // A = launch
+  TEST_ASSERT_EQUAL(LANDER_PLAYING, g->state);
+  app.pad.buttons = BTN_CIRCLE;  // …and keeps holding it
+  int fuel = g->fuel;
+  for (int i = 0; i <= 20; i++) app_on_tick(&app, now + 25u * i, &fx);  // 0.5 s: well past the press pulse
+  TEST_ASSERT_EQUAL_INT(fuel - 21, g->fuel);
+  app.pad.buttons = 0;  // let go
+  app_on_tick(&app, now + 25u * 21, &fx);
+  app_on_tick(&app, now + 25u * 22, &fx);
+  TEST_ASSERT_EQUAL_INT(fuel - 21, g->fuel);
+  TEST_ASSERT_FALSE(g->thrusting);
+  app.pad.lx = PAD_AXIS_MAX - 1;  // the left stick rotates
+  app_on_tick(&app, now + 25u * 23, &fx);
+  TEST_ASSERT_EQUAL_INT(1, g->angle);
+}
+
+static void test_lander_shows_the_bang_when_a_prompt_waits(void) {
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CIRCLE, 0);  // back: the prompt keeps waiting
+  open_app(MENU_APP_LANDER);
+  fb_t fb;
+  app_render(&app, &fb, 300);  // blink phase on
+  rgb_t c = fb_get(&fb, 61, 1);
+  TEST_ASSERT_TRUE(c.r == 255 && c.g == 60 && c.b == 200);
+}
+
 // ================================================================ NETWORK (info only)
 
 static void test_network_row_is_info_only(void) {
   menu_item_t items[APP_MENU_MAX];
-  TEST_ASSERT_EQUAL_INT(5, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  TEST_ASSERT_EQUAL_INT(6, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
   app_set_network(&app, "joining", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(6, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[4].kind);
+  TEST_ASSERT_EQUAL_INT(7, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[5].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
   render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
   press(BTN_PS, 0);
   press(BTN_UP, 0);  // wraps to the last row (Controller settings)…
   press(BTN_UP, 0);  // …then NETWORK
-  TEST_ASSERT_EQUAL_INT(4, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(5, app.menu_cursor);
   render_golden("claude_menu_network");
   press(BTN_CROSS, 0);  // ✕ on NETWORK = info screen; never touches the radio or the controller
   TEST_ASSERT_EQUAL(VIEW_NET, app.view);
@@ -1423,6 +1551,12 @@ int main(void) {
   // apps
   RUN_TEST(test_snake_from_the_menu_plays_pauses_and_crashes);
   RUN_TEST(test_snake_only_moves_while_on_screen);
+  RUN_TEST(test_options_pauses_and_resumes_snake);
+  RUN_TEST(test_game_pauses_when_a_prompt_takes_the_screen);
+  RUN_TEST(test_lander_from_the_menu_flies_pauses_and_comes_back);
+  RUN_TEST(test_lander_crash_rumbles_and_game_over_restarts_from_the_menu);
+  RUN_TEST(test_lander_holds_thrust_from_the_real_controller);
+  RUN_TEST(test_lander_shows_the_bang_when_a_prompt_waits);
   RUN_TEST(test_network_row_is_info_only);
   // goldens
   RUN_TEST(test_golden_home_permission_question_menu);

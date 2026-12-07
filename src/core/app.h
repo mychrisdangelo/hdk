@@ -10,6 +10,7 @@
 #include "core/padmap.h"
 #include "core/ui/fb.h"
 #include "core/snake.h"
+#include "core/lander.h"
 
 #define APP_MAX_SESSIONS 12
 #define APP_MAX_PENDING 8
@@ -97,7 +98,7 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER: the LANDER game
 
 // The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
 // ✕ on a session drills into its submenu (OPEN · STOP · MODE · WORD); MODE and WORD drill once more.
@@ -106,6 +107,7 @@ typedef enum {
   MENU_NONE = -1,
   // top level
   MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET,
+  MENU_APP_LANDER,
   // a session's submenu
   MENU_SESSION_OPEN, MENU_SESSION_STOP, MENU_SESSION_MODE, MENU_SESSION_WORD,
   // MODE / WORD pickers (arg = index into the list)
@@ -124,7 +126,7 @@ typedef struct {     // a parent level, saved while you're in a submenu
   menu_item_t sel;
 } menu_level_t;
 #define APP_MENU_DEPTH 3                  // HOME → session → MODE / WORD
-#define APP_MENU_MAX (APP_MAX_SESSIONS + 7)  // the longest level: sessions + the apps (apps/registry.c)
+#define APP_MENU_MAX (APP_MAX_SESSIONS + 8)  // the longest level: sessions + the apps (apps/registry.c)
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
@@ -150,6 +152,7 @@ typedef struct {
   menu_level_t menu_stack[APP_MENU_DEPTH];
   view_t menu_from;    // the screen PS / ○ opened the menu from: ○ on the top level goes back there
   snake_t snake;       // the SNAKE app (PS menu)
+  lander_t lander;     // the LANDER app (PS menu)
   uint32_t now_ms;     // last time the shell gave us (seeds games)
   char hint[32];       // short on-screen tip until hint_until
   uint32_t hint_until;

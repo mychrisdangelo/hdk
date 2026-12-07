@@ -28,10 +28,12 @@ typedef struct {
   void (*leave)(app_t* app, fx_list_t* fx);               // NULL ok: the view moved away, however that happened
   void (*press)(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx);  // NULL: presses ignored
   void (*tick)(app_t* app, uint32_t now, fx_list_t* fx);  // NULL ok: only called while it's on screen
+  void (*hidden_tick)(app_t* app, uint32_t now);           // NULL ok: every tick while another screen is up
+                                                           // (games pause here: a prompt or PS took the screen)
   void (*render)(const app_t* app, fb_t* fb, uint32_t now);
 } app_def_t;
 
-extern const app_def_t APP_CONTROLLER_TEST, APP_PAIR_CONTROLLER, APP_SNAKE, APP_COMPUTERS, APP_NETWORK,
+extern const app_def_t APP_CONTROLLER_TEST, APP_PAIR_CONTROLLER, APP_SNAKE, APP_LANDER, APP_COMPUTERS, APP_NETWORK,
     APP_CONTROLLER_SETTINGS, APP_WIFI_SETUP;
 
 int apps_count(void);

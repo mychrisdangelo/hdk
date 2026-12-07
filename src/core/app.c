@@ -118,6 +118,10 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
 void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   app->now_ms = now;
   overlay_tick(app, now);
+  for (int i = 0; i < apps_count(); i++) {
+    const app_def_t* h = apps_at(i);
+    if (h->hidden_tick && h->view != app->view) h->hidden_tick(app, now);
+  }
   const app_def_t* a = apps_by_view(app->view);
   if (a && a->tick) a->tick(app, now, fx);
   prompts_tick(app, now, fx);

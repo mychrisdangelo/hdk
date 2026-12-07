@@ -40,6 +40,14 @@ static void tick(app_t* app, uint32_t now, fx_list_t* fx) {
   else if (r < 0) fx_pad(fx, 0xff2030, 300);  // thud on a crash
 }
 
+// A prompt or PS took the screen mid-game: the game pauses (the menu row says PAUSED; nothing runs unseen).
+static void hidden_tick(app_t* app, uint32_t now) {
+  (void)now;
+  if (app->snake.state != SNAKE_PLAYING) return;
+  app->snake.state = SNAKE_PAUSED;
+  LOG_I(TAG, "snake paused: left the screen (%s)", app_view_name(app->view));
+}
+
 static void render(const app_t* app, fb_t* fb, uint32_t now) {
   pad_kind_t k = app_pad_kind(app);
   char yes = padmap_face_letter(k, app_face_layout(app, k), BTN_CROSS);
@@ -56,5 +64,6 @@ const app_def_t APP_SNAKE = {
     .open = open,
     .press = press,
     .tick = tick,
+    .hidden_tick = hidden_tick,
     .render = render,
 };
