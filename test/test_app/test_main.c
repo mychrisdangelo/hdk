@@ -1988,7 +1988,7 @@ static void test_mode_strings_say_who_can_connect(void) {
   app_net_mode_text(&app, " · ", t, sizeof(t), d, sizeof(d));
   TEST_ASSERT_EQUAL_STRING("wifi", app_net_mode_id(app_net_mode(&app)));
   TEST_ASSERT_EQUAL_STRING("WiFi", t);
-  TEST_ASSERT_EQUAL_STRING("HomeNet · open to computers on this network", d);
+  TEST_ASSERT_EQUAL_STRING("192.168.1.42 · HomeNet · open to computers on this network", d);
   app_set_network(&app, "joining", "", "claude-tidbyt-2374.local");
   app_net_mode_text(&app, " · ", t, sizeof(t), d, sizeof(d));
   TEST_ASSERT_EQUAL_STRING("HomeNet · connecting...", d);

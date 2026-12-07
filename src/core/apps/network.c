@@ -156,7 +156,8 @@ void app_net_mode_text(const app_t* app, const char* sep, char* title, size_t tn
   switch (app_net_mode(app)) {
     case NET_MODE_WIFI:
       snprintf(title, tn, "WiFi");
-      if (app->net_ip[0]) snprintf(detail, dn, "%s%sopen to computers on this network", app->wifi_ssid, sep);
+      if (app->net_ip[0])
+        snprintf(detail, dn, "%s%s%s%sopen to computers on this network", app->net_ip, sep, app->wifi_ssid, sep);
       else snprintf(detail, dn, "%s%sconnecting...", app->wifi_ssid[0] ? app->wifi_ssid : "WiFi", sep);
       break;
     case NET_MODE_USB:
@@ -196,7 +197,7 @@ static void row(const app_t* app, char* out, size_t n, glyph_t* g, rgb_t* c) {
   switch (app_net_mode(app)) {
     case NET_MODE_SETUP: snprintf(out, n, "WIFI SETUP ON"); break;
     case NET_MODE_WIFI:
-      if (app->net_ip[0]) snprintf(out, n, "WIFI %s", app->wifi_ssid[0] ? app->wifi_ssid : app->net_ip);
+      if (app->net_ip[0]) snprintf(out, n, "WIFI %s", app->net_ip);  // the address to connect to, always visible
       else snprintf(out, n, "WIFI CONNECTING");
       break;
     default:
