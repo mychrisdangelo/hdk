@@ -292,7 +292,8 @@
     <tr><td>Golden frames</td><td>PPM snapshots</td><td>every screen, pixel-exact (on hardware too, via <code>/screen.ppm</code>)</td></tr>
     <tr><td>Integration</td><td>pytest → simulator (direct · tether · wifi) and the device</td><td>real recorded hook payloads, parking, timeouts, token gating, 413, browser pairing + answer, <code>connect.py</code> install/uninstall, the hook commands themselves</td></tr>
     <tr><td>End-to-end</td><td><code>claude -p</code> → sim</td><td>Claude Code obeys our answers</td></tr>
-    <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + pytest</td><td>boot, heap, radio coexistence</td></tr>
+    <tr><td>Device-sized stack</td><td>sim core on a 10 KB stack + guard page · <code>tb.py stack</code> (ELF + GCC call graph)</td><td>no path overflows the shell task: crashes in tests, worst static path on every build</td></tr>
+    <tr><td>Hardware</td><td><code>pio test -e tidbyt</code> + pytest · <code>tb.py smoke</code> after a flash</td><td>boot, heap, radio coexistence; no reboot under load, stack/heap floors, frames still pushing</td></tr>
   </table>
 </section>
 
@@ -405,6 +406,9 @@ tidbyt-docs     plan + these docs</pre>
     { q: "How do you add a new game to the PS menu?",
       o: ["Edit app.c's big switch statement", "One file core/apps/<game>.c defining an app_def_t (open/press/tick/render), one line in apps/registry.c, plus tests and a golden", "Write it in the web page", "Flash a separate firmware"],
       a: 1, why: "The menu apps are a registry. SNAKE and LANDER are built this way; the menu, ○ = back and pausing come for free." },
+    { q: "The shell task's stack is 10 KB, but the Mac's main thread has 8 MB. How do the integration tests still catch a stack overflow?",
+      o: ["They can't: only the device can", "The simulator runs every core call on a thread with exactly SHELL_STACK_BYTES of stack and a guard page under it, so an overflow segfaults the sim; health reports the high-water mark", "Valgrind runs on every test", "The core checks its own stack pointer on every call"],
+      a: 1, why: "It found a real crash: cJSON recursing on a ~45-deep hook body. Bodies nested deeper than JSON_MAX_DEPTH (24) are now refused before parsing. tb.py stack adds the static worst path from the device ELF." },
     { q: "How do golden-frame tests also run on real hardware?",
       o: ["A camera photographs the LEDs", "GET /api/v1/screen.ppm returns the framebuffer for the same comparison", "They don't", "Serial port screenshots"],
       a: 1, why: "The same PPM goldens are used on the sim and the device. The web page's live mirror reads the same endpoint." },

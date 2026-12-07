@@ -13,11 +13,16 @@
 #define CORE_PSRAM_BSS
 #endif
 
-// Bounded copy that always NUL-terminates; replaces newlines/tabs with spaces (display-safe).
+// Bounded copy that always NUL-terminates; replaces newlines/tabs with spaces (display-safe). Never cuts a UTF-8
+// character in half (the copy ends up in /api/v1/state JSON, which must stay valid UTF-8).
 static inline void str_copy(char* dst, size_t n, const char* src) {
   if (!n) return;
   size_t i = 0;
   for (; src && src[i] && i + 1 < n; i++) dst[i] = (src[i] == '\n' || src[i] == '\r' || src[i] == '\t') ? ' ' : src[i];
+  if (src && ((unsigned char)src[i] & 0xC0) == 0x80) {  // truncated inside a character: drop its first bytes too
+    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
+    if (i > 0 && (unsigned char)dst[i - 1] >= 0xC0) i--;
+  }
   dst[i] = 0;
 }
 static inline const char* path_basename(const char* p) {

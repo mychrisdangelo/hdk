@@ -1,6 +1,8 @@
 #include "core/web.h"
 
 #include <cJSON.h>
+
+#include "core/jsontrim.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,7 +121,7 @@ static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
 }
 
 static int body_int(const http_req_t* req, const char* key, int* out_bool) {
-  cJSON* root = cJSON_ParseWithLength(req->body ? req->body : "", req->body_len);
+  cJSON* root = json_parse_bounded(req->body, req->body_len);
   const cJSON* v = cJSON_GetObjectItemCaseSensitive(root, key);
   int n = cJSON_IsNumber(v) ? v->valueint : -1;
   if (out_bool) {

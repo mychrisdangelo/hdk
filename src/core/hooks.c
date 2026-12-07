@@ -1,6 +1,8 @@
 #include "core/hooks.h"
 
 #include <cJSON.h>
+
+#include "core/jsontrim.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -115,7 +117,7 @@ static void parse_questions(const cJSON* in, hook_t* h) {
 
 int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
   memset(h, 0, sizeof(*h));
-  cJSON* root = cJSON_ParseWithLength(body, len);
+  cJSON* root = json_parse_bounded(body, len);
   if (!root || !cJSON_IsObject(root)) {
     *err = "invalid JSON";
     cJSON_Delete(root);
@@ -221,7 +223,7 @@ char* hook_reply_permission_allow_ex(const char* suggestions_json, const char* m
   cJSON* d = cJSON_AddObjectToObject(hso(root, "PermissionRequest"), "decision");
   cJSON_AddStringToObject(d, "behavior", "allow");
   if (updated_input_json) {
-    cJSON* in = cJSON_Parse(updated_input_json);
+    cJSON* in = json_parse_bounded(updated_input_json, strlen(updated_input_json));
     if (cJSON_IsObject(in)) {
       cJSON_AddItemToObject(d, "updatedInput", in);
       LOG_I(TAG, "allow + updatedInput (%u bytes echoed)", (unsigned)strlen(updated_input_json));
@@ -231,7 +233,7 @@ char* hook_reply_permission_allow_ex(const char* suggestions_json, const char* m
     }
   }
   bool with_mode = mode && mode[0];
-  cJSON* ups = suggestions_json ? cJSON_Parse(suggestions_json) : NULL;
+  cJSON* ups = suggestions_json ? json_parse_bounded(suggestions_json, strlen(suggestions_json)) : NULL;
   if (suggestions_json && !cJSON_IsArray(ups)) {
     LOG_W(TAG, "could not re-parse permission_suggestions; %s", with_mode ? "allow + mode only" : "plain allow");
     cJSON_Delete(ups);
@@ -287,7 +289,7 @@ char* hook_reply_stop(hook_kind_t kind, const char* reason) {
 }
 
 char* hook_reply_question(const char* tool_input_json, const char* const* answers, int n_answers) {
-  cJSON* input = cJSON_Parse(tool_input_json ? tool_input_json : "{}");
+  cJSON* input = json_parse_bounded(tool_input_json ? tool_input_json : "{}", strlen(tool_input_json ? tool_input_json : "{}"));
   if (!input) {
     LOG_E(TAG, "question reply: tool_input not parseable");
     return NULL;

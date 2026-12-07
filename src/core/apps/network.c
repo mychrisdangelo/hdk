@@ -25,7 +25,7 @@ void app_set_network(app_t* app, const char* state, const char* ip, const char* 
   bool was_setup = !strcmp(app->net_state, "setup"), is_setup = !strcmp(state, "setup");
   if (is_setup && !was_setup && app->view != VIEW_PROMPT) {
     app->view = VIEW_SETUP;  // show the setup network + password the moment it's up
-    app->setup_since = app->now_ms ? app->now_ms : 1;
+    app->setup_since = app->now_ms;  // 0 = not known yet: the next tick starts the clock
     LOG_I(TAG, "WiFi setup is on: showing the setup screen");
   } else if (was_setup && !is_setup && app->view == VIEW_SETUP) {
     app->view = VIEW_HOME;   // joined (the home screen shows the new address) or setup cancelled
@@ -41,7 +41,7 @@ void app_set_setup(app_t* app, const char* setup_ssid, const char* setup_pass, c
     LOG_I(TAG, "wifi join %s -> %s (%s)", app->join_state[0] ? app->join_state : "-", join_state && join_state[0] ? join_state : "-",
           join_ssid && join_ssid[0] ? join_ssid : "-");
   if (join_state && !strcmp(join_state, "joining") && strcmp(app->join_state, "joining") && app->setup_since)
-    app->setup_since = app->now_ms ? app->now_ms : 1;  // someone is using setup: restart the auto-cancel clock
+    app->setup_since = app->now_ms;  // someone is using setup: restart the auto-cancel clock (0: next tick)
   if (strcmp(app->wifi_ssid, wifi_ssid ? wifi_ssid : ""))
     LOG_I(TAG, "saved WiFi network: '%s'", wifi_ssid && wifi_ssid[0] ? wifi_ssid : "(none)");
   str_copy(app->setup_ssid, sizeof(app->setup_ssid), setup_ssid ? setup_ssid : "");
@@ -72,7 +72,8 @@ void app_wifi_setup(app_t* app, bool on, fx_list_t* fx) {
 }
 
 uint32_t app_setup_left_ms(const app_t* app, uint32_t now) {
-  if (strcmp(app->net_state, "setup") || !app->setup_since || !strcmp(app->join_state, "joining")) return 0;
+  if (strcmp(app->net_state, "setup") || !strcmp(app->join_state, "joining")) return 0;
+  if (!app->setup_since) return APP_SETUP_IDLE_MS;  // clock starts on the next tick
   uint32_t used = now - app->setup_since;
   return used >= APP_SETUP_IDLE_MS ? 1 : APP_SETUP_IDLE_MS - used;
 }

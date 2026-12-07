@@ -6,6 +6,7 @@
 #include <unity.h>
 
 #include "core/jsontrim.h"
+#include "core/util.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -120,8 +121,56 @@ static void test_exit_plan_mode_is_verbatim_up_to_the_cap(void) {
   free(b);
 }
 
+// ---- nesting depth: cJSON recursion on the shell task's 10 KB stack (a ~45-deep hook overflowed it in the sim)
+static void test_max_depth_counts_brackets_outside_strings(void) {
+  TEST_ASSERT_EQUAL_INT(0, json_max_depth("", 0));
+  TEST_ASSERT_EQUAL_INT(0, json_max_depth(NULL, 5));
+  TEST_ASSERT_EQUAL_INT(1, json_max_depth("{}", 2));
+  const char* s = "{\"a\":[{\"b\":\"[[[[{{\\\"]]\"}],\"c\":{}}";
+  TEST_ASSERT_EQUAL_INT(3, json_max_depth(s, strlen(s)));
+  TEST_ASSERT_EQUAL_INT(4, json_max_depth("[[[[]]]]]]]]]]", 14));  // stray closers don't go negative
+}
+
+static char* nested(int depth) {  // [[[ … ]]] of the given depth
+  char* b = malloc((size_t)depth * 2 + 1);
+  memset(b, '[', (size_t)depth);
+  memset(b + depth, ']', (size_t)depth);
+  b[depth * 2] = 0;
+  return b;
+}
+
+static void test_parse_bounded_refuses_deep_json_and_parses_the_rest(void) {
+  char* ok = nested(JSON_MAX_DEPTH);
+  cJSON* j = json_parse_bounded(ok, strlen(ok));
+  TEST_ASSERT_NOT_NULL(j);
+  cJSON_Delete(j);
+  char* bad = nested(JSON_MAX_DEPTH + 1);
+  TEST_ASSERT_NULL(json_parse_bounded(bad, strlen(bad)));
+  char* huge = nested(100000);  // the scan is iterative: no recursion, no crash
+  TEST_ASSERT_NULL(json_parse_bounded(huge, strlen(huge)));
+  TEST_ASSERT_NULL(json_parse_bounded(NULL, 0));  // "" is not JSON
+  free(ok);
+  free(bad);
+  free(huge);
+}
+
+static void test_str_copy_never_cuts_a_utf8_character(void) {
+  char d[6];
+  str_copy(d, sizeof(d), "ab\xe6\xbc\xa2xyz");  // "ab漢xyz": 漢 (3 bytes) fits exactly
+  TEST_ASSERT_EQUAL_STRING("ab\xe6\xbc\xa2", d);
+  str_copy(d, sizeof(d), "abc\xe6\xbc\xa2");  // would keep 2 of 漢's 3 bytes: drop it
+  TEST_ASSERT_EQUAL_STRING("abc", d);
+  str_copy(d, sizeof(d), "abcd\xf0\x9f\x99\x82");  // 🙂 doesn't fit at all
+  TEST_ASSERT_EQUAL_STRING("abcd", d);
+  str_copy(d, sizeof(d), "a\tb");
+  TEST_ASSERT_EQUAL_STRING("a b", d);
+}
+
 int main(void) {
   UNITY_BEGIN();
+  RUN_TEST(test_max_depth_counts_brackets_outside_strings);
+  RUN_TEST(test_parse_bounded_refuses_deep_json_and_parses_the_rest);
+  RUN_TEST(test_str_copy_never_cuts_a_utf8_character);
   RUN_TEST(test_short_strings_untouched);
   RUN_TEST(test_long_string_is_cut_with_marker_and_stays_valid_json);
   RUN_TEST(test_never_splits_escapes_or_utf8);

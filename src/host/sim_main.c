@@ -25,6 +25,12 @@
 // screen labels follow it (A/B/X/Y on Switch pads) and the keyboard acts as that controller BY POSITION
 // (x = bottom face button, o = right...), mapped through its face layout like a real pad. In --term, k cycles it.
 // /api/v1/input presses stay roles ("cross" = confirm) whatever the controller.
+//
+// --core-stack BYTES (default SHELL_STACK_BYTES, the device's shell task stack) runs every core call on a thread with
+// exactly that much stack and a guard page under it (host/core_stack.c): a path that would overflow the device
+// crashes the sim. /api/v1/health "device" reports stack_free_shell / stack_used_shell_max like the device.
+// --core-stack 0 = the old way (core on the main thread). --stack-selftest N burns N bytes of core stack and exits
+// (tests prove the guard works). Headless or not, frames are rendered on the device's FRAME_MS grid.
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -49,6 +55,7 @@
 #include "core/tether.h"
 #include "core/pairing.h"
 #include <ctype.h>
+#include "host/core_stack.h"
 
 static const char* TAG = "sim";
 
@@ -148,6 +155,65 @@ static void write_all(int fd, const char* p, size_t n) {
 
 static bool tether_reply(fx_t* f);
 
+// ---------------------------------------------------------------- core calls (all on the device-sized core stack)
+// Every entry into the core goes through core(): one job at a time, the main thread waits. The job then refreshes
+// the "device" health object (stack high-water, frames) on the core stack, as the device's shell task does.
+typedef enum { JOB_REQUEST, JOB_CLOSED, JOB_TICK, JOB_PRESS, JOB_SET_PAD, JOB_RENDER, JOB_SIMNET, JOB_BURN } job_kind_t;
+typedef struct {
+  job_kind_t kind;
+  const http_req_t* req;
+  uint32_t req_id, now, held;
+  button_t b;
+  pad_kind_t pad;
+  size_t burn;
+  fx_list_t* fx;
+  bool changed;  // JOB_RENDER: frame differs from the last one shown
+} job_t;
+
+static fb_t sim_fb;
+static frame_dedupe_t sim_shown;
+static uint32_t sim_frames;
+static void simnet_publish_core(void);
+static void sim_set_pad_core(pad_kind_t k);
+
+static void sim_health(void) {
+  core_stack_stats_t st;
+  core_stack_stats(&st);
+  if (st.enabled)
+    snprintf(app.health_extra, sizeof(app.health_extra),
+             "{\"sim\":true,\"frames\":%u,\"frames_pushed\":%u,\"stack_free_shell\":%zu,\"stack_size_shell\":%zu,"
+             "\"stack_avail_shell\":%zu,\"stack_used_shell_max\":%zu,\"core_jobs\":%u}",
+             (unsigned)sim_frames, (unsigned)sim_shown.pushed, st.free_min, st.size, st.avail, st.used_max,
+             (unsigned)st.jobs);
+  else
+    snprintf(app.health_extra, sizeof(app.health_extra), "{\"sim\":true,\"frames\":%u,\"frames_pushed\":%u}",
+             (unsigned)sim_frames, (unsigned)sim_shown.pushed);
+}
+
+static void core_job(void* arg) {
+  job_t* j = arg;
+  switch (j->kind) {
+    case JOB_REQUEST: router_handle(&app, j->req, j->now, j->fx); break;
+    case JOB_CLOSED: app_on_request_closed(&app, j->req_id, j->now, j->fx); break;
+    case JOB_TICK: app_on_tick(&app, j->now, j->fx); break;
+    case JOB_PRESS:
+      app_on_pad_press(&app, app_pad_kind(&app), j->b, j->held, j->now, j->fx);  // keys = a controller, by position
+      app.held = 0;
+      break;
+    case JOB_SET_PAD: sim_set_pad_core(j->pad); break;
+    case JOB_RENDER:
+      app_render(&app, &sim_fb, j->now);
+      j->changed = frame_dedupe_changed(&sim_shown, &sim_fb);
+      sim_frames++;
+      break;
+    case JOB_SIMNET: simnet_publish_core(); break;
+    case JOB_BURN: core_stack_burn(j->burn); break;
+  }
+  sim_health();
+}
+
+static void core(job_t* j) { core_stack_run(core_job, j); }
+
 // ---------------------------------------------------------------- fake WiFi (setup network, scan, join)
 // Mirrors the device's network code so the setup flow is testable: password "wrongpassword" fails, anything
 // else joins after ~0.8s; the setup network then stays up 2s (so the page sees "ok") and closes.
@@ -163,7 +229,7 @@ static struct {
 static char sim_host[48] = "claude-tidbyt-sim0.local";
 static const char* clients_file;  // --clients FILE
 
-static void simnet_publish(void) {
+static void simnet_publish_core(void) {
   app_set_setup(&app, simnet.setup ? SIM_SETUP_SSID : "", simnet.setup ? SIM_SETUP_PASS : "", simnet.setup ? "192.168.4.1" : "",
                 simnet.saved, simnet.join, simnet.join_ssid);
   if (simnet.setup) {
@@ -177,6 +243,8 @@ static void simnet_publish(void) {
   app_set_network(&app, simnet.setup ? "setup" : up ? "up" : "off", up ? "127.0.0.1" : "", up ? sim_host : "");
   app_set_net_alias(&app, up ? "claude-tidbyt.local" : "", false);
 }
+
+static void simnet_publish(void) { core(&(job_t){.kind = JOB_SIMNET}); }
 
 static void simnet_effect(const fx_t* f) {
   if (f->wifi_op == WIFI_ON || f->wifi_op == WIFI_OFF) {
@@ -356,7 +424,7 @@ static bool try_dispatch(conn_t* c) {
       .req_id = c->req_id,
   };
   fx_list_t fx = {.n = 0};
-  router_handle(&app, &req, now_ms(), &fx);
+  core(&(job_t){.kind = JOB_REQUEST, .req = &req, .now = now_ms(), .fx = &fx});
   bool replied = false;
   for (int i = 0; i < fx.n; i++) replied |= fx.v[i].kind == FX_REPLY && fx.v[i].req_id == c->req_id;
   if (!replied) {
@@ -383,7 +451,7 @@ static void on_readable(conn_t* c) {
   if (n <= 0) {
     if (c->parked) {
       fx_list_t fx = {.n = 0};
-      app_on_request_closed(&app, c->req_id, now_ms(), &fx);
+      core(&(job_t){.kind = JOB_CLOSED, .req_id = c->req_id, .now = now_ms(), .fx = &fx});
       run_effects(&fx);
     }
     conn_close(c);
@@ -442,7 +510,7 @@ static void tether_close(tether_req_t* t, const char* why) {
   LOG_I(TAG, "tether tag %u closed (%s)", (unsigned)t->tag, why);
   fx_list_t fx = {.n = 0};
   t->used = false;
-  app_on_request_closed(&app, t->req_id, now_ms(), &fx);
+  core(&(job_t){.kind = JOB_CLOSED, .req_id = t->req_id, .now = now_ms(), .fx = &fx});
   run_effects(&fx);
 }
 
@@ -487,7 +555,7 @@ static void tether_on_line(const char* line, size_t len) {
                         .token = token, .host = host, .req_id = tether_reqs[slot].req_id,
                         .trusted = true};  // the USB cable: physical access
       fx_list_t fx = {.n = 0};
-      router_handle(&app, &req, now_ms(), &fx);
+      core(&(job_t){.kind = JOB_REQUEST, .req = &req, .now = now_ms(), .fx = &fx});
       if (tether_reqs[slot].used) {
         bool replied = false;
         for (int i = 0; i < fx.n; i++) replied |= fx.v[i].kind == FX_REPLY && fx.v[i].req_id == req.req_id;
@@ -551,8 +619,7 @@ static void tether_noise_tick(uint32_t t) {
 
 // Same pacing as the device (core/frame.h): frames on the FRAME_MS grid, rendered at grid time, and the terminal
 // is only rewritten when the frame changed.
-static frame_dedupe_t term_shown;
-static void sim_set_pad(pad_kind_t k) {
+static void sim_set_pad_core(pad_kind_t k) {
   pad_state_t st = {.connected = true, .battery = PAD_BATTERY_UNKNOWN, .kind = (uint8_t)k};
   char name[32];
   snprintf(name, sizeof(name), "SIM %s", padmap_kind_name(k));
@@ -561,12 +628,13 @@ static void sim_set_pad(pad_kind_t k) {
         padmap_layout_name(k, app_face_layout(&app, k)));
 }
 
-static void draw_term(uint32_t t) {
-  static fb_t fb;
-  app_render(&app, &fb, t);
+static void sim_set_pad(pad_kind_t k) { core(&(job_t){.kind = JOB_SET_PAD, .pad = k}); }
+
+static void draw_term(bool changed) {
+  const fb_t* fb = &sim_fb;
   static int shown_sessions = -1, shown_pending = -1;  // the footer line shows these
   bool footer = app_session_count(&app) != shown_sessions || app_pending_count(&app) != shown_pending;
-  if (!frame_dedupe_changed(&term_shown, &fb) && !footer) return;
+  if (!changed && !footer) return;
   shown_sessions = app_session_count(&app);
   shown_pending = app_pending_count(&app);
   char out[64 * 16 * 48 + 64];
@@ -574,7 +642,7 @@ static void draw_term(uint32_t t) {
   o += (size_t)snprintf(out + o, sizeof(out) - o, "\x1b[H");
   for (int y = 0; y < FB_H; y += 2) {
     for (int x = 0; x < FB_W; x++) {
-      rgb_t a = fb_get(&fb, x, y), b = fb_get(&fb, x, y + 1);
+      rgb_t a = fb_get(fb, x, y), b = fb_get(fb, x, y + 1);
       o += (size_t)snprintf(out + o, sizeof(out) - o, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm\xe2\x96\x80", a.r, a.g,
                             a.b, b.r, b.g, b.b);
     }
@@ -585,6 +653,14 @@ static void draw_term(uint32_t t) {
                         "| %d sessions %d waiting \x1b[0m\x1b[K",
                         app_session_count(&app), app_pending_count(&app));
   write_all(STDOUT_FILENO, out, o);
+}
+
+// One frame, rendered on the core stack like the device's shell task does (headless too: the stack report and the
+// "frames" health counter cover rendering). --term then draws it here, on the main thread.
+static void render_frame(uint32_t t) {
+  job_t j = {.kind = JOB_RENDER, .now = t};
+  core(&j);
+  if (term_mode) draw_term(j.changed);
 }
 
 static void on_key(void) {
@@ -614,8 +690,7 @@ static void on_key(void) {
     }
   if (!b) return;
   fx_list_t fx = {.n = 0};
-  app_on_pad_press(&app, app_pad_kind(&app), b, held | b, now_ms(), &fx);  // keys = a controller, by position
-  app.held = 0;
+  core(&(job_t){.kind = JOB_PRESS, .b = b, .held = held | b, .now = now_ms(), .fx = &fx});
   run_effects(&fx);
 }
 
@@ -632,6 +707,7 @@ int main(int argc, char** argv) {
   const char* unit = "SIM0";
   int pad_kind = -1;
   int setup_port = 0;
+  long core_stack = SHELL_STACK_BYTES, selftest = -1;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--listen") && i + 1 < argc) listen_addr = argv[++i];
@@ -646,6 +722,8 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--setup-port") && i + 1 < argc) setup_port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--unit") && i + 1 < argc) unit = argv[++i];
     else if (!strcmp(argv[i], "--clients") && i + 1 < argc) clients_file = argv[++i];
+    else if (!strcmp(argv[i], "--core-stack") && i + 1 < argc) core_stack = atol(argv[++i]);
+    else if (!strcmp(argv[i], "--stack-selftest") && i + 1 < argc) selftest = atol(argv[++i]);
     else if (!strcmp(argv[i], "--pad") && i + 1 < argc) {
       pad_kind = padmap_kind_from_id(argv[++i]);
       if (pad_kind < 0) {
@@ -653,7 +731,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--pad KIND] [--unit ID] [--clients FILE]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi] [--setup] [--setup-port N] [--pad KIND] [--unit ID] [--clients FILE] [--core-stack BYTES] [--stack-selftest BYTES]\n", argv[0]);
       return 2;
     }
   }
@@ -677,6 +755,14 @@ int main(int argc, char** argv) {
   }
   atexit(restore_term);
 
+  if (core_stack < 0 || core_stack_start((size_t)core_stack)) LOG_W(TAG, "core stack: not constrained");
+  if (selftest >= 0) {  // prove the guard: N bytes deep on the core stack, then report and exit
+    core(&(job_t){.kind = JOB_BURN, .burn = (size_t)selftest});
+    core_stack_stats_t st;
+    core_stack_stats(&st);
+    printf("selftest ok: size %zu avail %zu used_max %zu free_min %zu\n", st.size, st.avail, st.used_max, st.free_min);
+    return 0;
+  }
   app_init(&app, now_ms());
   app.rng = sim_random;
   snprintf(app.transport, sizeof(app.transport), "sim");
@@ -755,7 +841,7 @@ int main(int argc, char** argv) {
         pfd[n] = (struct pollfd){.fd = conns[i].fd, .events = POLLIN};
         idx[n++] = i;
       }
-    int r = poll(pfd, (nfds_t)n, term_mode ? (int)frame_pacer_wait_ms(&pacer, now_ms()) : 33);
+    int r = poll(pfd, (nfds_t)n, (int)frame_pacer_wait_ms(&pacer, now_ms()));
     if (r < 0 && errno != EINTR) {
       LOG_E(TAG, "poll: %s", strerror(errno));
       break;
@@ -785,12 +871,12 @@ int main(int argc, char** argv) {
     }
     uint32_t t = now_ms();
     fx_list_t fx = {.n = 0};
-    app_on_tick(&app, t, &fx);
+    core(&(job_t){.kind = JOB_TICK, .now = t, .fx = &fx});
     run_effects(&fx);
     simnet_tick(t);
     tether_noise_tick(t);
     uint32_t frame_t;
-    if (term_mode && frame_pacer_due(&pacer, t, &frame_t)) draw_term(frame_t);
+    if (frame_pacer_due(&pacer, t, &frame_t)) render_frame(frame_t);
   }
   LOG_I(TAG, "sim shutting down");
   for (int i = 0; i < MAX_CONNS; i++)
