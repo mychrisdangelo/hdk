@@ -102,7 +102,7 @@ static void sync_net(void) {
   // while the setup network is up (BT starves it; BT is paused entirely then). pad.c searches at power-on: was = 1.
   pad_pause(ni.setup);
   static int was = 1;
-  int want = (s_pair_open || s_app.view == VIEW_BOOT || !pad_paired_once()) && !ni.setup;
+  int want = (s_pair_open || app_boot_searching(&s_app, now_ms()) || !pad_paired_once()) && !ni.setup;
   if (want != was) {
     pad_set_search(want);
     was = want;
@@ -317,7 +317,9 @@ int shell_start(const char* token, const char* transport_label) {
   cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
   cJSON_InitHooks(&hooks);
   app_init(&s_app, now_ms());
-  app_boot_window(&s_app, now_ms(), 30000);  // no button on the Tidbyt: power-on = pairing window
+  // No button on the Tidbyt: power-on = 30 s pairing window. Countdown screen only if nothing ever paired;
+  // otherwise straight to normal and the search runs quietly (a stolen/forgotten controller can re-pair).
+  app_boot_window(&s_app, now_ms(), 30000, !pad_paired_once());
   snprintf(s_app.transport, sizeof(s_app.transport), "%s", transport_label ? transport_label : "usb");
   s_wifi_configured = transport_label && strstr(transport_label, "wifi");
   if (token && token[0]) {

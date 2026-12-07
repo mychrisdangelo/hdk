@@ -622,17 +622,25 @@ static void test_mcp_server_handshake_and_tools(void) {
 }
 
 static void test_power_on_pairing_window(void) {
-  app_boot_window(&app, now, 30000);
+  app_boot_window(&app, now, 30000, true);  // never paired: countdown screen
   TEST_ASSERT_EQUAL(VIEW_BOOT, app.view);
   render_golden("boot_pairing");
   app_on_tick(&app, now + 5000, &fx);
   TEST_ASSERT_EQUAL(VIEW_BOOT, app.view);
+  TEST_ASSERT_TRUE(app_boot_searching(&app, now + 5000));
   app_on_tick(&app, now + 30001, &fx);  // time up → normal program
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
-  app_boot_window(&app, now, 10000);
+  TEST_ASSERT_FALSE(app_boot_searching(&app, now + 30001));
+  app_boot_window(&app, now, 30000, true);
   app.pad.connected = true;  // a controller connected → done early
   app_on_tick(&app, now + 100, &fx);
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  app.pad.connected = false;
+  app_boot_window(&app, now, 30000, false);  // paired before: normal screen, quiet search
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_TRUE(app_boot_searching(&app, now + 1000));
+  app_on_tick(&app, now + 30001, &fx);
+  TEST_ASSERT_FALSE(app_boot_searching(&app, now + 30001));
 }
 
 static void test_router_auth_and_errors(void) {

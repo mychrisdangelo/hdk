@@ -812,18 +812,24 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   update_lightbar(app, fx);
 }
 
-void app_boot_window(app_t* app, uint32_t now, uint32_t ms) {
-  app->view = VIEW_BOOT;
-  app->boot_until = now + ms;
+void app_boot_window(app_t* app, uint32_t now, uint32_t ms, bool show) {
+  if (show) app->view = VIEW_BOOT;
+  app->boot_until = (now + ms) | 1;  // 0 = no window
   app->boot_window_ms = ms ? ms : 1;
-  LOG_I(TAG, "power-on pairing window: %ums (controller search on)", (unsigned)ms);
+  LOG_I(TAG, "power-on pairing window: %ums, %s", (unsigned)ms,
+        show ? "PAIR? countdown (never paired)" : "searching quietly (paired controllers reconnect with PS)");
+}
+
+bool app_boot_searching(const app_t* app, uint32_t now) {
+  return app->boot_until && !time_reached(now, app->boot_until) && !app->pad.connected;
 }
 
 void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   app->now_ms = now;
-  if (app->view == VIEW_BOOT && (time_reached(now, app->boot_until) || app->pad.connected)) {
+  if (app->boot_until && (time_reached(now, app->boot_until) || app->pad.connected)) {
     LOG_I(TAG, "pairing window over (%s)", app->pad.connected ? "controller connected" : "time up");
-    app->view = VIEW_HOME;
+    app->boot_until = 0;
+    if (app->view == VIEW_BOOT) app->view = VIEW_HOME;
   }
   if (app->view == VIEW_SNAKE) {
     int r = snake_tick(&app->snake, now);

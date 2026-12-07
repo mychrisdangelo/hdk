@@ -211,6 +211,11 @@ static void on_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
     }
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
     ESP_LOGI(TAG, "associated with AP; waiting for DHCP");
+    // A link-local IPv6 address, so mDNS can answer the AAAA half of a lookup: Macs ask for v4 + v6 and,
+    // with no v6 answer, wait 5 s before using the v4 one (curl/Claude Code to claude-tidbyt.local took 5 s).
+    esp_err_t e6 = esp_netif_create_ip6_linklocal(s_sta);
+    if (e6 == ESP_OK) ESP_LOGI(TAG, "ipv6 link-local requested (fast .local lookups)");
+    else ESP_LOGW(TAG, "ipv6 link-local failed: %s (.local lookups may take 5 s)", esp_err_to_name(e6));
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
     wifi_event_sta_disconnected_t* e = data;
     taskENTER_CRITICAL(&s_mux);
@@ -260,6 +265,9 @@ static void on_event(void* arg, esp_event_base_t base, int32_t id, void* data) {
     ESP_LOGI(TAG, "setup network: a device joined");
   } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
     ESP_LOGI(TAG, "setup network: a device left");
+  } else if (base == IP_EVENT && id == IP_EVENT_GOT_IP6) {
+    ip_event_got_ip6_t* e = data;
+    ESP_LOGI(TAG, "got ipv6: " IPV6STR, IPV62STR(e->ip6_info.ip));
   } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
     ESP_LOGW(TAG, "lost ip");
     set_state(NET_JOINING, "");

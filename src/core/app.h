@@ -162,8 +162,10 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now_ms, fx_list_t* fx);
 void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);
 // Power-on pairing window (device only; the Tidbyt has no button, so restarting it = "pair a controller"):
-// shows a countdown for `ms`, ends early when a controller connects or presses a button.
-void app_boot_window(app_t* app, uint32_t now_ms, uint32_t ms);
+// searches for `ms`, ending early when a controller connects. show = the PAIR? countdown screen (only for a
+// Tidbyt that has never paired); otherwise the normal screen and the search runs quietly in the background.
+void app_boot_window(app_t* app, uint32_t now_ms, uint32_t ms, bool show);
+bool app_boot_searching(const app_t* app, uint32_t now_ms);  // power-on window still open
 // The HTTP client behind a parked request went away (e.g. answered in the terminal).
 void app_on_request_closed(app_t* app, uint32_t req_id, uint32_t now_ms, fx_list_t* fx);
 

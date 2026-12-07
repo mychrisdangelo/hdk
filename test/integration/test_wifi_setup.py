@@ -107,3 +107,6 @@ def test_status_page_without_token(setup_sim):
     lan, _ = setup_sim
     st, html = call(lan + "/")
     assert st == 200 and "Claude Tidbyt" in html and "Claude sessions" in html
+    for ep in ("/mcp", "/hooks/decide", "/api/v1/state", "claude mcp add"):  # endpoints advertised…
+        assert ep in html, ep
+    assert TOKEN not in html  # …but never the token
