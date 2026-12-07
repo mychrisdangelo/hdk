@@ -21,7 +21,9 @@ def in_thread(fn, *args, **kw):
 def test_health_is_public_and_reports_counts(sim):
     status, data = sim.request("GET", "/api/v1/health", token=None)
     body = json.loads(data)
-    assert status == 200 and body["ok"] and body["name"] == "claude-tidbyt" and body["sessions"] == 0
+    assert status == 200 and body["ok"] and body["name"] == "claude-tidbyt" and body["api"] == 1
+    status, data = sim.request("GET", "/api/v1/health")  # with the token (if any): the full picture
+    assert json.loads(data)["sessions"] == 0
 
 
 def test_status_hooks_build_sessions_per_machine(sim):
@@ -95,9 +97,7 @@ def test_device_timeout_returns_empty_so_terminal_asks(sim):
 
 def test_client_hangup_clears_the_prompt(sim):
     body = (FIXTURES / "permission_request_bash.json").read_bytes()
-    s = socket.create_connection(("127.0.0.1", int(sim.base.rsplit(":", 1)[1])))
-    s.sendall(b"POST /hooks/decide HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
-              + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    s = sim.raw_post("/hooks/decide", body)
     sim.wait_pending(1)
     s.close()  # e.g. the user answered in the terminal and Claude Code dropped the hook
     sim.wait_pending(0)
@@ -122,6 +122,9 @@ def test_screen_endpoint_returns_ppm(sim):
 @pytest.mark.sim_args("--token", "s3cret")
 def test_token_required_when_configured(sim):
     assert sim.request("GET", "/api/v1/health", token=None)[0] == 200
+    if sim.tethered:  # the USB cable is trusted: physical access beats any token
+        assert sim.hook("session_start", token=None) == (200, {})
+        return
     assert sim.hook("session_start", token=None)[0] == 401
     assert sim.hook("session_start", token="wrong")[0] == 401
     assert sim.hook("session_start") == (200, {})

@@ -30,7 +30,21 @@ def free_port() -> int:
     return port
 
 
-DEVICE_URL = os.environ.get("TIDBYT_URL")  # e.g. http://127.0.0.1:8064 (bridge) → also run against the real Tidbyt
+DEVICE_URL = os.environ.get("TIDBYT_URL")  # http://127.0.0.1:8064 (USB bridge) or http://claude-tidbyt.local (WiFi)
+WIFI_TOKEN = "wifi-test-token"  # the "wifi" param: sim behaving like the device on WiFi (untrusted link, token)
+
+
+def device_token() -> str | None:
+    """Token for the real device: $TIDBYT_TOKEN, else the one tools/tb.py baked in (.device-token, gitignored)."""
+    if os.environ.get("TIDBYT_TOKEN"):
+        return os.environ["TIDBYT_TOKEN"]
+    f = ROOT / ".device-token"
+    return f.read_text().strip() if f.exists() else None
+
+
+def device_is_usb(url: str) -> bool:
+    from urllib.parse import urlparse
+    return urlparse(url).hostname in ("127.0.0.1", "localhost")
 
 
 class Sim:
@@ -52,6 +66,19 @@ class Sim:
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             return e.code, e.read()
+
+    def raw_post(self, path: str, body: bytes, token: str | None = "default") -> socket.socket:
+        """Send a POST on a raw socket and leave it open (to hang up on a parked request later)."""
+        from urllib.parse import urlparse
+        u = urlparse(self.base)
+        s = socket.create_connection((u.hostname, u.port or 80), timeout=10)
+        tok = self.token if token == "default" else token
+        head = (f"POST {path} HTTP/1.1\r\nHost: {u.hostname}\r\nContent-Type: application/json\r\n"
+                f"X-Tidbyt-Host: mac-a\r\nContent-Length: {len(body)}\r\n")
+        if tok:
+            head += f"X-Tidbyt-Token: {tok}\r\n"
+        s.sendall(head.encode() + b"\r\n" + body)
+        return s
 
     def hook(self, fixture: str, host: str = "mac-a", decide: bool = False, **kw):
         body = (FIXTURES / f"{fixture}.json").read_bytes()
@@ -87,24 +114,31 @@ def _wait_line(proc, prefix: str, timeout: float = 10) -> str:
     raise AssertionError(f"process never printed {prefix!r}")
 
 
-@pytest.fixture(params=["direct", "tether"] + (["device"] if DEVICE_URL else []))
+@pytest.fixture(params=["direct", "tether", "wifi"] + (["device"] if DEVICE_URL else []))
 def sim(request):
-    """The simulator reached directly over HTTP, and through tools/bridge.py over the USB tether protocol
-    (pty) with fake device logs interleaved — the same path a real Tidbyt on USB takes."""
+    """The simulator reached directly over HTTP; through tools/bridge.py over the USB tether protocol (pty) with
+    fake device logs interleaved — the path a real Tidbyt on USB takes; and as "wifi": an untrusted network
+    link that needs the token, like the device's WiFi. "device" = the real Tidbyt at $TIDBYT_URL."""
     marker = request.node.get_closest_marker("sim_args")
     extra = list(marker.args) if marker else []
+    if request.param == "wifi" and "--token" not in extra:
+        extra += ["--token", WIFI_TOKEN]
+    if request.param == "wifi":
+        extra += ["--wifi"]
     token = extra[extra.index("--token") + 1] if "--token" in extra else None
     if request.param == "device":
         if extra:
             pytest.skip(f"needs simulator flags {extra}")
-        s = Sim(DEVICE_URL.rstrip("/"), os.environ.get("TIDBYT_TOKEN"), None)
+        s = Sim(DEVICE_URL.rstrip("/"), device_token(), None)
         status, _ = s.request("POST", "/api/v1/reset", b"")
         assert status == 200, f"device at {DEVICE_URL} not reachable / no reset ({status})"
-        s.tethered = True
+        s.tethered = device_is_usb(DEVICE_URL)
+        s.kind = "device-usb" if s.tethered else "device-wifi"
         yield s
         s.request("POST", "/api/v1/reset", b"")
         return
-    name = request.node.name.replace("[", "-").replace("]", "")
+    import re
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", request.node.name).strip("-")
     (ROOT / "logs").mkdir(exist_ok=True)
     log = open(ROOT / "logs" / f"sim-test-{name}.log", "w")
     port = free_port()
@@ -138,6 +172,7 @@ def sim(request):
                 raise AssertionError("bridge never saw the simulator's HELLO")
         s = Sim(base_port, token, simp)
         s.tethered = tethered
+        s.kind = request.param
         yield s
     finally:
         for pr in reversed(procs):

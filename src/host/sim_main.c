@@ -1,7 +1,11 @@
 // Claude Tidbyt simulator: the real core (router + reducer + views) behind a POSIX HTTP server.
 //
 //   python3 tools/tb.py sim [--port 8064] [--listen 127.0.0.1] [--token T] [--timeout-ms N] [--term] [--record DIR]
-//                           [--tether [--tether-noise]]
+//                           [--tether [--tether-noise]] [--wifi]
+//
+// Auth mirrors the device: HTTP is an untrusted network link (with --token, everything but a minimal health needs
+// X-Tidbyt-Token); the tether pty is trusted like the USB cable. --wifi also pretends WiFi is up (NETWORK row,
+// IP on the idle screen) so the sim behaves like the device on WiFi.
 //
 // --tether also serves the API over the USB tether protocol (core/tether.h) on a pseudo-terminal, exactly
 // like the device does over its UART; prints "tether pty /dev/ttysN" so tools/bridge.py can attach to it.
@@ -26,6 +30,7 @@
 #include <unistd.h>
 
 #include "core/app.h"
+#include "core/jsontrim.h"
 #include "core/log.h"
 #include "core/router.h"
 #include "core/tether.h"
@@ -102,6 +107,8 @@ static const char* reason(int status) {
     case 400: return "Bad Request";
     case 401: return "Unauthorized";
     case 404: return "Not Found";
+    case 413: return "Payload Too Large";
+    case 503: return "Service Unavailable";
     default: return "Error";
   }
 }
@@ -189,6 +196,14 @@ static bool try_dispatch(conn_t* c) {
   char* q = strchr(path, '?');
   if (q) *q = 0;
   c->req_id = next_req++;
+  if (body_len > HTTP_MAX_BODY) {  // same limit and answer as the device
+    LOG_W(TAG, "req %u %s %s: body %zu bytes > %u → 413", (unsigned)c->req_id, method, path, body_len, HTTP_MAX_BODY);
+    fx_list_t fx = {.n = 0};
+    static const char big[] = "{\"error\":\"payload too large\"}";
+    fx_push_reply(&fx, c->req_id, 413, "application/json", strdup(big), sizeof(big) - 1);
+    run_effects(&fx);
+    return true;
+  }
   if (record_dir && !strncmp(path, "/hooks", 6)) {
     char fn[512], ev[48] = "unknown";
     const char* e = memmem(c->buf + head_len, body_len, "\"hook_event_name\":\"", 19);
@@ -201,11 +216,13 @@ static bool try_dispatch(conn_t* c) {
       LOG_I(TAG, "recorded %s", fn);
     } else LOG_W(TAG, "cannot record to %s", fn);
   }
+  if (!strncmp(path, "/hooks", 6)) body_len = hook_body_compact(c->buf + head_len, body_len, JSONTRIM_DEFAULT_MAX_FIELD, NULL);
   http_req_t req = {
       .method = method,
       .path = path,
       .body = c->buf + head_len,
       .body_len = body_len,
+      .trusted = false,  // a network link, like device WiFi
       .token = header(headers, "X-Tidbyt-Token", token, sizeof(token)),
       .host = header(headers, "X-Tidbyt-Host", host, sizeof(host)),
       .req_id = c->req_id,
@@ -339,7 +356,8 @@ static void tether_on_line(const char* line, size_t len) {
       LOG_I(TAG, "<- tether tag %u %s %s (%zu bytes) req %u", (unsigned)ev.tag, method, path, ev.len - (size_t)off,
             (unsigned)tether_reqs[slot].req_id);
       http_req_t req = {.method = method, .path = path, .body = (char*)ev.data + off, .body_len = ev.len - (size_t)off,
-                        .token = token, .host = host, .req_id = tether_reqs[slot].req_id};
+                        .token = token, .host = host, .req_id = tether_reqs[slot].req_id,
+                        .trusted = true};  // the USB cable: physical access
       fx_list_t fx = {.n = 0};
       router_handle(&app, &req, now_ms(), &fx);
       if (tether_reqs[slot].used) {
@@ -459,6 +477,7 @@ int main(int argc, char** argv) {
   const char* listen_addr = "127.0.0.1";
   const char* token = getenv("TIDBYT_TOKEN");
   long timeout_ms = 0;
+  bool wifi = false;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--listen") && i + 1 < argc) listen_addr = argv[++i];
@@ -468,8 +487,9 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--record") && i + 1 < argc) record_dir = argv[++i];
     else if (!strcmp(argv[i], "--tether")) tether_fd = 0;  // opened after app_init
     else if (!strcmp(argv[i], "--tether-noise")) tether_noise = true;
+    else if (!strcmp(argv[i], "--wifi")) wifi = true;
     else {
-      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]] [--wifi]\n", argv[0]);
       return 2;
     }
   }
@@ -497,6 +517,10 @@ int main(int argc, char** argv) {
   snprintf(app.transport, sizeof(app.transport), "sim");
   if (token && *token) snprintf(app.token, sizeof(app.token), "%s", token);
   if (timeout_ms > 0) app.decide_timeout_ms = (uint32_t)timeout_ms;
+  if (wifi) {
+    snprintf(app.transport, sizeof(app.transport), "wifi");
+    app_set_network(&app, "up", "127.0.0.1", "claude-tidbyt.local");
+  }
 
   int lfd = socket(AF_INET, SOCK_STREAM, 0);
   int one = 1;

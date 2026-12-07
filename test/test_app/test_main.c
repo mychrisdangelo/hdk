@@ -400,6 +400,63 @@ static void test_golden_views(void) {
   render_golden("claude_menu");
 }
 
+
+static uint32_t request_trusted(const char* method, const char* path, const char* body) {
+  http_req_t r = {.method = method, .path = path, .body = body, .body_len = body ? strlen(body) : 0,
+                  .req_id = next_id++, .trusted = true};
+  router_handle(&app, &r, now, &fx);
+  return r.req_id;
+}
+
+// Over WiFi (untrusted) a token gates everything but a minimal health; the USB tether is trusted.
+static void test_router_wifi_auth(void) {
+  snprintf(app.token, sizeof(app.token), "s3cret");
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
+  uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(h)->body, "\"authed\":false"));
+  TEST_ASSERT_NULL(strstr(reply_for(h)->body, "sessions"));      // nothing about your sessions
+  TEST_ASSERT_NULL(strstr(reply_for(h)->body, "192.168.1.42"));  // nor the network
+  uint32_t h2 = request("GET", "/api/v1/health", NULL, "s3cret");
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(h2)->body, "\"ip\":\"192.168.1.42\""));
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(h2)->body, "\"sessions\":0"));
+  // a decision without a token: 401 at once, never parked, never shown
+  size_t n;
+  char* body = fixture("permission_request_bash", &n);
+  http_req_t r = {.method = "POST", .path = "/hooks/decide", .body = body, .body_len = n, .host = "evil", .req_id = next_id++};
+  router_handle(&app, &r, now, &fx);
+  free(body);
+  TEST_ASSERT_EQUAL_INT(401, reply_for(r.req_id)->status);
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  // pressing buttons remotely is the dangerous one
+  uint32_t i = request("POST", "/api/v1/input", "{\"button\":\"cross\"}", "S3CRET");
+  TEST_ASSERT_EQUAL_INT(401, reply_for(i)->status);
+  TEST_ASSERT_EQUAL_INT(401, reply_for(request("GET", "/api/v1/state", NULL, "s3cre"))->status);
+  TEST_ASSERT_EQUAL_INT(401, reply_for(request("GET", "/api/v1/screen.ppm", NULL, NULL))->status);
+  TEST_ASSERT_EQUAL_INT(401, reply_for(request("POST", "/api/v1/reset", "", "s3cretX"))->status);
+  // USB tether: trusted without a token
+  TEST_ASSERT_EQUAL_INT(200, reply_for(request_trusted("GET", "/api/v1/state", NULL))->status);
+  uint32_t th = request_trusted("GET", "/api/v1/health", NULL);
+  TEST_ASSERT_NOT_NULL(strstr(reply_for(th)->body, "\"authed\":true"));
+}
+
+static void test_network_row_and_boot_address(void) {
+  menu_item_t items[APP_MENU_MAX];
+  TEST_ASSERT_EQUAL_INT(1, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  app_set_network(&app, "joining", "", "claude-tidbyt.local");
+  TEST_ASSERT_EQUAL_INT(2, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[1].kind);
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
+  render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
+  press(BTN_PS, 0);
+  press(BTN_DOWN, 0);  // controller test → network
+  TEST_ASSERT_EQUAL_INT(1, app.menu_cursor);
+  render_golden("claude_menu_network");
+  press(BTN_CROSS, 0);  // info only: stays in the menu
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_status_flow_replies_immediately);
@@ -428,5 +485,7 @@ int main(void) {
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_router_input_and_state_and_screen);
   RUN_TEST(test_golden_views);
+  RUN_TEST(test_router_wifi_auth);
+  RUN_TEST(test_network_row_and_boot_address);
   return UNITY_END();
 }

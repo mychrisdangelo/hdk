@@ -33,7 +33,30 @@ static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
   glyph_draw(fb, 29, 3, GLYPH_SPARK, (now / 400) % 2 ? C_ORANGE : rgb(150, 70, 25));
   text_draw(fb, 20, 11, "CLAUDE", C_ORANGE);
   text_draw(fb, 4, 19, "NO SESSIONS", C_DIM);
-  text_ticker(fb, 0, 26, 64, app->transport[0] ? "CONNECT A CLAUDE CODE SESSION" : "", C_FAINT, now);
+  // At boot (no sessions yet) this is where you read the device's address.
+  char where[80];
+  if (app->net_ip[0]) {
+    snprintf(where, sizeof(where), "%s  %s", app->net_ip, app->net_host);  // IP first: it fits without scrolling
+    text_ticker(fb, 0, 26, 64, where, C_BLUE, now);
+  } else if (!strcmp(app->net_state, "joining")) {
+    text_ticker(fb, 0, 26, 64, "WIFI JOINING...", C_FAINT, now);
+  } else {
+    text_ticker(fb, 0, 26, 64, app->transport[0] ? "CONNECT A CLAUDE CODE SESSION" : "", C_FAINT, now);
+  }
+}
+
+// Home menu NETWORK row: "192.168.1.42" (green ⏺, fits 64px) / "WIFI JOINING" / "WIFI OFF".
+static void network_label(const app_t* app, char* out, size_t n, rgb_t* c) {
+  if (app->net_ip[0]) {
+    snprintf(out, n, "%s", app->net_ip);
+    *c = C_GREEN;
+  } else if (!strcmp(app->net_state, "joining")) {
+    snprintf(out, n, "WIFI JOINING");
+    *c = C_AMBER;
+  } else {
+    snprintf(out, n, "WIFI OFF");
+    *c = C_DIM;
+  }
 }
 
 // Claude Code's permission mode, as its terminal footer shows it ("⏵⏵ auto mode on", "⏸ plan mode on").
@@ -271,6 +294,9 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       g = GLYPH_PAD;
       gc = C_BLUE;
       snprintf(label, sizeof(label), "CONTROLLER TEST");
+    } else if (items[i].kind == MENU_INFO_NETWORK) {
+      g = GLYPH_DOT;
+      network_label(app, label, sizeof(label), &gc);
     } else {
       const session_t* s = &app->sessions[items[i].session];
       bool needs = session_needs_you(app, items[i].session);
@@ -292,7 +318,7 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
     return;
   }
   if (app->view == VIEW_DIAG) {
-    diag_status_t st = {.wifi_up = false, .http_active = false, .report_hz = app->pad_hz};
+    diag_status_t st = {.wifi_up = !strcmp(app->net_state, "up"), .http_active = false, .report_hz = app->pad_hz};
     view_diag_pad(fb, &app->pad, &st, now_ms);
     return;
   }

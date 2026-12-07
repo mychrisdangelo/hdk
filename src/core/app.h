@@ -10,6 +10,7 @@
 
 #define APP_MAX_SESSIONS 12
 #define APP_MAX_PENDING 8
+#define APP_VERSION "0.4.0-wifi"
 #define APP_DEFAULT_DECIDE_TIMEOUT_MS 240000u  // < hook timeout (300s) so we always answer first
 
 enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
@@ -55,7 +56,7 @@ typedef struct {
 typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG } view_t;
 
 // One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER } menu_kind_t;
+typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_INFO_NETWORK } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // MENU_SESSION: index into sessions
@@ -78,7 +79,11 @@ typedef struct {
   int menu_cursor;     // VIEW_MENU selection
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
   uint32_t pad_hz;     // controller reports/s
-  char health_extra[256];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
+  char health_extra[512];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
+  // Network, kept fresh by the shell. net_state "" = this build/sim has no WiFi (no NETWORK row, no IP shown).
+  char net_state[12];  // "off" | "joining" | "up"
+  char net_ip[16];     // dotted quad while up, else ""
+  char net_host[32];   // mDNS name, e.g. "claude-tidbyt.local"
 } app_t;
 
 typedef enum { FX_REPLY, FX_PAD } fx_kind_t;
@@ -120,7 +125,9 @@ typedef enum { PB_NONE, PB_YES, PB_ALWAYS, PB_NO } perm_button_t;
 int app_permission_buttons(const pending_t* p);
 perm_button_t app_permission_button(const pending_t* p, int i);
 
-int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps
+int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps, then NETWORK (if any)
+// Shell → app: WiFi state changed (state "off"/"joining"/"up", ip "" unless up). Logs transitions.
+void app_set_network(app_t* app, const char* state, const char* ip, const char* host);
 const char* app_view_name(view_t v);
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);

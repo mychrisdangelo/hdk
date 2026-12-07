@@ -46,14 +46,35 @@ static void reply_error(fx_list_t* fx, uint32_t id, int status, const char* msg)
   reply_json(fx, id, status, dup_str(buf));
 }
 
-static char* health_json(const app_t* app, uint32_t now) {
-  char buf[512];
+static char* health_json(const app_t* app, uint32_t now, bool authed) {
+  char buf[1024];
+  if (!authed) {  // anyone on the LAN may ask "are you there?" — nothing more
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"version\":\"%s\",\"auth\":true,"
+             "\"authed\":false}", APP_VERSION);
+    return dup_str(buf);
+  }
+  char net[96] = "";
+  if (app->net_state[0])
+    snprintf(net, sizeof(net), ",\"wifi\":\"%s\",\"ip\":\"%s\",\"mdns\":\"%s\"", app->net_state, app->net_ip, app->net_host);
   snprintf(buf, sizeof(buf),
-           "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"transport\":\"%s\",\"uptime_ms\":%u,"
-           "\"sessions\":%d,\"pending\":%d,\"auth\":%s%s%s}",
-           app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
-           app->token[0] ? "true" : "false", app->health_extra[0] ? ",\"device\":" : "", app->health_extra);
+           "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"version\":\"%s\",\"transport\":\"%s\",\"uptime_ms\":%u,"
+           "\"sessions\":%d,\"pending\":%d,\"auth\":%s,\"authed\":true%s%s%s}",
+           APP_VERSION, app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
+           app->token[0] ? "true" : "false", net, app->health_extra[0] ? ",\"device\":" : "", app->health_extra);
   return dup_str(buf);
+}
+
+// Constant-time compare (no early exit on the first wrong byte).
+static bool token_eq(const char* a, const char* b) {
+  size_t na = strlen(a), nb = strlen(b);
+  unsigned char d = (unsigned char)(na != nb);
+  for (size_t i = 0; i < nb; i++) d |= (unsigned char)(a[i < na ? i : 0] ^ b[i]);
+  return d == 0;
+}
+
+static bool is_authed(const app_t* app, const http_req_t* req) {
+  if (req->trusted || !app->token[0]) return true;  // USB tether, or a dev sim without a token
+  return req->token && token_eq(req->token, app->token);
 }
 
 static char* state_json(const app_t* app) {
@@ -146,13 +167,16 @@ static void handle_screen(const app_t* app, const http_req_t* req, uint32_t now,
 
 void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* fx) {
   const bool get = !strcmp(req->method, "GET"), post = !strcmp(req->method, "POST");
-  LOG_I(TAG, "req %u %s %s (%u bytes) host=%s", (unsigned)req->req_id, req->method, req->path,
-        (unsigned)req->body_len, req->host ? req->host : "-");
+  LOG_I(TAG, "req %u %s %s (%u bytes) host=%s%s", (unsigned)req->req_id, req->method, req->path,
+        (unsigned)req->body_len, req->host ? req->host : "-", req->trusted ? " [trusted link]" : "");
+  const bool authed = is_authed(app, req);
   if (get && !strcmp(req->path, "/api/v1/health")) {
-    reply_json(fx, req->req_id, 200, health_json(app, now));
+    reply_json(fx, req->req_id, 200, health_json(app, now, authed));
     return;
   }
-  if (app->token[0] && (!req->token || strcmp(req->token, app->token))) {
+  if (!authed) {  // never parked, never shown: Claude Code falls back to its terminal prompt
+    LOG_W(TAG, "req %u %s %s from host=%s: %s token → 401", (unsigned)req->req_id, req->method, req->path,
+          req->host ? req->host : "-", req->token ? "wrong" : "no");
     reply_error(fx, req->req_id, 401, "unauthorized");
     return;
   }

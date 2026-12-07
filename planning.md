@@ -30,6 +30,7 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - 💬 Quick replies when Claude finishes (Stop → `decision:block` + canned follow-up: "keep going", "run the tests", "commit it").
 - 💬 Switch permission mode while answering a prompt ("YES + switch to accept edits", via `setMode`).
 - 📌 Pairing UX on screen for new controllers.
+- 💤 (parked by user 2026-12-06, not for a while) One DualSense, several Tidbyts: a DualSense remembers only one paired host, so one Tidbyt holds the controller and relays presses to the others over WiFi. Home menu → DEVICES → pick a Tidbyt; hold PS to come back. Tidbyts pair with each other with the same on-screen code (§4b). Not for a while; would need WiFi + pairing first.
 - ✏️ Security model: pair a computer by typing the code shown on the Tidbyt into the Claude session → per-machine token (pencilled in §4b).
 
 **Look & feel**
@@ -340,6 +341,12 @@ The device is a small console with apps, launched from a home menu (PS button):
   - Not doing: recreations of existing commercial games or running commercial ROMs (e.g. Mario) — off the table, and NES's 256×240 would be unreadable at 64×32 anyway.
 - Architecture: each app = a view + a reducer slice in `core/`, same golden-frame testing; a single app task still owns state.
 
+### F4 — One controller, many Tidbyts  *(parked — not for a while; user, 2026-12-06. No tasks in any phase.)*
+- A DualSense remembers only one paired host. So one Tidbyt holds the controller and **relays presses to the other Tidbyts over WiFi**.
+- Home menu → **DEVICES** → pick a Tidbyt to drive; hold PS to come back to your own.
+- Tidbyts pair with each other with the same on-screen code as computers (§4b); relayed presses must carry that **paired device token** (device-to-device pairing), never an open `/api/v1/input`.
+- The remote Tidbyt's screen shows which controller / Tidbyt is driving it.
+
 ## 7. How to get things done (cheat sheet)
 
 | I want to… | Skill | Command |
@@ -371,3 +378,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — Second unit ("factory 2", MAC 24:4c:ab:e2:23:74) flashed over plain USB: auto-reset into download mode works, no IO0 wire needed; efuses show no flash encryption / secure boot. Full flash backed up first (`backups/stock-factory2-244cabe22374-*.bin`). `tb.py backup` now reads in 256KB MD5-verified chunks, resumes after a dropped link, and names files by MAC.
 - **2026-12-06** — RULE (user): nothing installed or left running on the Mac. The Tidbyt is a network service; a skill tells Claude how to connect (hooks in settings), that's all. Login-agent idea dropped (never installed). USB bridge demoted to a dev/debug tool run inside a session; port commands stop it. Next: device WiFi + HTTP server + mDNS so the product needs no Mac software.
 - **2026-12-06** — Pencilled in the security model (§4b): computers pair by typing the code shown on the Tidbyt into Claude → per-machine token; token gates everything but pairing/setup; `/input` off in production; plaintext HTTP accepted for home v1 with TLS pinning as the upgrade path.
+- **2026-12-06** — User approved the F4 idea "one DualSense, several Tidbyts" (the Tidbyt holding the controller relays presses to other Tidbyts over WiFi; DEVICES menu; device-to-device pairing token), then parked it: not for a while. Recorded in §0b/§6b only, no tasks.

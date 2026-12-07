@@ -1,6 +1,10 @@
 // HTTP API v1, transport-agnostic: the shell (sim sockets, esp_http_server, USB bridge) builds an
 // http_req_t, calls router_handle, then executes fx (replies may arrive later for parked requests).
+//
+// Auth: when app->token is set, every untrusted request except GET /api/v1/health needs X-Tidbyt-Token.
+// Without it: 401 at once (hooks are never parked or shown), and health is reduced to {ok,name,api,version}.
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -14,7 +18,11 @@ typedef struct {
   const char* token;   // X-Tidbyt-Token header, NULL if absent
   const char* host;    // X-Tidbyt-Host header (machine label), NULL if absent
   uint32_t req_id;     // unique per request, assigned by the shell
+  bool trusted;        // came over a trusted link (USB tether): no token needed. WiFi/LAN is never trusted.
 } http_req_t;
+
+// Largest request body a transport accepts (bigger → 413; hook bodies are trimmed first, see core/jsontrim.h).
+#define HTTP_MAX_BODY (1024u * 1024u)
 
 void router_handle(app_t* app, const http_req_t* req, uint32_t now_ms, fx_list_t* fx);
 // "cross" → BTN_CROSS etc. Returns 0 if unknown.

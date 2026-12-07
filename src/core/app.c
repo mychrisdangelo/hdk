@@ -482,7 +482,19 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
   for (int i = 0; i < APP_MAX_SESSIONS && n < max; i++)
     if (app->sessions[i].used) out[n++] = (menu_item_t){.kind = MENU_SESSION, .session = i};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_CONTROLLER, .session = -1};
+  if (app->net_state[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_INFO_NETWORK, .session = -1};
   return n;
+}
+
+void app_set_network(app_t* app, const char* state, const char* ip, const char* host) {
+  if (!state) state = "";
+  if (!ip) ip = "";
+  if (!host) host = "";
+  if (!strcmp(app->net_state, state) && !strcmp(app->net_ip, ip) && !strcmp(app->net_host, host)) return;
+  LOG_I(TAG, "network %s -> %s%s%s", app->net_state[0] ? app->net_state : "-", state[0] ? state : "-", ip[0] ? " " : "", ip);
+  str_copy(app->net_state, sizeof(app->net_state), state);
+  str_copy(app->net_ip, sizeof(app->net_ip), ip);
+  str_copy(app->net_host, sizeof(app->net_host), host);
 }
 
 static void open_menu(app_t* app) {
@@ -507,6 +519,8 @@ static void press_menu(app_t* app, button_t b) {
     if (it->kind == MENU_APP_CONTROLLER) {
       app->view = VIEW_DIAG;
       LOG_I(TAG, "menu → controller test");
+    } else if (it->kind == MENU_INFO_NETWORK) {
+      LOG_I(TAG, "menu → network row (info only): wifi=%s ip=%s", app->net_state, app->net_ip[0] ? app->net_ip : "-");
     } else {
       app->focus_session = it->session;
       app->view = VIEW_HOME;
