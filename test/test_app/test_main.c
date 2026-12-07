@@ -448,18 +448,19 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(8, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Computers + Controller settings
+  TEST_ASSERT_EQUAL_INT(9, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Computers + Controller settings
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
   TEST_ASSERT_EQUAL(MENU_APP_PAIR, items[3].kind);
   TEST_ASSERT_EQUAL(MENU_APP_SNAKE, items[4].kind);
   TEST_ASSERT_EQUAL(MENU_APP_LANDER, items[5].kind);  // the games sit together
-  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[6].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_DUSTRUN, items[6].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[7].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(9, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[7].kind);  // NETWORK, then Controller settings last
-  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[8].kind);  // NETWORK last, only on a build with WiFi
+  TEST_ASSERT_EQUAL_INT(10, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[8].kind);  // NETWORK, then Controller settings last
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[9].kind);  // NETWORK last, only on a build with WiFi
   TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
 }
 
@@ -471,7 +472,7 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   app_menu_items(&app, items, APP_MENU_MAX);
   app.menu_cursor = 0;
   press(BTN_UP, 0);  // wraps to the last row: Controller settings
-  TEST_ASSERT_EQUAL_INT(7, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(8, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);  // its submenu
@@ -506,13 +507,13 @@ static void test_menu_survives_a_session_ending_under_the_cursor(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
   press(BTN_PS, 0);
-  app.menu_cursor = 6;  // Controller settings, the last row
-  post("/hooks", "session_end", "mac-b");  // 6 rows now: the cursor points past the end
+  app.menu_cursor = 8;  // Controller settings, the last row
+  post("/hooks", "session_end", "mac-b");  // 8 rows now: the cursor points past the end
   fb_t fb;
   app_render(&app, &fb, now);  // must not read past the list
   press(BTN_DOWN, 0);
-  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 6);
-  app.menu_cursor = 6;
+  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 8);
+  app.menu_cursor = 8;
   press(BTN_CROSS, 0);  // clamped to the last row (Controller settings), not garbage
   TEST_ASSERT_EQUAL(VIEW_PADSET, app.view);
 }
@@ -1402,20 +1403,141 @@ static void test_lander_shows_the_bang_when_a_prompt_waits(void) {
   TEST_ASSERT_TRUE(c.r == 255 && c.g == 60 && c.b == 200);
 }
 
+// ================================================================ DUSTRUN (in the app; the game itself: test_dustrun)
+
+static void test_dustrun_from_the_menu_races_pauses_and_comes_back(void) {
+  int row = menu_index(MENU_APP_DUSTRUN);
+  TEST_ASSERT_EQUAL_INT(menu_index(MENU_APP_LANDER) + 1, row);  // with the other games…
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[n - 1].kind);  // …and CONTROLLER SETTINGS stays last
+  open_app(MENU_APP_DUSTRUN);
+  TEST_ASSERT_EQUAL(VIEW_DUSTRUN, app.view);
+  dustrun_t* g = &app.dustrun;
+  TEST_ASSERT_EQUAL(DUSTRUN_TITLE, g->state);
+  press(BTN_CROSS, 0);  // the lights
+  TEST_ASSERT_EQUAL(DUSTRUN_COUNTDOWN, g->state);
+  fx_free(&fx);
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_TRUE(rumbled(30));  // the first red light: a tick
+  uint32_t t = now;
+  while (g->state == DUSTRUN_COUNTDOWN) app_on_tick(&app, t += 25, &fx);
+  TEST_ASSERT_EQUAL(DUSTRUN_RACING, g->state);
+  now = t;
+  press(BTN_OPTIONS, 0);  // OPTIONS pauses in the game
+  TEST_ASSERT_EQUAL(DUSTRUN_PAUSED, g->state);
+  TEST_ASSERT_EQUAL(VIEW_DUSTRUN, app.view);
+  int32_t left = g->time_left;
+  for (int i = 1; i <= 5; i++) app_on_tick(&app, now + 100u * i, &fx);
+  TEST_ASSERT_EQUAL_INT32(left, g->time_left);
+  press(BTN_OPTIONS, 0);
+  TEST_ASSERT_EQUAL(DUSTRUN_RACING, g->state);
+  g->lap = 2;
+  press(BTN_CIRCLE, 0);  // ○ → the PS menu, and the race pauses
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL(DUSTRUN_PAUSED, g->state);
+  app.menu_cursor = row;
+  render_golden("menu_dustrun_paused");  // DUSTRUN (PAUSED L2)
+  open_app(MENU_APP_DUSTRUN);  // the same race, still paused; ✕ goes on
+  TEST_ASSERT_EQUAL(DUSTRUN_PAUSED, g->state);
+  TEST_ASSERT_EQUAL_INT(2, g->lap);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(DUSTRUN_RACING, g->state);
+}
+
+static void test_dustrun_pauses_when_a_prompt_or_ps_takes_the_screen(void) {
+  open_app(MENU_APP_DUSTRUN);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_TRUE(dustrun_running(&app.dustrun));
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(DUSTRUN_PAUSED, app.dustrun.state);  // the lights froze too
+  press(BTN_CIRCLE, 0);  // prompt → Home (it stays waiting)
+  open_app(MENU_APP_DUSTRUN);
+  press(BTN_OPTIONS, 0);
+  TEST_ASSERT_TRUE(dustrun_running(&app.dustrun));
+  press(BTN_PS, 0);
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(DUSTRUN_PAUSED, app.dustrun.state);
+}
+
+static void race_on(void) {
+  open_app(MENU_APP_DUSTRUN);
+  press(BTN_CROSS, 0);
+  uint32_t t = now;
+  while (app.dustrun.state == DUSTRUN_COUNTDOWN) app_on_tick(&app, t += 25, &fx);
+  now = t;
+}
+
+static void test_dustrun_drives_from_the_held_controller_and_rumbles_on_a_hit(void) {
+  race_on();
+  dustrun_t* g = &app.dustrun;
+  app.pad.connected = true;
+  app.pad.kind = PAD_KIND_SWITCH_PRO;  // A (right face button) is the throttle on a Switch pad
+  app.pad.buttons = BTN_CIRCLE;
+  for (int i = 1; i <= 40; i++) app_on_tick(&app, now + 25u * i, &fx);  // 1 s: well past any press pulse
+  TEST_ASSERT_TRUE(g->speed > DUSTRUN_VMAX / 3);
+  int32_t s = g->speed;
+  app.pad.buttons = 0;
+  app.pad.r2 = PAD_TRIGGER_MAX;  // the analog trigger alone drives too
+  app_on_tick(&app, now + 25u * 41, &fx);
+  TEST_ASSERT_TRUE(g->speed > s);
+  app.pad.r2 = 0;
+  app.pad.lx = PAD_AXIS_MAX - 1;  // the left stick steers
+  int32_t x = g->x;
+  app_on_tick(&app, now + 25u * 42, &fx);
+  TEST_ASSERT_TRUE(g->x > x);
+  app.pad.lx = 0;
+  g->cars[0].pos = g->pos + 60;  // a car right in front
+  g->cars[0].x = (int16_t)g->x;
+  g->cars[0].speed = 1000;
+  fx_free(&fx);
+  app_on_tick(&app, now + 25u * 43, &fx);
+  TEST_ASSERT_TRUE(rumbled(300));  // a thud
+  app.pad.connected = false;
+}
+
+static void test_dustrun_time_up_rumbles_and_the_menu_starts_a_new_race(void) {
+  race_on();
+  dustrun_t* g = &app.dustrun;
+  g->time_left = 2;
+  fx_free(&fx);
+  app_on_tick(&app, now + 25, &fx);
+  app_on_tick(&app, now + 50, &fx);
+  TEST_ASSERT_EQUAL(DUSTRUN_TIMEUP, g->state);
+  TEST_ASSERT_TRUE(rumbled(450));
+  press(BTN_CIRCLE, 0);
+  open_app(MENU_APP_DUSTRUN);  // after game over the menu starts a new race
+  TEST_ASSERT_EQUAL(DUSTRUN_TITLE, g->state);
+  TEST_ASSERT_EQUAL_INT32(DUSTRUN_START_S * 40, g->time_left);
+}
+
+static void test_dustrun_shows_the_bang_when_a_prompt_waits_and_switch_labels(void) {
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  press(BTN_CIRCLE, 0);  // back: the prompt keeps waiting
+  open_app(MENU_APP_DUSTRUN);
+  fb_t fb;
+  app_render(&app, &fb, 300);  // blink phase on
+  rgb_t c = fb_get(&fb, 61, 1);
+  TEST_ASSERT_TRUE(c.r == 255 && c.g == 60 && c.b == 200);
+  app.pad.kind = PAD_KIND_SWITCH_PRO;  // the title's button follows the controller: A
+  render_golden("dustrun_app_title_switch");
+}
+
 // ================================================================ NETWORK (info only)
 
 static void test_network_row_is_info_only(void) {
   menu_item_t items[APP_MENU_MAX];
-  TEST_ASSERT_EQUAL_INT(6, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  TEST_ASSERT_EQUAL_INT(7, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
   app_set_network(&app, "joining", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(7, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[5].kind);
+  TEST_ASSERT_EQUAL_INT(8, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[6].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
   render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
   press(BTN_PS, 0);
   press(BTN_UP, 0);  // wraps to the last row (Controller settings)…
   press(BTN_UP, 0);  // …then NETWORK
-  TEST_ASSERT_EQUAL_INT(5, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(6, app.menu_cursor);
   render_golden("claude_menu_network");
   press(BTN_CROSS, 0);  // ✕ on NETWORK = info screen; never touches the radio or the controller
   TEST_ASSERT_EQUAL(VIEW_NET, app.view);
@@ -1571,6 +1693,11 @@ int main(void) {
   RUN_TEST(test_lander_crash_rumbles_and_game_over_restarts_from_the_menu);
   RUN_TEST(test_lander_holds_thrust_from_the_real_controller);
   RUN_TEST(test_lander_shows_the_bang_when_a_prompt_waits);
+  RUN_TEST(test_dustrun_from_the_menu_races_pauses_and_comes_back);
+  RUN_TEST(test_dustrun_pauses_when_a_prompt_or_ps_takes_the_screen);
+  RUN_TEST(test_dustrun_drives_from_the_held_controller_and_rumbles_on_a_hit);
+  RUN_TEST(test_dustrun_time_up_rumbles_and_the_menu_starts_a_new_race);
+  RUN_TEST(test_dustrun_shows_the_bang_when_a_prompt_waits_and_switch_labels);
   RUN_TEST(test_network_row_is_info_only);
   // goldens
   RUN_TEST(test_golden_home_permission_question_menu);

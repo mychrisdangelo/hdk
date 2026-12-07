@@ -2,7 +2,7 @@
 #include "core/apps/apps.h"
 
 static const app_def_t* const APPS[] = {
-    &APP_CONTROLLER_TEST, &APP_PAIR_CONTROLLER, &APP_SNAKE,  &APP_LANDER,  // games together
+    &APP_CONTROLLER_TEST, &APP_PAIR_CONTROLLER, &APP_SNAKE,  &APP_LANDER, &APP_DUSTRUN,  // games together
     &APP_COMPUTERS,
     &APP_NETWORK,         &APP_CONTROLLER_SETTINGS, &APP_WIFI_SETUP,  // WiFi setup: no row (opened from NETWORK/API)
 };
