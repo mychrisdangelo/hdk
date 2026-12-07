@@ -99,7 +99,7 @@ typedef struct {
 typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings
 
 // One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET, MENU_STOP_SESSION } menu_kind_t;
+typedef enum { MENU_NONE = -1, MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET, MENU_STOP_SESSION } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // MENU_SESSION: index into sessions

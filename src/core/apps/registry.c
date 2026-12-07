@@ -1,0 +1,24 @@
+// The menu apps, in PS-menu order (after the Claude sessions). See apps/apps.h to add one.
+#include "core/apps/apps.h"
+
+static const app_def_t* const APPS[] = {
+    &APP_CONTROLLER_TEST, &APP_PAIR_CONTROLLER, &APP_SNAKE,     &APP_COMPUTERS,
+    &APP_NETWORK,         &APP_CONTROLLER_SETTINGS, &APP_WIFI_SETUP,  // WiFi setup: no row (opened from NETWORK/API)
+};
+#define N_APPS ((int)(sizeof(APPS) / sizeof(APPS[0])))
+
+int apps_count(void) { return N_APPS; }
+
+const app_def_t* apps_at(int i) { return i >= 0 && i < N_APPS ? APPS[i] : NULL; }
+
+const app_def_t* apps_by_view(view_t v) {
+  for (int i = 0; i < N_APPS; i++)
+    if (APPS[i]->view == v) return APPS[i];
+  return NULL;
+}
+
+const app_def_t* apps_by_menu(menu_kind_t k) {
+  for (int i = 0; i < N_APPS; i++)
+    if (APPS[i]->menu == k) return APPS[i];
+  return NULL;
+}

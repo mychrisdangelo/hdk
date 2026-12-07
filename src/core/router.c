@@ -1,4 +1,5 @@
 #include "core/router.h"
+#include "core/app_internal.h"
 #include "core/mcp.h"
 #include "core/pairing.h"
 #include "core/setup_page.h"
@@ -93,14 +94,9 @@ static char* state_json(const app_t* app) {
   cJSON* root = cJSON_CreateObject();
   cJSON_AddStringToObject(root, "view", app_view_name(app->view));
   if (app->view == VIEW_MENU) {  // which row is selected (tests / tools drive the menu by name)
-    static const char* const ROW[] = {"session", "controller_test", "pair", "snake", "computers", "network",
-                                      "controller_settings", "stop"};
     menu_item_t items[APP_MENU_MAX];
     int n = app_menu_items(app, items, APP_MENU_MAX);
-    if (n > 0) {
-      int k = (int)items[app_menu_resolve(app, items, n)].kind;
-      cJSON_AddStringToObject(root, "menu_row", k >= 0 && k < (int)(sizeof(ROW) / sizeof(ROW[0])) ? ROW[k] : "?");
-    }
+    if (n > 0) cJSON_AddStringToObject(root, "menu_row", menu_row_id(&items[app_menu_resolve(app, items, n)]));
   }
   {  // the controller the screen labels follow, and what its face buttons do (CONTROLLER SETTINGS)
     pad_kind_t k = app_pad_kind(app);
