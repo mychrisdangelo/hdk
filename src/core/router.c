@@ -215,6 +215,11 @@ static void handle_settings(app_t* app, const http_req_t* req, bool post, uint32
   }
   settings_t s = app->set;
   int order = app->display_order;
+  const cJSON* dflt = cJSON_GetObjectItemCaseSensitive(root, "defaults");
+  if (cJSON_IsTrue(dflt)) {
+    settings_defaults(&s);  // every preference back to factory; the colour order (the panel's wiring) is kept
+    LOG_I(TAG, "req %u: settings → defaults (colour order kept)", (unsigned)req->req_id);
+  }
   const char* bad = NULL;
   int v = 0;
   bool has = false;

@@ -17,10 +17,11 @@
 
 static const char* TAG = "app.settings";
 
-enum { ROW_BRIGHT, ROW_COLOURS, ROW_ORDER, ROW_SAVER, ROW_OFF, ROW_SPEED, ROW_RUMBLE, ROW_COUNT };
-static const char* const ROW_NAMES[ROW_COUNT] = {"BRIGHT", "COLOURS", "ORDER", "SAVER", "SLEEP", "SPEED", "RUMBLE"};
+enum { ROW_BRIGHT, ROW_COLOURS, ROW_ORDER, ROW_SAVER, ROW_OFF, ROW_SPEED, ROW_RUMBLE, ROW_DEFAULTS, ROW_COUNT };
+static const char* const ROW_NAMES[ROW_COUNT] = {"BRIGHT", "COLOURS", "ORDER", "SAVER", "SLEEP", "SPEED", "RUMBLE", "DEFAULTS"};
+#define RESET_ARM_MS 4000u  // DEFAULTS: the second ✕ must come within this
 static const char* const ROW_IDS[ROW_COUNT] = {"brightness", "colours", "colour_order", "saver_after", "off_after",
-                                              "text_speed", "rumble"};
+                                              "text_speed", "rumble", "defaults"};
 static const char* const CH_NAMES[3] = {"RED", "GREEN", "BLUE"};
 #define PREVIEW_MS 8000u  // the web page's colour sliders show the test pattern this long after each change
 
@@ -227,14 +228,35 @@ static void press_balance(app_t* app, button_t b, fx_list_t* fx) {
   }
 }
 
+// Every preference back to its default (brightness, colour balance, timers, text speed, rumble). The colour order
+// stays: it describes how this panel is wired, and a wrong one makes every colour wrong.
+void app_settings_restore_defaults(app_t* app, fx_list_t* fx) {
+  settings_defaults(&app->set);
+  app->setui.reset_armed = 0;
+  app_settings_changed(app, "defaults restored (colour order kept)", fx);
+}
+
 static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
   (void)held;
-  (void)now;
   if (app->setui.page == 1) {
     press_balance(app, b, fx);
     return;
   }
   uint8_t* cur = &app->setui.cursor;
+  if (app->setui.reset_armed && (b != BTN_CROSS || *cur != ROW_DEFAULTS || app_time_reached(now, app->setui.reset_armed))) {
+    LOG_I(TAG, "restore defaults: not confirmed (%s)", app_time_reached(now, app->setui.reset_armed) ? "timed out" : "another button");
+    app->setui.reset_armed = 0;
+  }
+  if (b == BTN_CROSS && *cur == ROW_DEFAULTS) {
+    if (app->setui.reset_armed) {
+      app_settings_restore_defaults(app, fx);
+      fx_pad(fx, app->lightbar, app_rumble_ms(app, 60));
+    } else {
+      app->setui.reset_armed = (now + RESET_ARM_MS) | 1;
+      LOG_I(TAG, "restore defaults: armed, press again within %us to confirm", (unsigned)(RESET_ARM_MS / 1000));
+    }
+    return;
+  }
   switch (b) {
     case BTN_UP: *cur = (uint8_t)((*cur + ROW_COUNT - 1) % ROW_COUNT); break;
     case BTN_DOWN: *cur = (uint8_t)((*cur + 1) % ROW_COUNT); break;
@@ -285,6 +307,7 @@ static void value_text(const app_t* app, int r, char* out, size_t n) {
     }
     case ROW_SPEED: snprintf(out, n, "%s", settings_speed_name(s->text_speed)); break;
     case ROW_RUMBLE: snprintf(out, n, "%s", s->rumble ? "ON" : "OFF"); break;
+    case ROW_DEFAULTS: snprintf(out, n, "%s", app->setui.reset_armed && !app_time_reached(app->now_ms, app->setui.reset_armed) ? "SURE?" : "RESET"); break;
     default: out[0] = 0; break;
   }
 }

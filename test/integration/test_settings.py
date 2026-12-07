@@ -38,6 +38,7 @@ def test_brightness_and_rumble_change_on_the_tidbyt(sim):
     assert settings(sim)["rumble"] is (not before["rumble"])
     sim.press("cross")  # back as it was (a real device keeps it)
     assert settings(sim)["rumble"] is before["rumble"]
+    sim.press("down")  # DEFAULTS (✕ there only arms "SURE?"; not pressed here)
     sim.press("down")  # wraps to BRIGHT
     sim.press("down")
     sim.press("cross")  # COLOURS → the balance page

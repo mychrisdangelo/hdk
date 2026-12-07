@@ -23,6 +23,7 @@ void app_set_hint(app_t* app, const char* text, uint32_t now);
 void app_view_left(app_t* app, view_t was, fx_list_t* fx);
 
 // ---- apps/settings_app.c (owns app->set, app->setui and the idle fields)
+void app_settings_restore_defaults(app_t* app, fx_list_t* fx);  // SETTINGS → DEFAULTS (colour order kept)
 void app_settings_changed(app_t* app, const char* what, fx_list_t* fx);  // sanitize, log, FX_SETTINGS
 void app_settings_preview(app_t* app, uint32_t now);  // the web page is adjusting colours: test pattern for a while
 bool app_settings_render_preview(const app_t* app, fb_t* fb, uint32_t now);  // true: drew the test pattern

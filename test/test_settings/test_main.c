@@ -153,6 +153,7 @@ static void test_rows_change_order_saver_off_speed_rumble(void) {
   TEST_ASSERT_FALSE(app.set.rumble);
   TEST_ASSERT_FALSE(last_fx(FX_SETTINGS)->settings.rumble);
   render_golden("settings_list_rumble_off");
+  press(BTN_DOWN, 0);  // DEFAULTS
   press(BTN_DOWN, 0);  // wraps to BRIGHT
   TEST_ASSERT_EQUAL_UINT8(0, app.setui.cursor);
 }
@@ -318,6 +319,57 @@ static void test_screen_never_goes_dark_on_a_prompt(void) {
 
 // ---------------------------------------------------------------- /api/v1/settings
 
+// DEFAULTS: ✕ arms ("SURE?"), ✕ again within 4 s restores everything but the colour order; anything else (or
+// waiting) disarms, so a stray press can't wipe your settings.
+static void test_restore_defaults_needs_two_presses_and_keeps_the_colour_order(void) {
+  app.set.brightness = 6;
+  app.set.gain[1] = 80;
+  app.set.rumble = false;
+  app.display_order = 1;
+  open_app(MENU_APP_SETTINGS);
+  press(BTN_UP, 0);  // wraps to DEFAULTS, the last row
+  fx_free(&fx);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_UINT8(6, app.set.brightness);  // armed only
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_SETTINGS));
+  app.now_ms = now;
+  render_golden("settings_defaults_sure");
+  press(BTN_DOWN, 0);  // another button: disarmed
+  press(BTN_UP, 0);
+  press(BTN_CROSS, 0);  // arms again
+  now += 5000;          // too late
+  press(BTN_CROSS, 0);  // this press disarms (timed out) and arms afresh
+  TEST_ASSERT_EQUAL_UINT8(6, app.set.brightness);
+  now += 1000;
+  press(BTN_CROSS, 0);  // confirmed
+  settings_t d;
+  settings_defaults(&d);
+  TEST_ASSERT_EQUAL_UINT8(d.brightness, app.set.brightness);
+  TEST_ASSERT_EQUAL_UINT8(d.gain[1], app.set.gain[1]);
+  TEST_ASSERT_TRUE(app.set.rumble == d.rumble);
+  TEST_ASSERT_EQUAL_UINT8(1, app.display_order);  // the panel's wiring is kept
+  TEST_ASSERT_NOT_NULL(last_fx(FX_SETTINGS));     // saved
+  TEST_ASSERT_EQUAL_UINT32(0, app.setui.reset_armed);
+}
+
+static void test_api_restores_defaults(void) {
+  app.set.brightness = 6;
+  app.set.saver_after = 2;
+  app.display_order = 2;
+  fx_free(&fx);
+  uint32_t id = request("POST", "/api/v1/settings", "{\"defaults\":true}", NULL);
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  settings_t d;
+  settings_defaults(&d);
+  TEST_ASSERT_EQUAL_UINT8(d.brightness, app.set.brightness);
+  TEST_ASSERT_EQUAL_UINT8(d.saver_after, app.set.saver_after);
+  TEST_ASSERT_EQUAL_UINT8(2, app.display_order);
+  TEST_ASSERT_NOT_NULL(last_fx(FX_SETTINGS));
+  id = request("POST", "/api/v1/settings", "{\"defaults\":true,\"brightness\":5}", NULL);  // defaults, then this
+  TEST_ASSERT_EQUAL_INT(200, status_of(id));
+  TEST_ASSERT_EQUAL_UINT8(5, app.set.brightness);
+}
+
 static void test_api_reads_and_changes_settings(void) {
   uint32_t id = request("GET", "/api/v1/settings", NULL, NULL);
   TEST_ASSERT_EQUAL_INT(200, status_of(id));
@@ -405,6 +457,8 @@ int main(void) {
   RUN_TEST(test_screen_off_after_the_screensaver_one_press_brings_it_all_back);
   RUN_TEST(test_a_prompt_always_shows_on_a_dark_screen);
   RUN_TEST(test_screen_never_goes_dark_on_a_prompt);
+  RUN_TEST(test_restore_defaults_needs_two_presses_and_keeps_the_colour_order);
+  RUN_TEST(test_api_restores_defaults);
   RUN_TEST(test_api_reads_and_changes_settings);
   RUN_TEST(test_api_refuses_bad_values_and_changes_nothing);
   RUN_TEST(test_api_needs_the_token_and_never_the_setup_network);

@@ -259,6 +259,7 @@ typedef struct {
     uint8_t page;           // 0 the list · 1 colour balance (test pattern + R/G/B)
     uint8_t channel;        // colour balance: the selected colour (0 r · 1 g · 2 b)
     uint32_t preview_until; // the web page is adjusting colours: show the test pattern until then (0 = no)
+    uint32_t reset_armed;   // DEFAULTS row: ✕ once arms it ("SURE?"), ✕ again before this time restores (0 = not armed)
   } setui;
   // Idle (apps/settings_app.c): the last press (controller or web remote); the screensaver it started by itself
   // (any press or new activity returns to `saver_from`); the panel dark after set.off_after idle minutes.
