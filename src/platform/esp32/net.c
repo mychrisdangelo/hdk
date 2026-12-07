@@ -8,6 +8,7 @@
 #include <esp_timer.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
+#include <esp_heap_caps.h>
 #include <esp_mac.h>
 #include <esp_random.h>
 #include <mdns.h>
@@ -285,6 +286,9 @@ static void start_mdns(void) {
   ESP_LOGI(TAG, "mDNS: %s.local + %s._tcp port 80", NET_HOSTNAME, NET_SERVICE);
 }
 
+static int radio_on(void);
+static void radio_off(void);
+
 void net_get_scan(net_scan_t* out) {
   taskENTER_CRITICAL(&s_mux);
   *out = s_scan;
@@ -303,6 +307,7 @@ void net_setup(bool on) {
     return;
   }
   if (on) {
+    if (radio_on()) return;
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     static const char ALPHA[] = "ACDEFHJKMNPRTUVWXY3479";  // no 0/O, 1/I/L, 5/S, 8/B: easy to read off LEDs
@@ -345,11 +350,12 @@ void net_setup(bool on) {
     s_info.setup_ssid[0] = s_info.setup_pass[0] = s_info.setup_ip[0] = 0;
     taskEXIT_CRITICAL(&s_mux);
     ESP_LOGI(TAG, "setup network OFF (%s)", esp_err_to_name(e));
+    if (!s_have_creds) radio_off();  // nothing to be on: give the RAM back to Bluetooth
   }
 }
 
 void net_join(const char* ssid, const char* password) {
-  if (!ssid || !ssid[0]) return;
+  if (!ssid || !ssid[0] || radio_on()) return;
   ESP_LOGI(TAG, "joining '%s' (password %s, not logged)", ssid, password && password[0] ? "given" : "empty");
   esp_timer_stop(s_retry);
   snprintf(s_join_pass, sizeof(s_join_pass), "%s", password ? password : "");
@@ -363,6 +369,51 @@ void net_join(const char* ssid, const char* password) {
   sta_config(ssid, s_join_pass);
   esp_err_t e = esp_wifi_connect();
   if (e != ESP_OK) ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(e));
+}
+
+// The radio costs ~60KB of internal RAM (shared with Bluetooth + display), so it only runs when there's a
+// network to be on, or while the WiFi setup app is open. USB works either way.
+static bool s_radio;
+
+static int radio_on(void) {
+  if (s_radio) return 0;
+  esp_err_t err;
+  wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+  if ((err = esp_wifi_init(&init)) != ESP_OK) {
+    ESP_LOGE(TAG, "esp_wifi_init: %s", esp_err_to_name(err));
+    return 1;
+  }
+  esp_wifi_set_storage(WIFI_STORAGE_RAM);  // our own NVS keys, not the driver's
+  esp_wifi_set_mode(WIFI_MODE_STA);
+  if (s_have_creds) sta_config(s_info.saved_ssid, s_saved_pass);
+  if ((err = esp_wifi_start()) != ESP_OK) {
+    ESP_LOGE(TAG, "esp_wifi_start: %s", esp_err_to_name(err));
+    esp_wifi_deinit();
+    return 1;
+  }
+  // Required for BT + WiFi coexistence on the ESP32 (WIFI_PS_NONE is refused while BT is on).
+  err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+  if (err != ESP_OK) ESP_LOGW(TAG, "set_ps(min modem): %s", esp_err_to_name(err));
+  s_radio = true;
+  start_mdns();
+  ESP_LOGI(TAG, "radio ON (internal RAM free %u)", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  return 0;
+}
+
+static void radio_off(void) {
+  if (!s_radio) return;
+  esp_timer_stop(s_retry);
+  mdns_free();
+  esp_wifi_stop();
+  esp_wifi_deinit();
+  s_radio = false;
+  taskENTER_CRITICAL(&s_mux);
+  s_info.mdns = false;
+  s_info.ip[0] = 0;
+  taskEXIT_CRITICAL(&s_mux);
+  set_state(NET_OFF, "");
+  ESP_LOGI(TAG, "radio OFF: no WiFi network saved; USB only (internal RAM free %u)",
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
 int net_start(const char* baked_ssid, const char* baked_password) {
@@ -381,14 +432,13 @@ int net_start(const char* baked_ssid, const char* baked_password) {
   s_sta = esp_netif_create_default_wifi_sta();
   s_ap = esp_netif_create_default_wifi_ap();
   esp_netif_set_hostname(s_sta, NET_HOSTNAME);
-  wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-  CHECK("esp_wifi_init", esp_wifi_init(&init));
   const esp_timer_create_args_t ta = {.callback = retry_cb, .name = "wifi_retry"};
   CHECK("retry timer", esp_timer_create(&ta, &s_retry));
   const esp_timer_create_args_t tc = {.callback = close_cb, .name = "wifi_setup_close"};
   CHECK("close timer", esp_timer_create(&tc, &s_close));
   CHECK("wifi handler", esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
   CHECK("ip handler", esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
+#undef CHECK
 
   char ssid[33] = "";
   const char* src = "none";
@@ -400,17 +450,12 @@ int net_start(const char* baked_ssid, const char* baked_password) {
   }
   s_have_creds = ssid[0] != 0;
   snprintf(s_info.saved_ssid, sizeof(s_info.saved_ssid), "%s", ssid);
-  CHECK("storage", esp_wifi_set_storage(WIFI_STORAGE_RAM));  // our own NVS keys, not the driver's
-  CHECK("mode", esp_wifi_set_mode(WIFI_MODE_STA));
-  if (s_have_creds) sta_config(ssid, s_saved_pass);
-  CHECK("start", esp_wifi_start());
-  // Required for BT + WiFi coexistence on the ESP32 (WIFI_PS_NONE is refused while BT is on).
-  err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-  if (err != ESP_OK) ESP_LOGW(TAG, "set_ps(min modem): %s", esp_err_to_name(err));
-  ESP_LOGI(TAG, "WiFi network: %s%s%s", s_have_creds ? "'" : "", s_have_creds ? ssid : "none", s_have_creds ? "'" : "");
-  ESP_LOGI(TAG, "WiFi source: %s", src);
-  start_mdns();
-  if (!s_have_creds) net_setup(true);
-  return 0;
-#undef CHECK
+  ESP_LOGI(TAG, "WiFi network: %s%s%s (source: %s)", s_have_creds ? "'" : "", s_have_creds ? ssid : "none",
+           s_have_creds ? "'" : "", src);
+  if (!s_have_creds) {
+    set_state(NET_OFF, "");
+    ESP_LOGI(TAG, "radio stays OFF until a network is set up (menu → NETWORK → ✕); USB works");
+    return 0;
+  }
+  return radio_on();
 }

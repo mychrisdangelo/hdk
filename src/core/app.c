@@ -733,10 +733,10 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   } else if (app->view == VIEW_DIAG) {
     // Controller test: every button (○ too) is just being tested. Only PS (or Create) leaves.
   } else if (app->view == VIEW_SETUP) {
-    if (b == BTN_CIRCLE) {  // back to Home; keep the setup network up if there's no WiFi to fall back to
-      if (app->wifi_ssid[0] && strcmp(app->join_state, "joining")) app_wifi_setup(app, false, fx);
+    if (b == BTN_CIRCLE) {  // ○ closes the app = the setup network goes away (radio too, if nothing is saved)
+      if (strcmp(app->join_state, "joining")) app_wifi_setup(app, false, fx);
       else {
-        LOG_I(TAG, "leaving the setup screen; setup network stays on (%s)", app->wifi_ssid[0] ? "joining" : "no WiFi saved");
+        LOG_I(TAG, "leaving the setup screen mid-join; setup closes when the join finishes");
         app->view = VIEW_MENU;
       }
     }

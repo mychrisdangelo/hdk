@@ -730,9 +730,10 @@ static void test_wifi_setup_screen_and_join(void) {
 static void test_circle_on_setup_screen(void) {
   app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "", "", "");
   app_set_network(&app, "setup", "", "claude-tidbyt.local");
-  press(BTN_CIRCLE, 0);  // nothing saved: leave the screen, keep the setup network up
+  press(BTN_CIRCLE, 0);  // ○ closes the app: setup network off (it's only up while the app is open)
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  TEST_ASSERT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
+  TEST_ASSERT_NOT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
+  fx_free(&fx);
   app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "HomeNet", "", "");
   app_wifi_setup(&app, true, &fx);
   press(BTN_CIRCLE, 0);  // WiFi saved: ○ cancels setup
