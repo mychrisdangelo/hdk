@@ -30,6 +30,7 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - 💬 Quick replies when Claude finishes (Stop → `decision:block` + canned follow-up: "keep going", "run the tests", "commit it").
 - 💬 Switch permission mode while answering a prompt ("YES + switch to accept edits", via `setMode`).
 - 📌 Pairing UX on screen for new controllers.
+- ✏️ Security model: pair a computer by typing the code shown on the Tidbyt into the Claude session → per-machine token (pencilled in §4b).
 
 **Look & feel**
 - ✅ Look like Claude Code: spinner line "✽ WORD 1M41S", "⏺ TOOL detail", footer "⏵⏵ AUTO · 1 SHELL".
@@ -126,9 +127,53 @@ Logging: every module logs with its own tag (`main wifi http hooks app ui bt`), 
 - **Zero-setup opt-in (self-describing device):** the Tidbyt serves its own setup.
   1. *Discover* — mDNS host `claude-tidbyt.local` + service `_claude-tidbyt._tcp` (resolves natively on macOS, nothing to install).
   2. *Ask* — in any Claude Code: "connect to my Tidbyt" → Claude `curl`s `http://claude-tidbyt.local/connect.md`: instructions + a ready hooks block with the device's own URL filled in.
-  3. *Approve on the TV* — Claude `POST /api/v1/pair {hostname}` (held open) → screen shows `PAIR <HOST>? ✕` → you press ✕ → per-machine token returned. No shared secret to copy; revoke per machine from the menu.
+  3. *Pair with the code on the screen* — see **§4b Security model**: the Tidbyt shows a short code, you tell Claude the code, Claude trades it for a per-machine token. Revoke per machine from the menu.
   4. *Install* — Claude shows the diff and merges the `http` hooks (token as a header) into `~/.claude/settings.json`.
   The repo's `tidbyt-connect` skill is a convenience wrapper; `/connect.md` on the device is the source of truth, so machines that never cloned this repo can join.
+
+### 4b. Security model (pencilled in 2026-12-06 — not built yet)
+
+**Idea (user):** a machine connects by proving it can see the physical Tidbyt. The Tidbyt shows a code;
+you give that code to the Claude session that wants to connect. Like Bluetooth/TV pairing.
+
+**Pairing flow**
+1. In any Claude Code: "connect to my Tidbyt" → the skill finds `claude-tidbyt.local`, then
+   `POST /api/v1/pair/start {hostname}`.
+2. The Tidbyt shows **`PAIR <HOSTNAME>?`** and a **6-character code** (e.g. `K7-QF3M`; alphabet without
+   0/O/1/I; ~1 billion combinations), plus a short rumble so you look up.
+3. Claude asks you: *"What code is on the Tidbyt?"* You read it off the screen and type it in.
+4. `POST /api/v1/pair/finish {pair_id, code}` → device returns a **random 128-bit token** for that machine.
+   The device stores only a hash of it in NVS, with the machine name and date.
+5. The skill writes the hooks into Claude Code settings with the token as a header (`X-Tidbyt-Token`) —
+   shown as a diff first. Nothing else is installed (rule: no Mac software).
+- Optional extra: press ✕ on the controller after the code matches ("PAIRED ✓"), so a code can't be used
+  without someone at the Tidbyt as well. Decide when we build it.
+- Code rules: one pairing at a time; expires after 2 minutes; 5 wrong tries → code is burned and the screen
+  says so; `pair/start` limited to one per 10s so nobody can spam the screen.
+
+**What the token unlocks.** Every endpoint needs a valid token except `pair/start`, `pair/finish`, `/connect.md`,
+`/api/v1/hooks.json` and a minimal `/api/v1/health` (`{ok, version, paired:false}`).
+- `/hooks`, `/hooks/decide` — without a token: answered `401` at once, never shown on screen, never parked
+  (Claude Code treats it as a non-blocking error → the terminal asks as normal).
+- `/api/v1/input` (press a button remotely) is the most dangerous: it could **approve a permission on your
+  computer**. Off in production firmware; dev builds only, and token-gated.
+- `/api/v1/state`, `/api/v1/screen.ppm` show your commands and paths → token-gated.
+- The device keeps each machine's sessions separate: a token can only answer for its own machine's hooks.
+
+**Managing machines.** Home menu → **MACHINES**: list paired computers (name, last seen); ✕ on one → revoke.
+Holding a button at boot (e.g. △ + PS) or `tb.py` over USB → forget all machines. USB is trusted (physical
+access already beats everything); the dev bridge on 127.0.0.1 needs no token.
+
+**Threats and honest limits (v1)**
+| Threat | v1 answer | Later |
+|---|---|---|
+| Someone on the WiFi presses buttons / approves your prompts | token required; `/input` off in production | — |
+| Someone on the WiFi reads hooks (plain HTTP shows commands, paths, the token) | accepted for a home network; payloads trimmed, nothing stored | HTTPS with a self-signed cert whose fingerprint is shown on screen at pairing and pinned in settings (needs Claude Code to accept it, e.g. `NODE_EXTRA_CA_CERTS`) |
+| A fake "claude-tidbyt.local" on the network receives your hooks and approves prompts | pairing returns `device_id`; the skill can pin the IP (DHCP reservation) | TLS pinning (as above) |
+| Guessing the pairing code | 6 chars, 5 tries, 2 min, rate-limited | — |
+| Token leaks from the settings file | per-machine, revocable from the Tidbyt menu | — |
+| Lost/sold Tidbyt | forget-all at boot; tokens stored hashed | — |
+The Tidbyt never runs anything it receives: it only displays and answers allow/deny/choose.
 
 ### HTTP API v1 (draft)
 
@@ -141,7 +186,9 @@ Logging: every module logs with its own tag (`main wifi http hooks app ui bt`), 
 | POST | `/api/v1/input` | Inject a button (tests, sim keyboard) |
 | GET | `/connect.md` | Self-describing setup instructions for Claude Code (no auth) |
 | GET | `/api/v1/hooks.json` | Hooks block for `settings.json`, URL pre-filled (no auth) |
-| POST | `/api/v1/pair` | `{hostname}` → held until ✕ on device → `{token}` |
+| POST | `/api/v1/pair/start` | `{hostname}` → screen shows a one-time code (no auth; rate-limited) → `{pair_id, expires_s}` |
+| POST | `/api/v1/pair/finish` | `{pair_id, code}` → `{token, device_id}` (5 tries, 2 min) |
+| GET/DELETE | `/api/v1/machines` | list / revoke paired machines (token) |
 
 ### Transport modes — WiFi **and** USB tether (decided 2026-12-06)
 Work use: the Mac is on a corporate VPN and the Tidbyt can't join work WiFi. Key insight: **the Tidbyt never needs the internet**, only a path to Claude Code.
@@ -258,7 +305,7 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 | BTstack (under Bluepad32) is free for non-commercial use only | Fine for a personal project; note if that ever changes |
 | What happens to a held hook when the user answers in the terminal? | Test in Phase 4; expect connection close → clear |
 | `esp_http_server` handler blocks other requests | async handlers + worker pool; integration test with 2 concurrent sessions |
-| Security on LAN (hook payloads contain commands, paths) | Token header, LAN only, RAM only, truncate, no remote code paths |
+| Security on LAN (hook payloads contain commands, paths) | See **§4b Security model**: on-screen pairing code → per-machine token; `/input` off in production; plaintext HTTP accepted for home v1, TLS pinning later |
 | Stop-hook "continue" could surprise people | Opt-in per session, clearly shown on screen |
 | PlatformIO's bundled `cmake` is **x86-only** (runs under Rosetta → macOS "Intel-based apps" warning; breaks when Rosetta is removed). Python itself is universal/arm64 and fine | Phase 1: pin an arm64 `tool-cmake` via `platform_packages` / move to a newer espressif32 platform; `tb.py doctor` checks arch |
 | Instructions served by `/connect.md` are executed by Claude | LAN-only, Claude always shows the settings diff before writing; device text is short and static |
@@ -271,7 +318,7 @@ Ideas we want, captured with what we know so far. Promote into a phase when read
 
 ### F1 — Standalone on the LAN (wall power, no computer)
 - **Yes, this is the intended steady state.** USB to the Mac is only for flashing/logs; any USB power brick works. WiFi creds live on the device (NVS), it boots, joins WiFi, advertises `claude-tidbyt.local` + `_claude-tidbyt._tcp` via mDNS, and shows its IP on screen.
-- **Safety:** LAN-only, no outbound calls, nothing internet-facing. Pairing needs a physical ✕ press; per-machine revocable tokens. Caveats: mDNS announces presence to the LAN; HTTP is **plaintext**, so hook payloads (commands, paths) are readable by anyone already on your WiFi. Acceptable at home; options later: HTTPS with a self-signed cert pinned at pairing (costly on ESP32), or an IoT VLAN (but mDNS doesn't cross VLANs → use IP/DHCP reservation).
+- **Safety:** LAN-only, no outbound calls, nothing internet-facing. Pairing by the code on the Tidbyt's screen (§4b); per-machine revocable tokens. Caveats: mDNS announces presence to the LAN; HTTP is **plaintext**, so hook payloads (commands, paths) are readable by anyone already on your WiFi. Acceptable at home; options later: HTTPS with a self-signed cert pinned at pairing (costly on ESP32), or an IoT VLAN (but mDNS doesn't cross VLANs → use IP/DHCP reservation).
 - **Discovery from Claude Code:** macOS resolves `.local` natively → `curl http://claude-tidbyt.local/…` and hook URLs work. `dns-sd -B _claude-tidbyt._tcp` lists devices. Gotchas: Claude's WebFetch tool refuses `.local` hosts (use `curl` in Bash — skills already do); some mesh routers enable client isolation / block mDNS → fall back to on-screen IP + DHCP reservation. Linux needs avahi/nss-mdns.
 - Needs: WiFi provisioning without reflash (Phase 5), mDNS (Phase 1), OTA updates (Phase 5).
 
@@ -323,3 +370,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — ○ feedback is now honest: STOPPED (red ■, long buzz) when the stop actually landed; FINISHED FIRST (short tick) when Claude's reply was text-only and ended before any tool call. Prompted by ○ presses during text-only replies that were silently dropped.
 - **2026-12-06** — Second unit ("factory 2", MAC 24:4c:ab:e2:23:74) flashed over plain USB: auto-reset into download mode works, no IO0 wire needed; efuses show no flash encryption / secure boot. Full flash backed up first (`backups/stock-factory2-244cabe22374-*.bin`). `tb.py backup` now reads in 256KB MD5-verified chunks, resumes after a dropped link, and names files by MAC.
 - **2026-12-06** — RULE (user): nothing installed or left running on the Mac. The Tidbyt is a network service; a skill tells Claude how to connect (hooks in settings), that's all. Login-agent idea dropped (never installed). USB bridge demoted to a dev/debug tool run inside a session; port commands stop it. Next: device WiFi + HTTP server + mDNS so the product needs no Mac software.
+- **2026-12-06** — Pencilled in the security model (§4b): computers pair by typing the code shown on the Tidbyt into Claude → per-machine token; token gates everything but pairing/setup; `/input` off in production; plaintext HTTP accepted for home v1 with TLS pinning as the upgrade path.
