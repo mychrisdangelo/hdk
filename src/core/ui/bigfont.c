@@ -91,28 +91,68 @@ static const big_glyph_t* big_glyph(char ch) {
 
 static int glyph_w(const big_glyph_t* g) { return (int)strlen(g->rows[0]); }
 
-int text_width_big(const char* s, int sx) {
+// A glyph's advance: its inked width (+1 when bold) and 1 px of space.
+static int advance(char ch, bool bold) { return glyph_w(big_glyph(ch)) + (bold ? 1 : 0) + 1; }
+
+int text_width_big(const char* s, int n, bool bold) {
   int w = 0;
-  for (; s && *s; s++) w += (glyph_w(big_glyph(*s)) + 1) * sx;
-  return w ? w - sx : 0;  // no space after the last glyph
+  for (int i = 0; s && s[i] && (n < 0 || i < n); i++) w += advance(s[i], bold);
+  return w ? w - 1 : 0;  // no space after the last glyph
 }
 
-int text_draw_big(fb_t* fb, int x, int y, const char* s, rgb_t c, int sx, int sy, int clip_x0, int clip_x1) {
-  for (; s && *s; s++) {
-    const big_glyph_t* g = big_glyph(*s);
+int text_draw_big(fb_t* fb, int x, int y, const char* s, int n, rgb_t c, bool bold, int y0, int y1) {
+  if (y0 < 0) y0 = 0;
+  if (y1 > FB_H) y1 = FB_H;
+  for (int k = 0; s && s[k] && (n < 0 || k < n); k++) {
+    const big_glyph_t* g = big_glyph(s[k]);
     int gw = glyph_w(g);
-    if (x >= clip_x1) break;
-    if (x + gw * sx > clip_x0)
-      for (int j = 0; j < TEXT_BIG_H; j++)
+    if (x >= FB_W) break;
+    if (x + gw + 1 > 0)
+      for (int j = 0; j < TEXT_BIG_H; j++) {
+        int py = y + j;
+        if (py < y0 || py >= y1) continue;
         for (int i = 0; i < gw; i++) {
           if (g->rows[j][i] != '#') continue;
-          for (int dx = 0; dx < sx; dx++) {
-            int px = x + i * sx + dx;
-            if (px < clip_x0 || px >= clip_x1) continue;
-            for (int dy = 0; dy < sy; dy++) fb_px(fb, px, y + j * sy + dy, c);
-          }
+          fb_px(fb, x + i, py, c);
+          if (bold) fb_px(fb, x + i + 1, py, c);
         }
-    x += (gw + 1) * sx;
+      }
+    x += gw + (bold ? 1 : 0) + 1;
   }
   return x;
+}
+
+int text_wrap_big(const char* s, int width, bool bold, uint16_t* start, uint8_t* len, int max) {
+  int lines = 0, i = 0;
+  const int sp = advance(' ', bold);
+  while (s && s[i] && lines < max) {
+    while (s[i] == ' ') i++;  // a line never starts with a space
+    if (!s[i]) break;
+    int st = i, w = 0, last_break = -1;  // where the line may end: at a space, or just after a hyphen
+    while (s[i]) {
+      if (s[i] == ' ') {
+        last_break = i;
+        if (w + sp > width + 1) break;  // (+1: the trailing space of the last glyph doesn't count)
+        w += sp;
+        i++;
+        continue;
+      }
+      int a = advance(s[i], bold);
+      if (w + a > width + 1) break;
+      w += a;
+      i++;
+      if (s[i - 1] == '-') last_break = i;  // RESET- / BUTTON
+    }
+    int end = i;
+    bool clean = !s[i] || s[i] == ' ' || s[i - 1] == '-';
+    if (!clean && last_break > st) end = last_break;  // don't split a word that can move down
+    if (end == st) end = st + 1;  // a glyph wider than the line: take it anyway (never loop)
+    int l = end - st;
+    while (l > 0 && s[st + l - 1] == ' ') l--;
+    start[lines] = (uint16_t)st;
+    len[lines] = (uint8_t)(l > 255 ? 255 : l);
+    lines++;
+    i = end;
+  }
+  return lines;
 }

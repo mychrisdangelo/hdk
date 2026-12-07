@@ -41,8 +41,9 @@ enum { STOP_NONE, STOP_DONE, STOP_TOO_LATE };
 #define APP_FOCUS_MAX 16
 // READ view (△ on a session's screen): Claude's latest words in big letters, full screen.
 #define APP_SAID_MAX 256        // cleaned text kept per session (ASCII the panel font can draw)
-#define APP_READ_PAUSE_MS 1500  // the start of the text holds still this long before it scrolls (each lap)
-#define APP_READ_FADE_MS 400    // new text fades in
+#define APP_READ_HOLD_START_MS 2000  // READ: the first rows hold still this long before scrolling up (each lap)
+#define APP_READ_HOLD_END_MS 3000    // and the last rows this long before it starts over
+#define APP_READ_SLIDE_MS 500        // new words slide down into place and fade in
 typedef enum { SAID_NONE, SAID_CLAUDE, SAID_YOU } said_by_t;
 #define APP_SCAN_MAX 12
 #define APP_MAX_CLIENTS 8       // computers approved on the controller (per-computer tokens)
