@@ -151,9 +151,14 @@ void view_claude_home(const app_t* app, fb_t* fb, uint32_t now) {
     text_draw(fb, right, 14, buf, (now / 500) % 2 ? C_MAGENTA : rgb(120, 20, 90));
     right -= 3;
   }
-  if (s->subagents) snprintf(buf, sizeof(buf), "%s @ %s +%dAG", s->project[0] ? s->project : "?", s->host, s->subagents);
-  else snprintf(buf, sizeof(buf), "%s @ %s", s->project[0] ? s->project : "?", s->host);
-  text_ticker(fb, 0, 14, right, buf, C_FAINT, now);
+  // REPO:BRANCH @ MACHINE +2AG - CLAUDE'S AI TITLE  (branch / title when our hook command sent them)
+  char row2[176], where[64], ag[12] = "";  // 63 + " @ " + 19 + 11 + " - " + 63 fits
+  if (s->branch[0]) snprintf(where, sizeof(where), "%s:%s", s->project[0] ? s->project : "?", s->branch);
+  else snprintf(where, sizeof(where), "%s", s->project[0] ? s->project : "?");
+  if (s->subagents) snprintf(ag, sizeof(ag), " +%dAG", s->subagents);
+  if (s->title[0]) snprintf(row2, sizeof(row2), "%s @ %s%s - %s", where, s->host, ag, s->title);
+  else snprintf(row2, sizeof(row2), "%s @ %s%s", where, s->host, ag);
+  text_ticker(fb, 0, 14, right, row2, C_FAINT, now);
 
   // rule + footer: ⏵⏵ AUTO · 1 SHELL
   fb_rect(fb, 0, 21, 64, 1, C_RULE);

@@ -11,7 +11,7 @@ from simfixtures import FIXTURES, ROOT, SIM, _wait_line, free_port
 from test_sim_contract import in_thread
 
 sys.path.insert(0, str(ROOT / "tools"))
-from tb import _is_tidbyt_hook, hook_target, hooks_config  # noqa: E402
+from tb import ENRICH_EVENTS, ENRICH_SH, _is_tidbyt_hook, hook_target, hooks_config  # noqa: E402
 
 EVENTS = {"SessionStart", "UserPromptSubmit", "Notification", "SubagentStart", "SubagentStop", "PreToolUse",
           "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Stop", "SessionEnd", "StopFailure",
@@ -54,6 +54,9 @@ def test_every_hook_is_a_silent_curl_that_never_fails():
             assert argv[argv.index("--connect-timeout") + 1] == "1"  # Tidbyt off: gives up at once, silent
             assert h["timeout"] > int(argv[argv.index("-m") + 1]) >= 3600
             continue
+        if ev in ENRICH_EVENTS:  # branch + AI title spliced into the JSON, then the same curl
+            assert cmd.startswith(ENRICH_SH), cmd
+            cmd = cmd[len(ENRICH_SH):]
         assert h["type"] == "command" and cmd.startswith("curl -sf ") and cmd.endswith(" || true"), cmd
         argv = shlex.split(cmd[: -len(" || true")])
         assert f"X-Tidbyt-Host: {host}" in argv and "X-Tidbyt-Token: 0123abcd" in argv
@@ -119,6 +122,60 @@ def test_connect_py_and_tb_py_write_the_same_hooks():
         assert connect.hooks_config(base.rstrip("/"), host, tok) == hooks_config(base, host, tok)["hooks"]
     assert connect.STATUS_EVENTS == __import__("tb").STATUS_EVENTS
     assert connect.TOOL_STATUS_EVENTS == __import__("tb").TOOL_STATUS_EVENTS
+    assert connect.ENRICH_SH == ENRICH_SH and connect.ENRICH_EVENTS == ENRICH_EVENTS
+
+
+def _enrich_env(tmp_path, head="ref: refs/heads/feat/session-tag\n", git_file=False):
+    """A project with a .git (or a worktree's .git file) and a transcript holding Claude Code's ai-title lines."""
+    proj = tmp_path / "proj"
+    (proj / "src").mkdir(parents=True)
+    gd = tmp_path / "gitdir" if git_file else proj / ".git"
+    gd.mkdir()
+    (gd / "HEAD").write_text(head)
+    if git_file:
+        (proj / ".git").write_text("gitdir: ../gitdir\n")
+    tr = tmp_path / "t.jsonl"
+    tr.write_text('{"type":"ai-title","aiTitle":"First title","sessionId":"s"}\n{"type":"user","x":"' + "y" * 1000
+                  + '"}\n{"type":"ai-title","aiTitle":"Fix the scroll | stutter & \\"hitch\\"","sessionId":"s"}\n')
+    return {**os.environ, "CLAUDE_PROJECT_DIR": str(proj / "src")}, tr
+
+
+def _run_enriched(h, payload: dict, env) -> subprocess.CompletedProcess:
+    return subprocess.run(["/bin/sh", "-c", h["command"]], input=json.dumps(payload, indent=2).encode(),
+                          capture_output=True, timeout=20, env=env)
+
+
+def test_enriched_hooks_send_branch_and_ai_title(sim, tmp_path):
+    """SessionStart / UserPromptSubmit, the exact commands tb.py writes, through /bin/sh over every link: the Tidbyt
+    learns the branch (from .git/HEAD, walking up from a subfolder) and Claude Code's latest AI title, cleaned."""
+    cfg = hooks_config(sim.base, "mac-tag", sim.token or False)["hooks"]
+    env, tr = _enrich_env(tmp_path)
+    p = {"session_id": "s-enrich", "transcript_path": str(tr), "cwd": str(tmp_path / "proj"),
+         "hook_event_name": "SessionStart", "source": "startup"}
+    r = _run_enriched(cfg["SessionStart"][0]["hooks"][0], p, env)
+    assert r.returncode == 0 and r.stderr == b"", r.stderr
+    s = sim.state()["sessions"][0]
+    assert s["branch"] == "feat/session-tag" and s["project"] == "proj"
+    assert s["title"] == "Fix the scroll stutter hitch"[: len(s["title"])] and s["title"].startswith("Fix the scroll")
+    assert str(tmp_path / "proj").startswith(s["cwd"]) and len(s["cwd"]) > 20  # kept up to 95 bytes
+    # no repo, no transcript: still posts; the device keeps what it knew
+    p.update(hook_event_name="UserPromptSubmit", prompt="go", transcript_path="/nonexistent")
+    r = _run_enriched(cfg["UserPromptSubmit"][0]["hooks"][0], p, {**os.environ, "CLAUDE_PROJECT_DIR": "/"})
+    assert r.returncode == 0
+    s = sim.state()["sessions"][0]
+    assert s["status"] == "thinking" and s["branch"] == "feat/session-tag" and s["title"].startswith("Fix the")
+
+
+def test_enrich_reads_a_worktree_git_file_and_survives_a_hostile_branch(tmp_path):
+    """No Tidbyt needed: the fragment alone (what curl would POST) for a worktree and a branch full of quote marks."""
+    env, tr = _enrich_env(tmp_path, head='ref: refs/heads/x"y|z$(id)\n', git_file=True)
+    r = subprocess.run(["/bin/sh", "-c", ENRICH_SH[: -len(" | ")]], capture_output=True, timeout=10, env=env,
+                       input=json.dumps({"session_id": "s", "transcript_path": str(tr)}).encode())
+    body = json.loads(r.stdout)  # still valid JSON
+    assert body["tidbyt_branch"] == "xyzid" and body["session_id"] == "s"
+    r = subprocess.run(["/bin/sh", "-c", ENRICH_SH[: -len(" | ")]], capture_output=True, timeout=10, env=env,
+                       input=b"not json")
+    assert r.stdout == b"not json"  # doesn't start with "{": untouched
 
 
 def test_new_events_through_the_generated_hooks(sim):

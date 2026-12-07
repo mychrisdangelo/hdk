@@ -91,6 +91,10 @@ char* status_page_html(const app_t* app) {
     else sb_s(&b, "&#8212;");
     sb_s(&b, "</span><span>");
     sb_esc(&b, s->project[0] ? s->project : "?");
+    if (s->branch[0]) {
+      sb_s(&b, ":");
+      sb_esc(&b, s->branch);
+    }
     sb_s(&b, " <span class=dim>@ ");
     sb_esc(&b, s->host);
     sb_s(&b, "</span></span><span class='s ");
@@ -140,7 +144,7 @@ char* status_page_html(const app_t* app) {
       {"/api/v1/health", "version, WiFi, sessions (more with the token)", "open"},
       {"/api/v1/pair", "ask to connect (POST {name}); approve with \u2715 on the controller", "open"},
       {"/api/v1/state", "sessions + prompts as JSON", "token"},
-      {"/api/v1/focus", "set a session's word (POST)", "token"},
+      {"/api/v1/nickname", "set a session's nickname (POST {session_id, nickname})", "token"},
       {"/api/v1/input", "press a controller button (POST)", "token"},
       {"/api/v1/screen.ppm", "the 64x32 screen as an image", "token"},
       {"/api/v1/reset", "forget all sessions (POST)", "token"},

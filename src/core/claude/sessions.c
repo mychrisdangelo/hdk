@@ -157,8 +157,8 @@ int app_set_focus(app_t* app, const char* host, const char* session_id, const ch
   while (n > 0 && s->focus[n - 1] == ' ') n--;
   s->focus[n] = 0;
   s->updated_ms = now;
-  if (n) LOG_I(TAG, "session %s/%.8s focus = '%s'", s->host, s->id, s->focus);
-  else LOG_I(TAG, "session %s/%.8s focus cleared (spinner words again)", s->host, s->id);
+  if (n) LOG_I(TAG, "session %s/%.8s nickname = '%s'", s->host, s->id, s->focus);
+  else LOG_I(TAG, "session %s/%.8s nickname cleared (spinner words again)", s->host, s->id);
   return si;
 }
 
@@ -253,6 +253,17 @@ void app_on_hook(app_t* app, const hook_t* h, const char* host, uint32_t req_id,
   session_t* s = &app->sessions[si];
   s->updated_ms = now;
   if (h->cwd_base[0]) str_copy(s->project, sizeof(s->project), h->cwd_base);
+  if (h->cwd[0]) str_copy(s->cwd, sizeof(s->cwd), h->cwd);
+  // Branch / AI title come only from our own SessionStart + UserPromptSubmit hook command; when absent (older
+  // hooks, no git, transcript unreadable) we keep what we had.
+  if (h->branch[0] && strcmp(s->branch, h->branch)) {
+    LOG_I(TAG, "session %s/%.8s branch = '%s' (was '%s')", host, s->id, h->branch, s->branch);
+    str_copy(s->branch, sizeof(s->branch), h->branch);
+  }
+  if (h->title[0] && strcmp(s->title, h->title)) {
+    LOG_I(TAG, "session %s/%.8s AI title = '%s'", host, s->id, h->title);
+    str_copy(s->title, sizeof(s->title), h->title);
+  }
   LOG_I(TAG, "hook %s%s %s/%.8s tool=%s", h->event_name, decide ? " (decide)" : "", host, h->session_id, h->tool_name);
 
   // STOP was confirmed while this session was working: the first hook that can stop Claude does.

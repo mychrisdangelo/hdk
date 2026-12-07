@@ -19,6 +19,26 @@ def test_focus_endpoint_sets_and_clears_the_word(sim):
     assert sim.request("POST", "/api/v1/focus", b'{"label":"x"}')[0] == 400
 
 
+def test_nickname_endpoint_and_session_details(sim):
+    """/api/v1/nickname (the user's word; /api/v1/focus is the old name): set, read back in state + home, clear.
+    State carries what the web page's Sessions section shows: repo, branch, title, folder, last heard."""
+    body = {"session_id": "s-nick", "hook_event_name": "UserPromptSubmit", "cwd": "/Users/me/Developer/hdk",
+            "prompt": "go", "tidbyt_branch": "main", "tidbyt_title": "Fix the stutter"}
+    assert sim.request("POST", "/hooks", json.dumps(body).encode())[0] == 200
+    st, data = sim.request("POST", "/api/v1/nickname", json.dumps({"session_id": "s-nick", "nickname": "stutter"}).encode())
+    r = json.loads(data)
+    assert st == 200 and r["nickname"] == "STUTTER" and r["branch"] == "main"
+    s = sim.state()["sessions"][0]
+    assert (s["nickname"], s["branch"], s["title"], s["cwd"]) == ("STUTTER", "main", "Fix the stutter", "/Users/me/Developer/hdk")
+    assert s["seen_s"] >= 0 and s["waiting"] == 0
+    home = json.loads(sim.request("GET", "/api/v1/home", token=None)[1])
+    assert home["sessions"][0]["nickname"] == "STUTTER" and home["sessions"][0]["branch"] == "main"
+    assert "cwd" not in home["sessions"][0] and "title" not in home["sessions"][0]  # home is public: shallow
+    assert sim.request("POST", "/api/v1/nickname", json.dumps({"session_id": "s-nick", "nickname": ""}).encode())[0] == 200
+    assert sim.state()["sessions"][0]["nickname"] == ""
+    assert sim.request("POST", "/api/v1/nickname", b'{"session_id":"s-nick"}')[0] == 400
+
+
 def test_malformed_requests_are_400_and_change_nothing(sim):
     for body in (b"garbage", b"", b"[]", b'{"hook_event_name":"Stop"}', b'{"hook_event_name":"PermissionRequest","session_id"'):
         assert sim.request("POST", "/hooks", body)[0] == 400, body

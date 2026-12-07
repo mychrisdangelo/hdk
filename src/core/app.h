@@ -84,7 +84,11 @@ typedef struct {
   uint32_t turn_ms;     // when the current turn started (UserPromptSubmit), for the elapsed timer
   bool stop_requested;  // ○ pressed while working: the session's next hook answers "stop"
   uint8_t stop_outcome; // what happened to the last ○: STOP_NONE / STOP_DONE (Claude stopped) / STOP_TOO_LATE
-  char focus[APP_FOCUS_MAX + 1];  // the word you chose for this session ("TESTS"); replaces the spinner word
+  char focus[APP_FOCUS_MAX + 1];  // the session's NICKNAME ("TESTS"), set by you (menu / web page / skill);
+                                  // replaces the spinner word. The field keeps its old name; the API says "nickname".
+  char branch[32];      // git branch (our SessionStart / UserPromptSubmit hook command adds it), "" unknown
+  char title[64];       // Claude Code's own AI title for the session (from its transcript), "" unknown
+  char cwd[96];         // working directory, for the web page's session details
   char mode_next[20];   // MODE picked in the PS menu, not yet applied: rides on the next YES to a permission prompt
   uint32_t created_ms, updated_ms;
 } session_t;
@@ -323,7 +327,7 @@ bool app_session_quiet(const session_t* s, uint32_t now);  // working, but no ho
 int app_menu_items(const app_t* app, menu_item_t* out, int max);
 // The selected row in `items`: follows the selected item if rows moved under it, else the (clamped) cursor.
 int app_menu_resolve(const app_t* app, const menu_item_t* items, int n);
-// Where you are in the menu: "home", then "session:<project>", then "mode" / "word". Returns the depth (≥1);
+// Where you are in the menu: "home", then "session:<project>", then "mode" / "nickname". Returns the depth (≥1);
 // fills out[0..depth) up to max entries of `len` chars each. For /api/v1/state "menu_path".
 int app_menu_path(const app_t* app, char (*out)[32], int max);
 // The permission modes MODE offers, as Claude Code names them ("default", "acceptEdits", "plan"), and labels.

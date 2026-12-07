@@ -134,6 +134,9 @@ int hook_parse(const char* body, size_t len, hook_t* h, const char** err) {
     if (!strcmp(KINDS[i].name, ev)) h->kind = KINDS[i].kind;
   str_copy(h->session_id, sizeof(h->session_id), jstr(root, "session_id"));
   str_copy(h->cwd_base, sizeof(h->cwd_base), path_basename(jstr(root, "cwd")));
+  str_copy(h->cwd, sizeof(h->cwd), jstr(root, "cwd"));
+  str_copy(h->branch, sizeof(h->branch), jstr(root, "tidbyt_branch"));
+  str_copy(h->title, sizeof(h->title), jstr(root, "tidbyt_title"));
   str_copy(h->tool_name, sizeof(h->tool_name), jstr(root, "tool_name"));
 
   str_copy(h->permission_mode, sizeof(h->permission_mode), jstr(root, "permission_mode"));

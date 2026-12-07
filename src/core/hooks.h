@@ -48,6 +48,11 @@ typedef struct {
   char event_name[32];
   char session_id[48];
   char cwd_base[32];          // basename(cwd) → project name
+  char cwd[96];               // cwd as sent (shown when you inspect a session on the web page)
+  // Added by our own hook command (tools/tb.py hooks_config), not by Claude Code: the git branch of the project
+  // and Claude Code's own AI title for the session (its transcript's latest "ai-title"). Empty = not sent.
+  char branch[32];
+  char title[64];
   char tool_name[32];
   char detail[160];           // human summary: command / file / prompt / message
   char summary[96];           // Claude's own short description of the tool call (Bash "description"), or ""

@@ -77,7 +77,15 @@ char* api_state_json(const app_t* app) {
     cJSON_AddStringToObject(o, "detail", s->detail);
     cJSON_AddNumberToObject(o, "subagents", s->subagents);
     cJSON_AddStringToObject(o, "mode", s->mode);
-    cJSON_AddStringToObject(o, "focus", s->focus);
+    cJSON_AddStringToObject(o, "nickname", s->focus);
+    cJSON_AddStringToObject(o, "focus", s->focus);  // old name of "nickname"
+    cJSON_AddStringToObject(o, "branch", s->branch);
+    cJSON_AddStringToObject(o, "title", s->title);  // Claude Code's AI title for the session
+    cJSON_AddStringToObject(o, "cwd", s->cwd);
+    cJSON_AddNumberToObject(o, "seen_s", (double)((uint32_t)(app->now_ms - s->updated_ms) / 1000u));  // since last hook
+    int waiting = 0;
+    for (int p = 0; p < APP_MAX_PENDING; p++) waiting += app->pending[p].used && app->pending[p].session == i;
+    cJSON_AddNumberToObject(o, "waiting", waiting);
     cJSON_AddStringToObject(o, "mode_next", s->mode_next);
     cJSON_AddNumberToObject(o, "bg_tasks", s->bg_tasks);
     cJSON* bg = cJSON_AddArrayToObject(o, "bg");  // the first few background tasks by name (Stop's background_tasks)

@@ -103,7 +103,9 @@ static cJSON* home_json(const app_t* app, const http_req_t* req, uint32_t now) {
     cJSON_AddStringToObject(o, "project", s->project);
     cJSON_AddStringToObject(o, "host", s->host);
     cJSON_AddStringToObject(o, "status", app_status_name(s->status));
-    cJSON_AddStringToObject(o, "focus", s->focus);
+    cJSON_AddStringToObject(o, "nickname", s->focus);
+    cJSON_AddStringToObject(o, "focus", s->focus);  // old name of "nickname"
+    cJSON_AddStringToObject(o, "branch", s->branch);
     cJSON_AddNumberToObject(o, "waiting", waiting);
     cJSON_AddItemToArray(ss, o);
   }

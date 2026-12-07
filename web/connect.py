@@ -25,6 +25,20 @@ DECIDE_STATUS_MESSAGE = "Waiting on the Tidbyt…"  # Claude Code's spinner text
 # /hooks/next; a reply picked on the Tidbyt comes back as text → printed to stderr + exit 2 → Claude wakes with it.
 # Empty answer / Tidbyt unreachable → exit 0, silent. The device answers first (APP_POLL_TIMEOUT_MS 3500 s).
 NEXT_TIMEOUT = 3600
+# SessionStart / UserPromptSubmit also send the git branch (read from .git/HEAD, no git binary) and Claude Code's own
+# AI title for the session (its transcript's latest "aiTitle"), so the Tidbyt can show REPO:BRANCH and the title.
+# Same as tools/tb.py ENRICH_SH (a test keeps them equal); anything missing → "" and the hook still posts.
+ENRICH_EVENTS = ("SessionStart", "UserPromptSubmit")
+ENRICH_SH = (
+    "j=$(cat); d=${CLAUDE_PROJECT_DIR:-$PWD}; "
+    "while [ \"$d\" != / ] && [ ! -e \"$d/.git\" ]; do d=$(dirname \"$d\"); done; "
+    "g=$d/.git; [ -f \"$g\" ] && g=$(sed -n 's/^gitdir: *//p' \"$g\") && case $g in /*) ;; *) g=$d/$g;; esac; "
+    "b=$(sed -n 's|^ref: refs/heads/||p' \"$g/HEAD\" 2>/dev/null | tr -cd 'A-Za-z0-9._/+-' | cut -c1-31); "
+    "t=$(printf '%s' \"$j\" | sed -n 's/.*\"transcript_path\" *: *\"\\([^\"]*\\)\".*/\\1/p' | head -n 1); "
+    "a=$([ -f \"$t\" ] && tail -c 262144 \"$t\" | grep -o '\"aiTitle\":\"[^\"]*\"' | tail -n 1 | cut -d '\"' -f 4 "
+    "| tr -cd 'A-Za-z0-9 ._,:()/+-' | tr -s ' ' | cut -c1-63); "
+    "printf '%s' \"$j\" | sed \"1s|^{|{\\\"tidbyt_branch\\\":\\\"$b\\\",\\\"tidbyt_title\\\":\\\"$a\\\",|\" | "
+)
 
 
 def log(msg):
@@ -50,6 +64,8 @@ def hooks_config(base, host, token, decide_timeout=300):
         cmd = f'r=$({curl}) && [ -n "$r" ] && [ "$r" != "{{}}" ] && {{ printf \'%s\\n\' "$r" >&2; exit 2; }}; exit 0'
         return {"type": "command", "command": cmd, "timeout": NEXT_TIMEOUT + 10, "asyncRewake": True}
     hooks = {ev: [{"hooks": [h("/hooks", 5)]}] for ev in STATUS_EVENTS}
+    for ev in ENRICH_EVENTS:  # + branch and AI title (see ENRICH_SH)
+        hooks[ev][0]["hooks"][0]["command"] = ENRICH_SH + hooks[ev][0]["hooks"][0]["command"]
     for ev in TOOL_STATUS_EVENTS:
         hooks[ev] = [{"matcher": "*", "hooks": [h("/hooks", 5)]}]
     hooks["PreToolUse"].append({"matcher": "AskUserQuestion", "hooks": [h("/hooks/decide", decide_timeout)]})

@@ -41,7 +41,8 @@ def test_page_has_every_section_and_mode_text(sim):  # noqa: F811
     st, html = sim.request("GET", "/", token=None)
     assert st == 200
     for s in (b"id=s-computers", b"id=s-add", b"id=s-remove", b"id=s-check", b"id=s-you", b"id=s-more",
-              b"--dry-run", b"--remove --yes", b"--status", b"USB only.", b"USB bridge", b"What happens when you run it", b"second place to answer"):
+              b"--dry-run", b"--remove --yes", b"--status", b"USB only.", b"USB bridge", b"What happens when you run it", b"second place to answer",
+              b"id=s-sessions", b"/api/v1/nickname", b"no nickname"):
         assert s in html, s
     assert b'href="#/admin"' not in html  # one page, no tabs
 
