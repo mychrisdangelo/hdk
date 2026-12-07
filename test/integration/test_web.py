@@ -41,8 +41,10 @@ def test_connect_py_from_the_tidbyt_pairs_and_writes_hooks(sim, tmp_path):  # no
         {"hooks": {"Stop": [{"hooks": [old_hook]}]}, "permissions": {"allow": ["Read"]}}))
     (home / ".claude.json").write_text(json.dumps({"projects": {str(proj): {}},
                                                    "mcpServers": {"tidbyt": {"type": "http", "url": "http://old/mcp"}}}))
+    # --dir + cwd in tmp: never the real project this test runs from (it once stripped this repo's own hooks)
     run = lambda *args, **kw: subprocess.run([sys.executable, str(script), "--url", sim.base, "--home", str(home),
-                                              "--host", "mac-web", *args], capture_output=True, text=True, **kw)
+                                              "--dir", str(tmp_path / "cwd"), "--host", "mac-web", *args],
+                                             capture_output=True, text=True, cwd=tmp_path, **kw)
     dry = run(timeout=30)
     assert dry.returncode == 0 and "Dry run" in dry.stdout and "would be removed" in dry.stdout, dry.stdout + dry.stderr
     assert "X-Tidbyt" in (proj / ".claude" / "settings.local.json").read_text()  # dry run touched nothing
