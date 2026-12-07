@@ -326,6 +326,7 @@ static void render(uint32_t t) {
   pad_info_t pi;  // the core's Controller test reads the latest pad state from app_t
   pad_info(&pi);
   app_set_pad(&s_app, &pi.state, pi.name, pi.report_hz);
+  app_set_pad_link(&s_app, pi.max_gap_ms, pi.found);  // the page's Controller section
   int64_t t0 = esp_timer_get_time();
   app_render(&s_app, &s_fb, t);
   bool changed = frame_dedupe_changed(&s_shown, &s_fb);

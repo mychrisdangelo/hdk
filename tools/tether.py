@@ -121,7 +121,10 @@ def open_port(port: str, timeout: float = 0.1):
     """Open the UART without resetting the ESP32 (assert DTR+RTS before open; see tb.py open_serial)."""
     import serial  # pyserial
     s = serial.Serial()
-    s.port, s.baudrate, s.timeout = port, TETHER_BAUD, timeout
+    # A pty (the simulator's --tether) has no real line speed, and macOS refuses the custom-speed ioctl pyserial
+    # uses for 921600 on one (Errno 25): open it at a standard rate. Real USB serial ports get TETHER_BAUD.
+    pty = port.startswith("/dev/ttys") or port.startswith("/dev/pts/")
+    s.port, s.baudrate, s.timeout = port, 115200 if pty else TETHER_BAUD, timeout
     s.dtr = True
     s.rts = True
     s.open()

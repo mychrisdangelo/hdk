@@ -209,6 +209,17 @@ typedef struct {
   uint32_t boot_window_ms;  // the power-on window's length (for the countdown bar)
   bool forget_armed;   // VIEW_PAIR: △ pressed once; △ again forgets every controller
   uint32_t forgot_at;  // when pairings were last forgotten (screen confirms for a few seconds)
+  // PAIR CONTROLLER started from the web page (POST /api/v1/controller/pair). Nobody may be at the Tidbyt, so a
+  // web-started search closes itself: a few seconds after a controller connects, or after APP_PAIR_WEB_MS.
+  uint32_t pair_web_until;   // 0 = this search wasn't started from the page
+  uint32_t pair_close_at;    // 0 = none; else close the pairing screen then (a controller connected)
+  bool pair_was_connected;   // a controller was connected at the last tick while searching (to see a new one)
+  bool pair_outcome;         // this search already has an outcome (leaving doesn't overwrite it)
+  uint8_t pair_result;       // pair_result_t: how the last search ended (for the page)
+  uint32_t pair_result_at;
+  char pair_result_name[32]; // the controller that connected
+  char pad_found[24];        // shell: last controller seen while searching ("" = none yet)
+  uint32_t pad_gap_ms;       // shell: worst gap between controller reports, last window
   client_t clients[APP_MAX_CLIENTS];  // approved computers (shell loads them at boot)
   uint32_t client_seen[APP_MAX_CLIENTS];  // RAM only (not in the NVS blob): last request with its token, ms; 0 = not since boot
   uint32_t client_seq;
@@ -289,6 +300,19 @@ const char* app_button_label(const app_t* app, button_t role);
 // Shell → app: the controller's latest state (every frame on the device), its Bluetooth name and reports/s.
 // Screens and the power-on window read it; logs connects / disconnects / kind changes.
 void app_set_pad(app_t* app, const pad_state_t* st, const char* name, uint32_t report_hz);
+// Shell: link details the page shows (worst report gap, the name of a controller seen while searching).
+void app_set_pad_link(app_t* app, uint32_t gap_ms, const char* found);
+
+// Controller pairing from the web page (core/apps/pair_controller.c). Return an HTTP status; *err says why not.
+typedef enum { PAIR_RES_NONE, PAIR_RES_CONNECTED, PAIR_RES_TIMED_OUT, PAIR_RES_STOPPED, PAIR_RES_CLOSED } pair_result_t;
+#define APP_PAIR_WEB_MS 180000u          // a web-started search gives up after 3 minutes
+#define APP_PAIR_WEB_CLOSE_MS 4000u      // ...and closes this long after a controller connects
+#define APP_PAIR_FORGET_GUARD_MS 15000u  // forgetting again this soon is refused (a double click, a retry loop)
+int app_controller_pair(app_t* app, bool forget, uint32_t now, fx_list_t* fx, const char** err);
+int app_controller_pair_stop(app_t* app, uint32_t now, fx_list_t* fx, const char** err);
+const char* app_pair_state_id(const app_t* app);  // "searching" | "connected" | "timed_out" | "stopped" | "closed" | "idle"
+int app_pair_how_to_count(void);
+const char* app_pair_how_to(int i, pad_kind_t* kind);  // the pairing screen's instructions (one source for the page)
 // Shell → app at boot: a saved face layout for a kind (no effect emitted).
 void app_set_face_layout(app_t* app, pad_kind_t kind, face_layout_t layout);
 void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);

@@ -98,6 +98,23 @@ details.more{margin-top:40px}details.more>summary{cursor:pointer;font:700 15px u
 </div>
 </section>
 
+<section id=s-controller>
+<h2>Controller</h2>
+<div class=card>
+<div id=pad-now></div>
+<div id=pad-pair class="small" style="margin:8px 0"></div>
+<div class=row style="flex-wrap:wrap;gap:10px">
+<button class=acc id=pad-pair-btn>Pair a controller</button>
+<button id=pad-forget-btn>Forget controllers and pair</button>
+<button id=pad-stop-btn hidden>Stop searching</button>
+</div>
+<p id=pad-note class="dim small" style="margin-top:8px"></p>
+<h3>Putting a controller in pairing mode</h3>
+<ul class=what id=pad-how></ul>
+<p class="dim small">The Tidbyt shows the same steps while it searches. A search started here stops by itself after 3 minutes, or a few seconds after a controller connects. <b>Forget controllers</b> removes every saved controller: each one then has to be paired again.</p>
+</div>
+</section>
+
 <section id=s-you>
 <h2>Waiting for you</h2>
 <div id=prompts></div>
@@ -205,7 +222,7 @@ function draw(){
   drawComputers();drawSteps();drawYou();
   $('device').replaceChildren(el('div',null,home.unit.name+' · firmware '+home.version),
     el('div','dim small','WiFi: '+(home.wifi.ip?home.wifi.ip+' on '+home.wifi.ssid:home.wifi.on?'not connected':'off')+(home.unit.host?' · '+home.unit.host:'')),
-    el('div','dim small','Controller: '+(home.controller&&home.controller.connected?home.controller.name:'none connected (restart the Tidbyt, then hold PS + Create on a DualSense or the sync button on a Switch pad)')));
+    el('div','dim small','Controller: '+(home.controller&&home.controller.connected?home.controller.name:'none connected (see Controller above to pair one)')));
 }
 async function tick(){
   try{const h=await api('/api/v1/home');if(h.s===200)home=h.b;
@@ -254,4 +271,45 @@ async function led(){
       dots(b.subarray(o));cv.title='the Tidbyt right now (live)'}}
   catch(e){}ledBusy=false}
 setInterval(led,250);led();tick();setInterval(tick,2000);
+</script>
+<script>
+// Controller section (self-contained): what's connected, and pairing started from here or on the Tidbyt.
+// Reads home.controller (GET /api/v1/home); POST /api/v1/controller/pair {forget} | /api/v1/controller/stop.
+(()=>{
+const mmss=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+let padMsg='';
+function drawController(){
+  const c=home&&home.controller;if(!c)return;
+  const pr=c.pairing||{},now=$('pad-now'),info=[];
+  if(c.connected){
+    if(c.battery_pct!=null)info.push('battery '+c.battery_pct+'%');
+    if(c.hz!=null)info.push(c.hz+' reports/s');
+    if(c.gap_ms!=null)info.push('worst gap '+c.gap_ms+' ms'+(c.gap_ms>100?' (laggy: move it closer, or charge it)':''));
+    now.replaceChildren(el('b',null,'● '+(c.name||c.kind_name)),' ',el('span','dim small',c.kind_name+(info.length?' · '+info.join(' · '):'')));
+  }else now.replaceChildren(el('b',null,'No controller connected'),' ',el('span','dim small','(last one used: '+c.kind_name+')'));
+  const s=pr.state,p=$('pad-pair');
+  p.textContent=s==='searching'?'Searching'+(pr.left_s!=null?' (stops in '+mmss(pr.left_s)+')':' (open on the Tidbyt: ○ there closes it)')+(pr.found?' · seen: '+pr.found+', connecting…':' · nothing seen yet: put the controller in pairing mode (below)'):
+    s==='connected'?'✓ Connected: '+(pr.connected_name||c.name)+(pr.result_s_ago!=null?' ('+pr.result_s_ago+' s ago)':''):
+    s==='timed_out'?'The last search found nothing in 3 minutes. Check the steps below and try again.':
+    s==='stopped'?'Search stopped.':s==='closed'?'The pairing screen was closed on the Tidbyt.':'';
+  p.style.color=s==='connected'?'var(--green)':s==='timed_out'?'var(--amb)':s==='searching'?'var(--blue)':'';
+  const searching=s==='searching';
+  [$('pad-pair-btn'),$('pad-forget-btn'),$('pad-stop-btn')].forEach(b=>{b.disabled=!tok;b.title=tok?'':'Connect this browser first (Waiting for you, below)'});
+  $('pad-pair-btn').textContent=searching?'Search again (3 min)':'Pair a controller';
+  $('pad-stop-btn').hidden=!searching;
+  $('pad-note').textContent=padMsg||(tok?'':'Connect this browser first (under Waiting for you) to use these buttons.');
+  $('pad-how').replaceChildren(...(pr.how_to||[]).map(h=>el('li','mono small',h.text)));
+}
+async function padPost(path,body){
+  padMsg='';const r=await api(path,{method:'POST',body:JSON.stringify(body||{})});
+  if(r.s!==200)padMsg=r.b.error||('The Tidbyt said '+r.s);
+  console.log('[tidbyt] '+path+' → '+r.s,r.b);
+  await tick();
+}
+$('pad-pair-btn').onclick=()=>padPost('/api/v1/controller/pair',{});
+$('pad-forget-btn').onclick=()=>{if(confirm('Forget every controller saved on this Tidbyt, then search for one?\n\nEach controller then has to be paired again (put it in pairing mode).'))padPost('/api/v1/controller/pair',{forget:true})};
+$('pad-stop-btn').onclick=()=>padPost('/api/v1/controller/stop');
+const drawAll=draw;draw=function(){drawAll();drawController()};
+draw();
+})();
 </script></body></html>
