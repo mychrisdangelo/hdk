@@ -5,6 +5,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
+#include <nvs.h>
 #include <string.h>
 #include <uni.h>
 
@@ -95,12 +96,45 @@ static void on_init(int argc, const char** argv) {
   ESP_LOGI(TAG, "platform init");
 }
 
+static bool paired_once(void) {
+  nvs_handle_t h;
+  uint8_t v = 0;
+  if (nvs_open("ctpad", NVS_READONLY, &h) == ESP_OK) {
+    nvs_get_u8(h, "paired", &v);
+    nvs_close(h);
+  }
+  return v;
+}
+
+static void mark_paired(void) {
+  nvs_handle_t h;
+  if (nvs_open("ctpad", NVS_READWRITE, &h) != ESP_OK) return;
+  uint8_t v = 0;
+  if (nvs_get_u8(h, "paired", &v) != ESP_OK || !v) {
+    nvs_set_u8(h, "paired", 1);
+    nvs_commit(h);
+    ESP_LOGI(TAG, "first controller paired: boot-time searching off from now on (PAIR CONTROLLER app to add more)");
+  }
+  nvs_close(h);
+}
+
+void pad_set_search(bool on) {
+  if (on) uni_bt_start_scanning_and_autoconnect_safe();
+  else uni_bt_stop_scanning_safe();
+  ESP_LOGI(TAG, "controller search %s", on ? "ON" : "off (paired controllers reconnect with PS)");
+}
+
 static void on_init_complete(void) {
   ESP_LOGI(TAG, "bluetooth ready; stored pairings:");
   uni_bt_list_keys_unsafe();
-  uni_bt_start_scanning_and_autoconnect_unsafe();
-  uni_bt_allow_incoming_connections(true);
-  ESP_LOGI(TAG, "scanning — a paired DualSense reconnects with the PS button; new ones: hold PS + Create");
+  uni_bt_allow_incoming_connections(true);  // paired controllers reconnect (they page us) without any searching
+  if (paired_once()) {
+    uni_bt_stop_scanning_unsafe();
+    ESP_LOGI(TAG, "not searching: a paired controller reconnects with PS; new ones via PAIR CONTROLLER");
+  } else {
+    uni_bt_start_scanning_and_autoconnect_unsafe();
+    ESP_LOGI(TAG, "never paired: searching — DualSense: hold PS + Create; Switch: hold the sync button");
+  }
 }
 
 static uni_error_t on_discovered(bd_addr_t addr, const char* name, uint16_t cod, uint8_t rssi) {
@@ -132,6 +166,7 @@ static uni_error_t on_ready(uni_hid_device_t* d) {
   s_dev = d;
   s_prev_buttons = 0;
   ESP_LOGI(TAG, "READY '%s'", d->name);
+  mark_paired();
   taskENTER_CRITICAL(&s_mux);
   s_info.state.connected = true;
   strncpy(s_info.name, d->name, sizeof(s_info.name) - 1);

@@ -79,8 +79,8 @@ def test_triangle_denies_a_real_tool_call(sim, workdir):
 
 
 @pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
-def test_circle_while_working_stops_claude(sim, workdir):
-    """○ during a tool → the session's next hook answers continue:false → Claude stops (like Esc)."""
+def test_stop_screen_stops_claude(sim, workdir):
+    """✕ on a working session → STOP CLAUDE? → ✕: its next hook answers continue:false → Claude stops (like Esc)."""
     a, b = workdir / "after1.txt", workdir / "after2.txt"
     proc = run_claude(sim, workdir,
                       f"Run these Bash commands as three SEPARATE tool calls, strictly one after another, never combined: "
@@ -90,35 +90,34 @@ def test_circle_while_working_stops_claude(sim, workdir):
     pressed = False
     while time.time() < end and proc.poll() is None:
         sessions = sim.state()["sessions"]
-        if not pressed and any(s["status"] == "tool" and "sleep" in s["detail"] for s in sessions):
-            sim.press("circle")
+        if not pressed and any(s["status"] == "tool" for s in sessions):  # the first tool is the sleep
+            sim.press("cross")
+            assert sim.state()["view"] == "stop"
+            sim.press("cross")
             pressed = True
             t_press = time.time()
         time.sleep(0.2)
     assert pressed, "never saw the sleep running"
     proc.wait(timeout=60)
     stopped_in = time.time() - t_press
-    assert not a.exists() and not b.exists(), "Claude kept going after ○"
+    assert not a.exists() and not b.exists(), "Claude kept going after STOP"
     assert stopped_in < 30
 
 
 @pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")
-def test_circle_on_permission_denies_and_stops(sim, workdir):
-    """○ on a permission prompt = deny + interrupt: Claude doesn't try its fallback."""
-    a, b = workdir / "first.txt", workdir / "fallback.txt"
-    proc = run_claude(sim, workdir, f"Use the Bash tool to run exactly: touch {a} . If that is denied, "
-                                    f"immediately use the Bash tool to run: touch {b} . Then reply DONE.")
-    prompt = wait_for_prompt(sim, proc)
-    assert "first.txt" in prompt["detail"]
+def test_circle_on_permission_is_back_and_prompt_waits(sim, workdir):
+    """○ on a permission prompt only backs out: the prompt keeps waiting, ✕ reopens it, ✕ allows."""
+    a = workdir / "first.txt"
+    proc = run_claude(sim, workdir, f"Use the Bash tool to run exactly: touch {a} . Then reply DONE.")
+    wait_for_prompt(sim, proc)
     sim.press("circle")
-    seen_second = False
-    while proc.poll() is None:
-        if sim.state()["pending"]:
-            seen_second = True
-            sim.press("triangle")
-        time.sleep(0.25)
-    assert not seen_second, "Claude tried the fallback: interrupt didn't stop it"
-    assert not a.exists() and not b.exists()
+    time.sleep(1)
+    st = sim.state()
+    assert st["view"] == "home" and st["pending"], "○ answered the prompt"
+    sim.press("cross")  # reopen
+    sim.press("cross")  # YES
+    proc.wait(timeout=90)
+    assert a.exists()
 
 
 @pytest.mark.skipif(not Path(CLAUDE).exists() and not shutil.which(CLAUDE), reason="claude CLI not found")

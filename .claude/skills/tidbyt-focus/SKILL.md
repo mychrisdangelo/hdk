@@ -28,9 +28,12 @@ Requested word: $ARGUMENTS
        except Exception: continue
        for group in hooks.get("PermissionRequest", []):
            for h in group.get("hooks", []):
-               if h.get("url", "").endswith("/hooks/decide"):
-                   base, hdr = h["url"][: -len("/hooks/decide")], dict(h.get("headers", {}))
-                   tok = hdr.get("X-Tidbyt-Token", "")
+               import re
+               m = re.search(r"(https?://[^' \"]+)/hooks/decide", h.get("url", "") + " " + h.get("command", ""))
+               if m:
+                   base = m.group(1)
+                   t = re.search(r"X-Tidbyt-Token: ([^'\"]+)", h.get("command", ""))
+                   tok = (h.get("headers") or {}).get("X-Tidbyt-Token", "") or (t.group(1) if t else "")
                    if tok.startswith("$"): tok = os.environ.get(tok.lstrip("${").rstrip("}"), "")
                    req = urllib.request.Request(base + "/api/v1/focus", method="POST",
                        data=json.dumps({"session_id": "${CLAUDE_SESSION_ID}", "label": sys.argv[1]}).encode(),

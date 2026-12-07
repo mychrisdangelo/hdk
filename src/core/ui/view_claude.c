@@ -334,6 +334,24 @@ static void view_setup(const app_t* app, fb_t* fb, uint32_t now) {
   }
 }
 
+// PAIR CONTROLLER: searching only while this app is open (the radio is shared with WiFi).
+static void view_pair(const app_t* app, fb_t* fb, uint32_t now) {
+  fb_rect(fb, 0, 0, 64, 7, rgb(60, 20, 55));
+  glyph_draw(fb, 1, 1, GLYPH_PAD, C_PINK);
+  text_draw(fb, 9, 1, "PAIRING", C_WHITE);
+  if ((now / 500) % 2) fb_rect(fb, 46, 2, 2, 2, C_PINK);  // searching blink
+  text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH: HOLD SYNC BUTTON", C_WHITE, now);
+  if (app->pad_name[0]) {
+    char line[48];
+    snprintf(line, sizeof(line), "ON: %s", app->pad_name);
+    text_ticker(fb, 0, 17, 64, line, C_GREEN, now);
+  } else {
+    text_draw(fb, 0, 17, "SEARCHING...", C_DIM);
+  }
+  glyph_draw(fb, 0, 25, GLYPH_CIRCLE, C_RED);
+  text_draw(fb, 7, 25, "DONE", C_FAINT);
+}
+
 // STOP CLAUDE?  ✕ stop (at Claude's next step) · ○ back. Reached only by ✕ on a working session.
 static void view_stop(const app_t* app, fb_t* fb, uint32_t now) {
   fb_rect(fb, 0, 0, 64, 7, rgb(90, 15, 25));
@@ -378,6 +396,10 @@ static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
       g = GLYPH_PAD;
       gc = C_BLUE;
       snprintf(label, sizeof(label), "CONTROLLER TEST");
+    } else if (items[i].kind == MENU_APP_PAIR) {
+      g = GLYPH_PAD;
+      gc = C_PINK;
+      snprintf(label, sizeof(label), "PAIR CONTROLLER");
     } else if (items[i].kind == MENU_APP_SNAKE) {
       g = GLYPH_SPARK;
       gc = rgb(120, 255, 140);
@@ -428,6 +450,10 @@ void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   fb_clear(fb);
   if (app->view == VIEW_MENU) {
     view_menu(app, fb, now_ms);
+    return;
+  }
+  if (app->view == VIEW_PAIR) {
+    view_pair(app, fb, now_ms);
     return;
   }
   if (app->view == VIEW_SNAKE) {

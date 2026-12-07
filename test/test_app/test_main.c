@@ -239,10 +239,11 @@ static void test_ps_opens_home_menu_with_sessions_and_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(4, n);  // 2 sessions + Controller test + Snake
+  TEST_ASSERT_EQUAL_INT(5, n);  // 2 sessions + Controller test + Pair + Snake
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
   press(BTN_UP, 0);  // wraps to the last row: Snake
-  TEST_ASSERT_EQUAL_INT(3, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(4, app.menu_cursor);
+  press(BTN_UP, 0);  // Pair controller
   press(BTN_UP, 0);  // Controller test
   TEST_ASSERT_EQUAL_INT(2, app.menu_cursor);
   press(BTN_CROSS, 0);
@@ -253,7 +254,7 @@ static void test_ps_opens_home_menu_with_sessions_and_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
   press(BTN_PS, 0);  // only PS leaves
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
-  app.menu_cursor = 3;  // PS reopens Home at the focused session; put the cursor on the last row (Snake)
+  app.menu_cursor = 4;  // PS reopens Home at the focused session; put the cursor on the last row (Snake)
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);
@@ -524,6 +525,27 @@ static void test_snake_plays_eats_and_crashes(void) {
   TEST_ASSERT_EQUAL_INT(1, g->best);
 }
 
+static void test_pair_app_searches_only_while_open(void) {
+  press(BTN_PS, 0);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  for (int i = 0; i < n; i++) if (items[i].kind == MENU_APP_PAIR) app.menu_cursor = i;
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);
+  bool on = false;
+  for (int i = 0; i < fx.n; i++) on |= fx.v[i].kind == FX_BT_PAIR && fx.v[i].rumble_ms == 1;
+  TEST_ASSERT_TRUE(on);
+  render_golden("pair_searching");
+  snprintf(app.pad_name, sizeof(app.pad_name), "Pro Controller");
+  render_golden("pair_connected");
+  fx_free(&fx);
+  press(BTN_CIRCLE, 0);  // done: search off
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  bool off = false;
+  for (int i = 0; i < fx.n; i++) off |= fx.v[i].kind == FX_BT_PAIR && fx.v[i].rumble_ms == 0;
+  TEST_ASSERT_TRUE(off);
+}
+
 static void test_router_auth_and_errors(void) {
   snprintf(app.token, sizeof(app.token), "s3cret");
   uint32_t h = request("GET", "/api/v1/health", NULL, NULL);
@@ -643,15 +665,15 @@ static void test_router_wifi_auth(void) {
 
 static void test_network_row_and_boot_address(void) {
   menu_item_t items[APP_MENU_MAX];
-  TEST_ASSERT_EQUAL_INT(2, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
+  TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, APP_MENU_MAX));  // sim / no WiFi: no NETWORK row
   app_set_network(&app, "joining", "", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[2].kind);
+  TEST_ASSERT_EQUAL_INT(4, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[3].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
   render_golden("claude_empty_wifi");  // boot screen: address to type into Claude
   press(BTN_PS, 0);
   press(BTN_UP, 0);  // wraps to the last row: network
-  TEST_ASSERT_EQUAL_INT(2, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(3, app.menu_cursor);
   render_golden("claude_menu_network");
   press(BTN_CROSS, 0);  // ✕ on NETWORK = WiFi setup
   TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);
@@ -776,6 +798,7 @@ int main(void) {
   RUN_TEST(test_wifi_setup_screen_and_join);
   RUN_TEST(test_circle_on_setup_screen);
   RUN_TEST(test_snake_plays_eats_and_crashes);
+  RUN_TEST(test_pair_app_searches_only_while_open);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_golden_quick_replies);
   RUN_TEST(test_router_input_and_state_and_screen);

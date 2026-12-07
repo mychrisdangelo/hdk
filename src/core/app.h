@@ -72,10 +72,10 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE } view_t;
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR } view_t;
 
 // One row of the PS menu.
-typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_SNAKE, MENU_INFO_NETWORK } menu_kind_t;
+typedef enum { MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_INFO_NETWORK } menu_kind_t;
 typedef struct {
   menu_kind_t kind;
   int session;  // MENU_SESSION: index into sessions
@@ -100,6 +100,8 @@ typedef struct {
   uint32_t now_ms;     // last time the shell gave us (seeds games)
   char hint[32];       // short on-screen tip until hint_until
   uint32_t hint_until;
+  char pad_name[32];   // connected controller's name ("" = none); shell keeps it fresh
+  uint32_t pair_since; // VIEW_PAIR: when searching started
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
   uint32_t pad_hz;     // controller reports/s
   char health_extra[768];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
@@ -123,7 +125,7 @@ typedef struct {
   } scan[APP_SCAN_MAX];
 } app_t;
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI } fx_kind_t;
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR } fx_kind_t;  // FX_BT_PAIR: search for controllers on/off (rumble_ms = 1/0)
 typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
 typedef struct {
   fx_kind_t kind;

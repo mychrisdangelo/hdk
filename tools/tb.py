@@ -617,15 +617,22 @@ def hooks_config(base: str, host: str, token: "bool | str", decide_timeout: int 
                     then held for a quick reply (keep going / run the tests / commit it / …)
     """
     base = base.rstrip("/")
+    import shlex
 
+    # Command hooks running the Mac's own curl (nothing installed): Claude Code's stdin is the hook JSON, curl's
+    # stdout is the answer. Tidbyt off / bridge down / HTTP error → curl prints nothing, `|| true` exits 0, and
+    # Claude Code carries on silently instead of printing "hook failed: ECONNREFUSED" on every step.
     def h(path: str, timeout: int) -> dict:
-        d = {"type": "http", "url": base + path, "timeout": timeout, "headers": {"X-Tidbyt-Host": host}}
+        hdr = ["-H", "Content-Type: application/json", "-H", f"X-Tidbyt-Host: {host}"]
         if isinstance(token, str) and token:  # WiFi: the device token itself (per-machine once pairing lands)
-            d["headers"]["X-Tidbyt-Token"] = token
+            tok = "-H " + shlex.quote(f"X-Tidbyt-Token: {token}")
         elif token:
-            d["headers"]["X-Tidbyt-Token"] = "$TIDBYT_TOKEN"
-            d["allowedEnvVars"] = ["TIDBYT_TOKEN"]
-        return d
+            tok = '-H "X-Tidbyt-Token: $TIDBYT_TOKEN"'
+        else:
+            tok = ""
+        cmd = (f"curl -sf -m {timeout} -X POST {' '.join(shlex.quote(x) for x in hdr)} {tok} --data-binary @- "
+               f"{shlex.quote(base + path)} || true").replace("  ", " ")
+        return {"type": "command", "command": cmd, "timeout": timeout + 2}
 
     hooks: dict = {ev: [{"hooks": [h("/hooks", 5)]}] for ev in STATUS_EVENTS}
     for ev in TOOL_STATUS_EVENTS:
@@ -645,7 +652,20 @@ def _settings_path(scope: str, directory: str | None) -> Path:
 
 
 def _is_tidbyt_hook(h: dict) -> bool:
-    return isinstance(h, dict) and "X-Tidbyt-Host" in (h.get("headers") or {})
+    """Ours: curl command hooks carrying X-Tidbyt-Host, or the older http hooks with that header."""
+    return isinstance(h, dict) and ("X-Tidbyt-Host" in (h.get("headers") or {}) or "X-Tidbyt-Host:" in h.get("command", ""))
+
+
+def hook_target(h: dict) -> "tuple[str, str] | None":
+    """(base URL, token or '') of a Tidbyt /hooks/decide hook, either format."""
+    import re
+    if h.get("url", "").endswith("/hooks/decide"):
+        return h["url"][: -len("/hooks/decide")], (h.get("headers") or {}).get("X-Tidbyt-Token", "")
+    m = re.search(r"'?(https?://[^' ]+)/hooks/decide", h.get("command", ""))
+    if not m:
+        return None
+    t = re.search(r"X-Tidbyt-Token: ([^'\"]+)", h["command"])
+    return m.group(1), (t.group(1) if t else "")
 
 
 def _strip_tidbyt(cfg: dict) -> int:

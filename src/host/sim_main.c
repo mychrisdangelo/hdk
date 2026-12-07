@@ -206,6 +206,10 @@ static void run_effects(fx_list_t* fx) {
       simnet_effect(f);
       continue;
     }
+    if (f->kind == FX_BT_PAIR) {
+      LOG_I(TAG, "bt: controller search %s", f->rumble_ms ? "ON" : "off");
+      continue;
+    }
     if (tether_reply(f)) continue;
     conn_t* c = conn_by_req(f->req_id);
     if (!c) {

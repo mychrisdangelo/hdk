@@ -83,6 +83,8 @@ bool shell_post_press(uint32_t button, uint32_t held) {
 
 // WiFi status → app (setup network, join progress, scan list). Never copies a WiFi password; the setup
 // network's own password is copied because the screen shows it.
+static bool s_pair_open;  // PAIR CONTROLLER app is open
+
 static void sync_net(void) {
   net_info_t ni;
   net_get_info(&ni);
@@ -95,6 +97,12 @@ static void sync_net(void) {
   for (int i = 0; i < sc.n; i++) names[i] = sc.ssid[i];
   app_set_scan(&s_app, sc.n, names, sc.rssi, sc.secure);
   app_set_network(&s_app, ni.setup ? "setup" : s_wifi_configured ? net_state_name(ni.state) : "", ni.ip, host);
+  // Controller search: only while PAIR CONTROLLER is open, and never while the setup network is up (one shared
+  // radio: BT inquiry starves the setup network). Boot-time search for never-paired units is pad.c's.
+  static int was = -1;
+  int want = s_pair_open && !ni.setup;
+  if (want != was && (was != -1 || want || ni.setup)) pad_set_search(want);  // setup always silences BT
+  if (want != was && (was != -1 || want || ni.setup)) was = want;
 }
 
 static void run_effects(fx_list_t* fx) {
@@ -102,6 +110,12 @@ static void run_effects(fx_list_t* fx) {
     fx_t* f = &fx->v[i];
     if (f->kind == FX_PAD) {
       pad_feedback(f->r, f->g, f->b, f->rumble_ms);
+      continue;
+    }
+    if (f->kind == FX_BT_PAIR) {
+      s_pair_open = f->rumble_ms != 0;
+      ESP_LOGI(TAG, "PAIR CONTROLLER %s", s_pair_open ? "open" : "closed");
+      sync_net();
       continue;
     }
     if (f->kind == FX_WIFI) {  // §4c: setup network on/off, or try a network (password in body, never logged)
@@ -209,6 +223,7 @@ static void render(uint32_t t) {
   pad_info_t pi;  // the core's Controller test reads the latest pad state from app_t
   pad_info(&pi);
   s_app.pad = pi.state;
+  snprintf(s_app.pad_name, sizeof(s_app.pad_name), "%s", pi.state.connected ? pi.name : "");
   s_app.pad_hz = pi.report_hz;
   app_render(&s_app, &s_fb, t);
   display_draw(s_fb.px, FB_W, FB_H, 3, 0, 1, 2);

@@ -38,6 +38,14 @@ static void fx_pad(fx_list_t* fx, uint32_t rgb, uint16_t rumble_ms) {
   f->rumble_ms = rumble_ms;
 }
 
+static void fx_bt_pair(fx_list_t* fx, bool on) {  // search for new controllers on/off
+  if (fx->n >= FX_MAX) return;
+  fx_t* f = &fx->v[fx->n++];
+  memset(f, 0, sizeof(*f));
+  f->kind = FX_BT_PAIR;
+  f->rumble_ms = on ? 1 : 0;
+}
+
 void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len) {
   fx_reply(fx, req_id, status, body);
   if (fx->n && fx->v[fx->n - 1].body == body) {
@@ -578,6 +586,7 @@ const char* app_view_name(view_t v) {
     case VIEW_SETUP: return "setup";
     case VIEW_STOP: return "stop";
     case VIEW_SNAKE: return "snake";
+    case VIEW_PAIR: return "pair";
   }
   return "?";
 }
@@ -587,6 +596,7 @@ int app_menu_items(const app_t* app, menu_item_t* out, int max) {
   for (int i = 0; i < APP_MAX_SESSIONS && n < max; i++)
     if (app->sessions[i].used) out[n++] = (menu_item_t){.kind = MENU_SESSION, .session = i};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_CONTROLLER, .session = -1};
+  if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_PAIR, .session = -1};
   if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_SNAKE, .session = -1};
   if (app->net_state[0] && n < max) out[n++] = (menu_item_t){.kind = MENU_INFO_NETWORK, .session = -1};  // ✕ = WiFi setup
   return n;
@@ -679,6 +689,11 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
     if (it->kind == MENU_APP_CONTROLLER) {
       app->view = VIEW_DIAG;
       LOG_I(TAG, "menu → controller test");
+    } else if (it->kind == MENU_APP_PAIR) {
+      app->view = VIEW_PAIR;
+      app->pair_since = app->now_ms;
+      fx_bt_pair(fx, true);
+      LOG_I(TAG, "menu → pair controller: searching");
     } else if (it->kind == MENU_APP_SNAKE) {
       if (!app->snake.len || app->snake.state == SNAKE_DEAD) snake_reset(&app->snake, app->snake.rng ^ 0x5eed1234u ^ app->now_ms);
       else if (app->snake.state == SNAKE_PLAYING) app->snake.state = SNAKE_PAUSED;  // resume where you left it
@@ -721,6 +736,12 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
     } else if (b == BTN_CROSS || b == BTN_CIRCLE) {
       LOG_I(TAG, "stop screen: %s", b == BTN_CIRCLE ? "back, nothing stopped" : "Claude already finished");
       app->view = VIEW_HOME;
+    }
+  } else if (app->view == VIEW_PAIR) {
+    if (b == BTN_CIRCLE) {  // ○ = done: stop searching (paired controllers still reconnect with PS)
+      fx_bt_pair(fx, false);
+      LOG_I(TAG, "pair controller: done, search off");
+      open_menu(app);
     }
   } else if (app->view == VIEW_SNAKE) {
     if (b == BTN_CIRCLE) {  // ○ = back to the menu; the game pauses

@@ -6,6 +6,9 @@ import sys
 
 from simfixtures import ROOT, SIM, _wait_line, free_port
 
+sys.path.insert(0, str(ROOT / "tools"))
+from tb import hook_target  # noqa: E402
+
 TOKEN = "connect-test-token-0123456789"
 
 
@@ -31,8 +34,8 @@ def test_connect_over_wifi_writes_token_hooks(tmp_path):
         assert done.returncode == 0, done.stderr
         cfg = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
         h = cfg["hooks"]["PermissionRequest"][0]["hooks"][0]
-        assert h["url"] == url + "/hooks/decide" and h["headers"]["X-Tidbyt-Token"] == TOKEN
-        assert "allowedEnvVars" not in h
+        assert h["type"] == "command" and h["command"].startswith("curl -sf ") and h["command"].endswith("|| true")
+        assert hook_target(h) == (url, TOKEN)
         # wrong token → refuses to write
         bad = run_tb("connect", "--url", url, "--dir", str(tmp_path / "other"), env_extra={"TIDBYT_TOKEN": "nope"})
         assert bad.returncode != 0 and "does not accept our token" in bad.stderr
