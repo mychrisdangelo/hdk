@@ -471,6 +471,26 @@ void net_setup(bool on) {
   }
 }
 
+void net_scan(bool on) {
+  if (on) {
+    if (radio_on()) {
+      ESP_LOGE(TAG, "scan: radio would not start");
+      return;
+    }
+    esp_err_t e = esp_wifi_scan_start(NULL, false);
+    if (e == ESP_OK) ESP_LOGI(TAG, "scan started (choose WiFi on the Tidbyt)");
+    else ESP_LOGW(TAG, "scan start: %s (busy joining? the list refreshes on the next try)", esp_err_to_name(e));
+  } else {
+    bool joining = s_info.join_state[0] && !strcmp(s_info.join_state, "joining");
+    if (!s_info.setup && !joining && (!s_have_creds || !s_enabled)) {
+      ESP_LOGI(TAG, "choose WiFi closed: nothing to be on, radio off");
+      radio_off();
+    } else {
+      ESP_LOGI(TAG, "choose WiFi closed (radio stays: %s)", s_info.setup ? "setup network" : joining ? "joining" : "saved network");
+    }
+  }
+}
+
 void net_join(const char* ssid, const char* password) {
   if (!ssid || !ssid[0] || radio_on()) return;
   ESP_LOGI(TAG, "joining '%s' (password %s, not logged)", ssid, password && password[0] ? "given" : "empty");

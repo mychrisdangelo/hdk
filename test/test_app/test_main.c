@@ -1645,11 +1645,12 @@ static void test_network_row_opens_the_network_level(void) {
   TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));
   TEST_ASSERT_EQUAL_INT(0, count_fx(FX_BT_PAIR));
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(4, n);
+  TEST_ASSERT_EQUAL_INT(5, n);
   TEST_ASSERT_EQUAL(MENU_NET_STATUS, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_NET_WIFI, items[1].kind);
-  TEST_ASSERT_EQUAL(MENU_NET_SETUP, items[2].kind);
-  TEST_ASSERT_EQUAL(MENU_NET_FORGET, items[3].kind);
+  TEST_ASSERT_EQUAL(MENU_NET_CHOOSE, items[2].kind);
+  TEST_ASSERT_EQUAL(MENU_NET_SETUP, items[3].kind);
+  TEST_ASSERT_EQUAL(MENU_NET_FORGET, items[4].kind);
   TEST_ASSERT_EQUAL_INT(0, app.menu_cursor);  // on the status row
   render_golden("network_menu");
   press(BTN_CROSS, 0);  // ✕ on the status row: the details screen
@@ -1726,9 +1727,99 @@ static void test_forget_wifi_asks_first(void) {
   TEST_ASSERT_NULL(last_fx(FX_WIFI)->body);  // no password travels
   TEST_ASSERT_EQUAL_STRING("", app.wifi_ssid);
   TEST_ASSERT_EQUAL_STRING("network", menu_path_last());
-  n = app_menu_items(&app, items, APP_MENU_MAX);  // nothing saved, WiFi on: status + SET UP WIFI
-  TEST_ASSERT_EQUAL_INT(2, n);
-  TEST_ASSERT_EQUAL(MENU_NET_SETUP, items[1].kind);
+  n = app_menu_items(&app, items, APP_MENU_MAX);  // nothing saved, WiFi on: status + CHOOSE WIFI + SET UP WIFI
+  TEST_ASSERT_EQUAL_INT(3, n);
+  TEST_ASSERT_EQUAL(MENU_NET_CHOOSE, items[1].kind);
+  TEST_ASSERT_EQUAL(MENU_NET_SETUP, items[2].kind);
+}
+
+// CHOOSE WIFI: pick a scanned network and type its password with the controller; the controller stays connected
+// (no setup network), the password is never logged, travels only in the join effect, and is wiped afterwards.
+static void test_choose_wifi_and_type_the_password_on_the_tidbyt(void) {
+  app_set_network(&app, "off", "", "");
+  open_app(MENU_INFO_NETWORK);
+  menu_select(MENU_NET_CHOOSE, -1);
+  fx_free(&fx);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_WIFI_PICK, app.view);
+  TEST_ASSERT_EQUAL(WIFI_SCAN, last_fx(FX_WIFI)->wifi_op);  // a station scan, not the setup network
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_BT_PAIR));
+  render_golden("wifi_pick_scanning");
+  static const char* ssids[] = {"HomeNet", "HomeNet-5G", "Cafe Guest", "Neighbour"};
+  static const int8_t rssi[] = {-45, -66, -80, -88};
+  static const bool secure[] = {true, true, false, true};
+  app_set_scan(&app, 4, ssids, rssi, secure);
+  render_golden("wifi_pick_list");
+  press(BTN_UP, 0);  // wraps to the last
+  TEST_ASSERT_EQUAL_INT(3, app.wpick.cursor);
+  press(BTN_DOWN, 0);
+  press(BTN_CROSS, 0);  // HomeNet: secure → the keyboard
+  TEST_ASSERT_EQUAL(VIEW_WIFI_KEYS, app.view);
+  TEST_ASSERT_EQUAL_STRING("HomeNet", app.wpick.ssid);
+  render_golden("wifi_keys_empty");
+  // type "c0rRect!": c (page abc, row 0 col 2) …
+  const struct { uint8_t page, ky, kx; } keys[] = {{0, 0, 2}, {0, 2, 6}, {0, 1, 7}, {1, 1, 7}, {0, 0, 4}, {0, 0, 2}, {0, 1, 9}, {1, 2, 6}};
+  for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+    app.wpick.page = keys[i].page;
+    app.wpick.ky = keys[i].ky;
+    app.wpick.kx = keys[i].kx;
+    press(BTN_CROSS, 0);
+  }
+  TEST_ASSERT_EQUAL_STRING("c0rRect!", app.wpick.pw);
+  press(BTN_SQUARE, 0);  // delete the "!"
+  TEST_ASSERT_EQUAL_STRING("c0rRect", app.wpick.pw);
+  fx_free(&fx);
+  press(BTN_OPTIONS, 0);  // 7 characters: WPA needs 8, nothing is sent
+  TEST_ASSERT_EQUAL_INT(0, count_fx(FX_WIFI));
+  app.wpick.page = 1, app.wpick.ky = 2, app.wpick.kx = 6;
+  press(BTN_CROSS, 0);
+  press(BTN_R1, 0);  // pages: abc → ABC → #+= → abc
+  TEST_ASSERT_EQUAL_INT(2, app.wpick.page);
+  press(BTN_L1, 0);
+  TEST_ASSERT_EQUAL_INT(1, app.wpick.page);
+  press(BTN_TRIANGLE, 0);  // show it (case by colour)
+  render_golden("wifi_keys_shown");
+  press(BTN_OPTIONS, 0);  // join
+  TEST_ASSERT_EQUAL(VIEW_WIFI_PICK, app.view);
+  TEST_ASSERT_EQUAL(WIFI_JOIN, last_fx(FX_WIFI)->wifi_op);
+  TEST_ASSERT_EQUAL_STRING("HomeNet", last_fx(FX_WIFI)->ssid);
+  TEST_ASSERT_EQUAL_STRING("c0rRect!", last_fx(FX_WIFI)->body);
+  render_golden("wifi_pick_joining");
+  app_set_setup(&app, "", "", "", "HomeNet", "ok", "HomeNet");
+  app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt-2374.local");
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL_STRING("", app.wpick.pw);  // wiped once it worked
+  TEST_ASSERT_EQUAL_INT(0, app.wpick.pw_len);
+  fx_free(&fx);
+  press(BTN_CIRCLE, 0);  // back to NETWORK: the scan ends (the radio stays for the saved network)
+  TEST_ASSERT_EQUAL_STRING("network", menu_path_last());
+  TEST_ASSERT_EQUAL(WIFI_SCAN_END, last_fx(FX_WIFI)->wifi_op);
+}
+
+static void test_choose_an_open_network_joins_without_a_keyboard_and_leaving_wipes(void) {
+  app_set_network(&app, "off", "", "");
+  open_app(MENU_INFO_NETWORK);
+  menu_select(MENU_NET_CHOOSE, -1);
+  press(BTN_CROSS, 0);
+  static const char* ssids[] = {"Cafe Guest", "HomeNet"};
+  static const int8_t rssi[] = {-50, -60};
+  static const bool secure[] = {false, true};
+  app_set_scan(&app, 2, ssids, rssi, secure);
+  fx_free(&fx);
+  press(BTN_CROSS, 0);  // open network: straight to joining
+  TEST_ASSERT_EQUAL(VIEW_WIFI_PICK, app.view);
+  TEST_ASSERT_EQUAL(WIFI_JOIN, last_fx(FX_WIFI)->wifi_op);
+  TEST_ASSERT_EQUAL_STRING("", last_fx(FX_WIFI)->body);
+  app_set_setup(&app, "", "", "", "", "failed", "Cafe Guest");
+  render_golden("wifi_pick_failed");
+  press(BTN_DOWN, 0);
+  press(BTN_CROSS, 0);  // HomeNet → keyboard, type a little, then PS away
+  app.wpick.ky = 0, app.wpick.kx = 0;
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL_INT(1, app.wpick.pw_len);
+  press(BTN_PS, 0);
+  TEST_ASSERT_EQUAL_INT(0, app.wpick.pw_len);  // nothing left in memory
+  TEST_ASSERT_EQUAL_STRING("", app.wpick.pw);
 }
 
 static void test_set_up_wifi_from_the_network_menu(void) {
@@ -2272,5 +2363,7 @@ int main(void) {
   RUN_TEST(test_compaction_session_start_keeps_the_turn_going);
   RUN_TEST(test_background_tasks_are_kept_by_name);
   RUN_TEST(test_wifi_setup_closes_by_itself_so_the_controller_comes_back);
+  RUN_TEST(test_choose_wifi_and_type_the_password_on_the_tidbyt);
+  RUN_TEST(test_choose_an_open_network_joins_without_a_keyboard_and_leaving_wipes);
   return UNITY_END();
 }

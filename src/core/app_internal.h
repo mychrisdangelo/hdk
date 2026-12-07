@@ -58,6 +58,7 @@ void menu_forget_session(app_t* app, int si);  // a session slot ended or is reu
 // Open the menu straight on the NETWORK level (from HOME), selection on `want` (NULL: first row). For the NETWORK
 // row, and ○ from the NETWORK info screen.
 void menu_open_network(app_t* app, menu_kind_t want);
+void wifi_pick_open(app_t* app, uint32_t now, fx_list_t* fx);  // NETWORK → CHOOSE WIFI (apps/wifi_pick.c)
 void menu_push_forget(app_t* app);  // FORGET WIFI? confirm level, on top of NETWORK
 void menu_pop(app_t* app);          // up one level
 

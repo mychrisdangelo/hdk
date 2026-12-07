@@ -132,7 +132,7 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
 
 // The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
 // ✕ on a session drills into its submenu (OPEN · STOP · MODE · WORD); MODE and WORD drill once more.
@@ -147,7 +147,7 @@ typedef enum {
   // MODE / WORD pickers (arg = index into the list)
   MENU_MODE_PICK, MENU_WORD_PICK,
   // NETWORK's submenu (core/apps/network.c): how this Tidbyt is reachable + WiFi on/off, set up, forget
-  MENU_NET_STATUS, MENU_NET_WIFI, MENU_NET_SETUP, MENU_NET_FORGET,
+  MENU_NET_STATUS, MENU_NET_WIFI, MENU_NET_CHOOSE, MENU_NET_SETUP, MENU_NET_FORGET,
   // FORGET WIFI? confirm
   MENU_FORGET_NO, MENU_FORGET_YES,
 } menu_kind_t;
@@ -249,6 +249,20 @@ typedef struct {
     int8_t rssi;
     bool secure;
   } scan[APP_SCAN_MAX];
+  // CHOOSE WIFI on the Tidbyt itself (core/apps/wifi_pick.c): pick a scanned network, type its password with the
+  // controller. The controller stays connected (no setup network). The password lives here only while typing.
+  struct {
+    int cursor;           // row in scan[]
+    uint32_t scan_at;     // when the last scan was asked for
+    char ssid[33];        // the network picked
+    bool secure;
+    bool joined_here;     // a join started from this screen (show its progress)
+    char pw[64];          // the password being typed (never logged; wiped on leave / success)
+    uint8_t pw_len;
+    uint8_t page, kx, ky; // keyboard page and key under the cursor
+    bool show;            // △: show the typed password instead of dots
+    uint32_t typed_at;    // the last character shows for a moment before it turns into a dot
+  } wpick;
 } app_t;
 
 void app_init(app_t* app, uint32_t now_ms);

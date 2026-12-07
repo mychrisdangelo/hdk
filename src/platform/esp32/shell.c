@@ -207,13 +207,15 @@ static void run_effects(fx_list_t* fx) {
       continue;
     }
     if (f->kind == FX_WIFI) {  // §4c setup network / join (password in body, never logged); NETWORK menu ON/OFF/FORGET
-      static const char* const OPS[] = {"setup on", "setup off", "join", "wifi on", "wifi off", "forget"};
-      ESP_LOGI(TAG, "wifi op %s%s%s", (unsigned)f->wifi_op < 6 ? OPS[f->wifi_op] : "?", f->wifi_op == WIFI_JOIN ? " " : "",
+      static const char* const OPS[WIFI_OP_COUNT] = {"setup on", "setup off", "join", "wifi on", "wifi off", "forget", "scan", "scan end"};
+      ESP_LOGI(TAG, "wifi op %s%s%s", (unsigned)f->wifi_op < WIFI_OP_COUNT ? OPS[f->wifi_op] : "?", f->wifi_op == WIFI_JOIN ? " " : "",
                f->wifi_op == WIFI_JOIN ? f->ssid : "");
       switch (f->wifi_op) {
         case WIFI_JOIN: net_join(f->ssid, f->body ? f->body : ""); break;
         case WIFI_SETUP_ON: net_setup(true); break;
         case WIFI_SETUP_OFF: net_setup(false); break;
+        case WIFI_SCAN: net_scan(true); break;
+        case WIFI_SCAN_END: net_scan(false); break;
         case WIFI_ON: net_enable(true); break;
         case WIFI_OFF: net_enable(false); break;
         case WIFI_FORGET: net_forget(); break;

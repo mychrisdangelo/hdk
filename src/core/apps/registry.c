@@ -5,7 +5,7 @@ static const app_def_t* const APPS[] = {
     &APP_CONTROLLER_TEST, &APP_PAIR_CONTROLLER, &APP_SNAKE,  &APP_LANDER, &APP_DUSTRUN,  // games together
     &APP_SAVER,
     &APP_COMPUTERS,
-    &APP_NETWORK,         &APP_CONTROLLER_SETTINGS, &APP_WIFI_SETUP,  // WiFi setup: no row (opened from NETWORK/API)
+    &APP_NETWORK,         &APP_CONTROLLER_SETTINGS, &APP_WIFI_SETUP, &APP_WIFI_PICK, &APP_WIFI_KEYS,  // WiFi setup: no row (opened from NETWORK/API)
 };
 #define N_APPS ((int)(sizeof(APPS) / sizeof(APPS[0])))
 

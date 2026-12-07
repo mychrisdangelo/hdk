@@ -227,6 +227,7 @@ int network_menu_items(const app_t* app, menu_item_t* out, int max) {
   const bool saved = app->wifi_ssid[0] != 0;
   ADD(MENU_NET_STATUS);
   if (saved || !app->wifi_enabled) ADD(MENU_NET_WIFI);  // nothing saved and on: SET UP WIFI is the way
+  ADD(MENU_NET_CHOOSE);  // pick a network + type its password with the controller
   ADD(MENU_NET_SETUP);
   if (saved) ADD(MENU_NET_FORGET);
 #undef ADD
@@ -248,10 +249,15 @@ void network_row_look(const app_t* app, const menu_item_t* it, char* label, size
       *c = app->wifi_enabled ? C_GREEN : C_FAINT;
       snprintf(label, n, app->wifi_enabled ? "WIFI ON" : "WIFI OFF - USB ONLY");
       break;
+    case MENU_NET_CHOOSE:
+      *g = GLYPH_CHEVRON;
+      *c = C_BLUE;
+      snprintf(label, n, "CHOOSE WIFI - TYPE THE PASSWORD HERE");
+      break;
     case MENU_NET_SETUP:
       *g = GLYPH_CHEVRON;
       *c = C_BLUE;
-      snprintf(label, n, app->wifi_ssid[0] ? "CHANGE WIFI" : "SET UP WIFI");
+      snprintf(label, n, app->wifi_ssid[0] ? "CHANGE WIFI FROM A PHONE" : "SET UP WIFI FROM A PHONE");
       break;
     case MENU_NET_FORGET:
       *c = C_RED;
@@ -278,6 +284,7 @@ void network_choose(app_t* app, const menu_item_t* it, uint32_t now, fx_list_t* 
       app->view = VIEW_NET;
       break;
     case MENU_NET_WIFI: app_wifi_enable(app, !app->wifi_enabled, fx); break;
+    case MENU_NET_CHOOSE: wifi_pick_open(app, now, fx); break;
     case MENU_NET_SETUP: app_wifi_setup(app, true, fx); break;
     case MENU_NET_FORGET: menu_push_forget(app); break;
     case MENU_FORGET_NO:

@@ -51,6 +51,9 @@ int net_start(const char* baked_ssid, const char* baked_password);
 void net_setup(bool on);                                // setup network on/off (scans for networks when on)
 void net_join(const char* ssid, const char* password);  // try a network; saved to NVS only if it works
 void net_get_scan(net_scan_t* out);
+// CHOOSE WIFI on the Tidbyt: on = radio up (station only, Bluetooth stays on) + a fresh scan; off = radio back
+// off if there is nothing to be on (no saved network / WiFi off / no setup network).
+void net_scan(bool on);
 uint32_t net_setup_ip4(void);                           // setup network's IPv4 (network order) while on, else 0
 void net_get_info(net_info_t* out);  // any task
 const char* net_state_name(net_state_t s);  // "off" / "joining" / "up"

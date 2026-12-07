@@ -222,6 +222,7 @@ static void core(job_t* j) { core_stack_run(core_job, j); }
 static struct {
   bool active;  // the sim pretends to have WiFi hardware (--wifi / --setup / --tether)
   bool setup, off;  // off = WIFI OFF in the NETWORK menu
+  bool scanning;    // CHOOSE WIFI open on the Tidbyt: the scan list is published
   char saved[33], join[12], join_ssid[33];
   uint32_t join_at, close_at;
   bool join_ok;
@@ -232,7 +233,7 @@ static const char* clients_file;  // --clients FILE
 static void simnet_publish_core(void) {
   app_set_setup(&app, simnet.setup ? SIM_SETUP_SSID : "", simnet.setup ? SIM_SETUP_PASS : "", simnet.setup ? "192.168.4.1" : "",
                 simnet.saved, simnet.join, simnet.join_ssid);
-  if (simnet.setup) {
+  if (simnet.setup || simnet.scanning) {
     static const char* ssids[] = {"HomeNet", "HomeNet-5G", "Cafe Guest"};
     static const int8_t rssi[] = {-45, -52, -80};
     static const bool secure[] = {true, true, false};
@@ -258,6 +259,9 @@ static void simnet_effect(const fx_t* f) {
     LOG_I(TAG, "simnet: setup network %s up (password shown on screen)", SIM_SETUP_SSID);
     simnet.setup = true;
     simnet.join[0] = 0;
+  } else if (f->wifi_op == WIFI_SCAN || f->wifi_op == WIFI_SCAN_END) {
+    simnet.scanning = f->wifi_op == WIFI_SCAN;
+    LOG_I(TAG, "simnet: choose WiFi %s", simnet.scanning ? "open: scanning" : "closed");
   } else if (f->wifi_op == WIFI_SETUP_OFF) {
     LOG_I(TAG, "simnet: setup network off");
     simnet.setup = false;

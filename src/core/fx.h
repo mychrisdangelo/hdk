@@ -30,7 +30,8 @@
 typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT, FX_DISPLAY } fx_kind_t;
 // WIFI_ON / WIFI_OFF: the NETWORK menu's WIFI ON/OFF (saved; off = USB only, radio off). WIFI_FORGET: erase the
 // saved network (and ignore one baked in from .env) → USB only until set up again. Never from the LAN.
-typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN, WIFI_ON, WIFI_OFF, WIFI_FORGET } wifi_op_t;
+typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN, WIFI_ON, WIFI_OFF, WIFI_FORGET, WIFI_SCAN, WIFI_SCAN_END } wifi_op_t;
+#define WIFI_OP_COUNT 8
 typedef struct {
   fx_kind_t kind;
   // FX_REPLY

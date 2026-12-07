@@ -110,6 +110,7 @@ const char* menu_row_id(const menu_item_t* it) {
       return buf;
     case MENU_NET_STATUS: return "net:status";
     case MENU_NET_WIFI: return "net:wifi";
+    case MENU_NET_CHOOSE: return "net:choose";
     case MENU_NET_SETUP: return "net:setup";
     case MENU_NET_FORGET: return "net:forget";
     case MENU_FORGET_NO: return "forget:no";
