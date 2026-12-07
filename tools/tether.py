@@ -124,7 +124,16 @@ def open_port(port: str, timeout: float = 0.1):
     s.port, s.baudrate, s.timeout = port, TETHER_BAUD, timeout
     s.dtr = True
     s.rts = True
-    s.open()
+    try:
+        s.open()
+    except OSError as e:
+        # macOS sets non-standard speeds (921600) with an ioctl a pty (the simulator's tether) refuses: ENOTTY.
+        # A pty has no line speed anyway, so open it at a standard one.
+        if getattr(e, "errno", None) != 25:
+            raise
+        log.info("%s refused %d baud (%s): a pseudo-terminal (the simulator); opening at 115200", port, TETHER_BAUD, e)
+        s.baudrate = 115200
+        s.open()
     return s
 
 

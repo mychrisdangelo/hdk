@@ -30,6 +30,10 @@ void app_set_network(app_t* app, const char* state, const char* ip, const char* 
   } else if (was_setup && !is_setup && app->view == VIEW_SETUP) {
     app->view = VIEW_HOME;   // joined (the home screen shows the new address) or setup cancelled
   }
+  if (was_setup && !is_setup && app->setup_pad_off) {
+    app->setup_pad_off = false;  // setup is over: the controller may come back
+    LOG_I(TAG, "WiFi setup over: the controller may reconnect (press PS / HOME)");
+  }
   str_copy(app->net_state, sizeof(app->net_state), state);
   str_copy(app->net_ip, sizeof(app->net_ip), ip);
   str_copy(app->net_host, sizeof(app->net_host), host);
@@ -71,6 +75,8 @@ void app_wifi_setup(app_t* app, bool on, fx_list_t* fx) {
   else if (app->view == VIEW_SETUP) menu_open_network(app, MENU_NET_SETUP);  // back where SET UP WIFI was
 }
 
+bool app_setup_pad_off(const app_t* app) { return app->setup_pad_off && !strcmp(app->net_state, "setup"); }
+
 uint32_t app_setup_left_ms(const app_t* app, uint32_t now) {
   if (strcmp(app->net_state, "setup") || !strcmp(app->join_state, "joining")) return 0;
   if (!app->setup_since) return APP_SETUP_IDLE_MS;  // clock starts on the next tick
@@ -85,7 +91,8 @@ void app_wifi_setup_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   }
   if (!app->setup_since) app->setup_since = now ? now : 1;  // came up before the clock existed (e.g. boot)
   if (!strcmp(app->join_state, "joining") || now - app->setup_since < APP_SETUP_IDLE_MS) return;
-  LOG_W(TAG, "WiFi setup idle for %u s: closing it so the controller can come back", (unsigned)(APP_SETUP_IDLE_MS / 1000));
+  LOG_W(TAG, "WiFi setup idle for %u s: closing it%s", (unsigned)(APP_SETUP_IDLE_MS / 1000),
+        app->setup_pad_off ? " so the controller can come back" : "");
   app->setup_since = 0;
   fx_wifi(fx, WIFI_SETUP_OFF, NULL, NULL);
   if (app->view == VIEW_SETUP) app->view = VIEW_HOME;
@@ -352,6 +359,14 @@ static bool never(const app_t* app) {
 static void setup_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
   (void)held;
   (void)now;
+  if (b == BTN_SQUARE && !strcmp(app->net_state, "setup") && !app->setup_pad_off) {
+    // Fallback: the controller stays connected during setup (its link is quieted); if a phone still can't find
+    // the network, give WiFi the whole radio. Nothing on the controller works after this: setup ends by a join,
+    // by the 5-minute auto-close, or by the setup page.
+    app->setup_pad_off = true;
+    LOG_W(TAG, "WiFi setup: controller turned OFF by choice (phone can't see the network); back when setup ends");
+    return;
+  }
   if (b != BTN_CIRCLE) return;
   // ○ closes the app = the setup network goes away (radio too, if nothing is saved)
   if (strcmp(app->join_state, "joining")) app_wifi_setup(app, false, fx);
@@ -394,14 +409,18 @@ static void setup_render(const app_t* app, fb_t* fb, uint32_t now) {
     snprintf(line, sizeof(line), "JOINED %s %s", app->join_ssid, app->net_ip);
     text_ticker(fb, 0, 25, 64, line, C_GREEN, now);
   } else {
-    // the controller is paused while setup runs (one radio): alternate the address with how to get it back
-    // address for 5 s, then one full lap of the note (the controller is off, so say how setup ends)
+    // address for 5 s, then one lap of the note. The controller stays connected during setup (quieted link), so
+    // the note says how to close and the fallback; once the user turned it off, how setup ends by itself.
     uint32_t t = now % 20000;
     if (t >= 5000) {
       uint32_t left = app_setup_left_ms(app, now);
-      snprintf(line, sizeof(line), "CONTROLLER OFF DURING SETUP - CLOSES BY ITSELF IN %u:%02u", (unsigned)(left / 60000),
-               (unsigned)(left / 1000 % 60));
-      text_ticker(fb, 0, 25, 64, line, C_AMBER, t - 5000);
+      if (app->setup_pad_off)
+        snprintf(line, sizeof(line), "CONTROLLER OFF DURING SETUP - CLOSES BY ITSELF IN %u:%02u", (unsigned)(left / 60000),
+                 (unsigned)(left / 1000 % 60));
+      else
+        snprintf(line, sizeof(line), "%s CLOSES SETUP - PHONE CAN'T SEE THE NETWORK? %s TURNS THE CONTROLLER OFF",
+                 ui_role_name(app, BTN_CIRCLE), ui_role_name(app, BTN_SQUARE));
+      text_ticker(fb, 0, 25, 64, line, app->setup_pad_off ? C_AMBER : C_CYAN, t - 5000);
     } else text_draw(fb, 0, 25, app->setup_ip[0] ? app->setup_ip : "192.168.4.1", C_CYAN);
   }
 }
