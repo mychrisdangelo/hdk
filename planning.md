@@ -18,6 +18,36 @@ Implications:
 - Multi-computer ⇒ the device must be reachable over the network: **device WiFi at home**; at work, the USB-tether **bridge can optionally listen on the LAN** and relay for other machines (subject to corporate network policy).
 - Build order: hooks + multi-session model in `core/` (proven on the simulator with many concurrent sessions) → USB tether (+ optional LAN relay) → device WiFi. Spike S1's WiFi coexistence test is back on the critical path for home use.
 
+## 0b. Your requests (running catalogue — newest last; tick when done)
+
+Every ask from the conversation lands here so nothing gets lost. Status: ✅ done · 🔨 in progress · 💬 proposed, waiting for your go · 📌 later.
+
+**Controller & navigation**
+- ✅ Prompt buttons get a focus underline; ←/→ move it, ✕ presses it (permission prompt). 📌 Same focus model on every screen.
+- ✅ PS button = real **Home**: list of Claude sessions + apps (Controller test, future apps); ↑/↓ + ✕ to open, ○ back.
+- ✅ Switch sessions with L1/R1 (PS5 "tabs") and ←/→ on the session screen.
+- 💬 ○ = Esc: while Claude works → stop at the next step (`continue:false`); on a permission prompt → "no, and stop" (deny + interrupt). Verify with real Claude Code first.
+- 💬 Quick replies when Claude finishes (Stop → `decision:block` + canned follow-up: "keep going", "run the tests", "commit it").
+- 💬 Switch permission mode while answering a prompt ("YES + switch to accept edits", via `setMode`).
+- 📌 Pairing UX on screen for new controllers.
+
+**Look & feel**
+- ✅ Look like Claude Code: spinner line "✽ WORD 1M41S", "⏺ TOOL detail", footer "⏵⏵ AUTO · 1 SHELL".
+- ✅ Show permission mode + background shells; drop the confusing "1/1".
+- 📌 Prompt + question screens in the same terminal style.
+- 📌 Token count like the spinner's "↓ 9.6k tokens" (not in hooks; bridge could read the transcript for sessions on this Mac) and "thinking"/effort.
+
+**Connecting**
+- ✅ USB tether (works behind VPN), bridge, `tb.py connect / disconnect / where`.
+- 📌 Bridge starts at login (launchd) instead of living inside one Claude session.
+- 📌 Other computers: bridge `--relay` on the LAN (with a token) at work; device WiFi + mDNS at home; on-screen pairing.
+- 📌 Verify: does the terminal show its own prompt while the Tidbyt is holding one?
+
+**Platform ideas**
+- 💬 MCP server on the bridge so Claude can build new Tidbyt experiences live (declarative scenes in JSON/YAML + widgets + button events; logic stays on the Mac; Claude can screenshot what it built). Optional later: Lua/Berry scripting on device, Pixlet-style WebP widget.
+- 📌 App suite: Diagnostics (controller ✅), original Arcade games (no recreations of existing games/ROMs).
+- 📌 F1 standalone LAN, F2 progress streaming via hooks (see 6b).
+
 ## 1. Goals
 
 | # | Goal | Done when |
@@ -287,3 +317,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — North star set: multi-session, multi-computer Claude Code control is the priority; apps parked. Multi-computer needs network reach → device WiFi (home) or bridge LAN relay (work).
 - **2026-12-06** — Steps 1–3 done: core app + router + views, simulator, 30 unit / 12 integration / 2 e2e tests green. Real Claude Code (2.1.337, `-p`) drove the sim: PermissionRequest parked → ✕ via API → tool ran. Learnings: hooks split into `/hooks` (status, instant `{}`) and `/hooks/decide` (parks) so the `*` and `AskUserQuestion` PreToolUse matchers never collide; `-p` sessions send no SessionStart (core auto-creates sessions); real payloads also carry `prompt_id`, `effort`, `duration_ms`, `background_tasks`. Env note: `/usr/local/bin/claude` is a stale broken npm global; tests prefer `~/.claude/local/claude`.
 - **2026-12-06** — **USB tether works on the real Tidbyt.** Promoted spike S1 into the real firmware (`src/platform/esp32/`: shell = single app task, pad, tether_uart, display); removed the stock HDK app sources and the Gen2 env (S3 has no BT Classic). Contract suite (11) + real `claude -p` e2e pass over USB; 0 garbled frames among ~600 interleaved log lines; health RTT ≈100ms, screen ≈0.9s at 115200; internal heap ≈88KB free after BT. Bugs found on hardware: (1) BTstack asserted at boot because the first lightbar effect ran before `btstack_init` → pad defers until BT is up; (2) IDF newlib has no `flockfile` → frames go straight through `uart_write_bytes` (atomic per call); (3) GCC `-Wformat-truncation` catches what clang doesn't → device build is part of the loop. Added `POST /api/v1/reset` (clear board; also gives device tests a clean slate).
+- **2026-12-06** — Home menu (PS): sessions + apps (Controller test moved into the core; Create still toggles it). Home screen restyled like the Claude Code terminal (spinner line, ⏺ tool line, ⏵⏵ mode · N shells footer). Permission prompt buttons are focusable. `tb.py connect/disconnect/where`. Started the request catalogue (§0b).

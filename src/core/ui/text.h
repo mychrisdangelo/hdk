@@ -20,5 +20,5 @@ void text_ticker(fb_t* fb, int x, int y, int w, const char* s, rgb_t c, uint32_t
 // 5x5 glyph sprites for controller buttons.
 typedef enum { GLYPH_CROSS, GLYPH_CIRCLE, GLYPH_TRIANGLE, GLYPH_SQUARE, GLYPH_SPARK, GLYPH_CHECK, GLYPH_BANG,
               GLYPH_FF /* ⏵⏵ */, GLYPH_PAUSE /* ⏸ */,
-              GLYPH_DOT /* ⏺ */, GLYPH_CHEVRON /* ❯ */ } glyph_t;
+              GLYPH_DOT /* ⏺ */, GLYPH_CHEVRON /* ❯ */, GLYPH_PAD } glyph_t;
 void glyph_draw(fb_t* fb, int x, int y, glyph_t g, rgb_t c);

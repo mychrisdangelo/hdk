@@ -4,6 +4,7 @@
 
 #include "core/app.h"
 #include "core/ui/text.h"
+#include "core/ui/view_diag_pad.h"
 
 #define C_WHITE rgb(230, 230, 238)
 #define C_DIM rgb(110, 110, 125)
@@ -222,8 +223,63 @@ static void view_question(const app_t* app, const pending_t* p, fb_t* fb, uint32
   glyph_draw(fb, 59, 27, GLYPH_TRIANGLE, C_FAINT);
 }
 
+static bool session_needs_you(const app_t* app, int si) {
+  for (int i = 0; i < APP_MAX_PENDING; i++)
+    if (app->pending[i].used && app->pending[i].session == si) return true;
+  return false;
+}
+
+// PS menu: your Claude sessions, then apps. ↑/↓ select, ✕ open, ○ back.
+static void view_menu(const app_t* app, fb_t* fb, uint32_t now) {
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(app, items, APP_MENU_MAX);
+  int cur = app->menu_cursor < n ? app->menu_cursor : n - 1;
+  glyph_draw(fb, 0, 0, GLYPH_SPARK, C_ORANGE);
+  text_draw(fb, 7, 0, "HOME", C_WHITE);
+  int waiting = app_pending_count(app);
+  if (waiting) {
+    char w[8];
+    snprintf(w, sizeof(w), "%d!", waiting);
+    text_draw(fb, 64 - text_width(w), 0, w, (now / 500) % 2 ? C_MAGENTA : rgb(120, 20, 90));
+  }
+  fb_rect(fb, 0, 6, 64, 1, C_RULE);
+  const int rows = 3, top = cur < 1 ? 0 : (cur > n - rows ? (n - rows > 0 ? n - rows : 0) : cur - 1);
+  for (int r = 0; r < rows && top + r < n; r++) {
+    int i = top + r, y = 9 + r * 8;
+    bool sel = i == cur;
+    if (sel) fb_rect(fb, 0, y - 1, 64, 7, rgb(28, 36, 60));
+    char label[64];
+    rgb_t gc;
+    glyph_t g;
+    if (items[i].kind == MENU_APP_CONTROLLER) {
+      g = GLYPH_PAD;
+      gc = C_BLUE;
+      snprintf(label, sizeof(label), "CONTROLLER TEST");
+    } else {
+      const session_t* s = &app->sessions[items[i].session];
+      bool needs = session_needs_you(app, items[i].session);
+      g = needs ? GLYPH_BANG : s->status == SESS_DONE ? GLYPH_CHECK : s->status == SESS_IDLE ? GLYPH_CHEVRON : GLYPH_SPARK;
+      gc = needs ? C_MAGENTA : s->status == SESS_DONE ? C_GREEN : s->status == SESS_IDLE ? C_DIM : C_ORANGE;
+      snprintf(label, sizeof(label), "%s @ %s", s->project[0] ? s->project : "?", s->host);
+    }
+    glyph_draw(fb, 1, y, g, gc);
+    if (sel) text_ticker(fb, 8, y, 55, label, C_WHITE, now);
+    else text_draw_clip(fb, 8, y, label, C_DIM, 8, 63);
+  }
+  if (top + rows < n) fb_rect(fb, 62, 31, 2, 1, C_DIM);  // more below
+}
+
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms) {
   fb_clear(fb);
+  if (app->view == VIEW_MENU) {
+    view_menu(app, fb, now_ms);
+    return;
+  }
+  if (app->view == VIEW_DIAG) {
+    diag_status_t st = {.wifi_up = false, .http_active = false, .report_hz = app->pad_hz};
+    view_diag_pad(fb, &app->pad, &st, now_ms);
+    return;
+  }
   if (app->view == VIEW_PROMPT && app->focus_pending >= 0 && app->pending[app->focus_pending].used) {
     const pending_t* p = &app->pending[app->focus_pending];
     if (p->kind == PEND_PERMISSION) view_permission(app, p, fb, now_ms);

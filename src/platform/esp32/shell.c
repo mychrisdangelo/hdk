@@ -11,7 +11,6 @@
 
 #include "core/app.h"
 #include "core/router.h"
-#include "core/ui/view_diag_pad.h"
 #include "display.h"
 #include "pad.h"
 #include "tether_uart.h"
@@ -41,7 +40,6 @@ static fb_t s_fb;
 static inflight_t s_inflight[MAX_INFLIGHT];
 static transport_reply_fn s_reply[TRANSPORT_COUNT];
 static uint32_t s_next_req = 1;
-static bool s_diag;  // Diagnostics → Controller view (toggle with Create)
 static uint32_t s_frames, s_dropped_events;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -115,16 +113,6 @@ static void close_inflight(inflight_t* in, const char* why, fx_list_t* fx) {
 
 // ---------------------------------------------------------------- events
 
-static void reply_frame(uint32_t req_id, fx_list_t* fx) {
-  // In Diagnostics the screen is not app_render's: serve what is actually on the panel.
-  static const char hdr[] = "P6\n64 32\n255\n";
-  char* ppm = malloc(sizeof(hdr) - 1 + FB_BYTES);
-  if (!ppm) return;
-  memcpy(ppm, hdr, sizeof(hdr) - 1);
-  memcpy(ppm + sizeof(hdr) - 1, s_fb.px, FB_BYTES);
-  fx_push_reply(fx, req_id, 200, "image/x-portable-pixmap", ppm, sizeof(hdr) - 1 + FB_BYTES);
-}
-
 static void on_request(const shell_ev_t* ev, fx_list_t* fx) {
   int slot = -1;
   for (int k = 0; k < MAX_INFLIGHT && slot < 0; k++)
@@ -145,41 +133,19 @@ static void on_request(const shell_ev_t* ev, fx_list_t* fx) {
   ESP_LOGI(TAG, "req %u: %s %s host=%s (%u bytes)", (unsigned)id, ev->req.method, ev->req.path,
            ev->req.host ? ev->req.host : "-", (unsigned)ev->req.body_len);
   int before = app_pending_count(&s_app);
-  if (s_diag && !strcmp(ev->req.method, "GET") && !strcmp(ev->req.path, "/api/v1/screen.ppm")) {
-    reply_frame(id, fx);
-  } else {
-    http_req_t r = {.method = ev->req.method, .path = ev->req.path, .body = ev->req.body,
-                    .body_len = ev->req.body_len, .token = ev->req.token, .host = ev->req.host, .req_id = id};
-    router_handle(&s_app, &r, now_ms(), fx);
-  }
-  if (app_pending_count(&s_app) > before) {
+  http_req_t r = {.method = ev->req.method, .path = ev->req.path, .body = ev->req.body,
+                  .body_len = ev->req.body_len, .token = ev->req.token, .host = ev->req.host, .req_id = id};
+  router_handle(&s_app, &r, now_ms(), fx);
+  if (app_pending_count(&s_app) > before)
     ESP_LOGI(TAG, "req %u parked: waiting for a button (%d waiting)", (unsigned)id, app_pending_count(&s_app));
-    if (s_diag) {
-      ESP_LOGI(TAG, "leaving Diagnostics: a decision needs you");
-      s_diag = false;
-    }
-  }
   free(ev->req.block);
-}
-
-static void on_press(uint32_t button, uint32_t held, fx_list_t* fx) {
-  if (button == BTN_CREATE) {
-    s_diag = !s_diag;
-    ESP_LOGI(TAG, "Diagnostics → Controller %s", s_diag ? "on" : "off");
-    return;
-  }
-  if (s_diag) {
-    if (button == BTN_PS || button == BTN_CIRCLE) s_diag = false;
-    return;  // diagnostics just shows the pad; buttons don't drive Claude while it's up
-  }
-  app_on_press(&s_app, (button_t)button, held, now_ms(), fx);
 }
 
 static void handle(const shell_ev_t* ev) {
   fx_list_t fx = {.n = 0};
   switch (ev->type) {
     case EV_PRESS:
-      on_press(ev->a, ev->b, &fx);
+      app_on_press(&s_app, (button_t)ev->a, ev->b, now_ms(), &fx);
       break;
     case EV_REQUEST:
       on_request(ev, &fx);
@@ -207,14 +173,11 @@ static void handle(const shell_ev_t* ev) {
 // ---------------------------------------------------------------- render + stats
 
 static void render(uint32_t t) {
-  if (s_diag) {
-    pad_info_t pi;
-    pad_info(&pi);
-    diag_status_t st = {.wifi_up = false, .http_active = false, .report_hz = pi.report_hz};
-    view_diag_pad(&s_fb, &pi.state, &st, t);
-  } else {
-    app_render(&s_app, &s_fb, t);
-  }
+  pad_info_t pi;  // the core's Controller test reads the latest pad state from app_t
+  pad_info(&pi);
+  s_app.pad = pi.state;
+  s_app.pad_hz = pi.report_hz;
+  app_render(&s_app, &s_fb, t);
   display_draw(s_fb.px, FB_W, FB_H, 3, 0, 1, 2);
   s_frames++;
 }
@@ -230,7 +193,7 @@ static void update_health(void) {
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), pi.state.connected ? "true" : "false",
            pi.state.battery, (unsigned)pi.report_hz, (unsigned)ts.rx_requests, (unsigned)ts.rx_bad,
-           (unsigned)ts.tx_answers, (unsigned)s_frames, s_diag ? "true" : "false");
+           (unsigned)ts.tx_answers, (unsigned)s_frames, s_app.view == VIEW_DIAG ? "true" : "false");
 }
 
 static void shell_task(void* arg) {

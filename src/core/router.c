@@ -58,7 +58,7 @@ static char* health_json(const app_t* app, uint32_t now) {
 
 static char* state_json(const app_t* app) {
   cJSON* root = cJSON_CreateObject();
-  cJSON_AddStringToObject(root, "view", app->view == VIEW_PROMPT ? "prompt" : "home");
+  cJSON_AddStringToObject(root, "view", app_view_name(app->view));
   cJSON* ss = cJSON_AddArrayToObject(root, "sessions");
   for (int i = 0; i < APP_MAX_SESSIONS; i++) {
     const session_t* s = &app->sessions[i];

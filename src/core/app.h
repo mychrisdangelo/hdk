@@ -48,7 +48,16 @@ typedef struct {
   uint32_t seq;                         // arrival order
 } pending_t;
 
-typedef enum { VIEW_HOME, VIEW_PROMPT } view_t;
+// VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG } view_t;
+
+// One row of the PS menu.
+typedef enum { MENU_SESSION, MENU_APP_CONTROLLER } menu_kind_t;
+typedef struct {
+  menu_kind_t kind;
+  int session;  // MENU_SESSION: index into sessions
+} menu_item_t;
+#define APP_MENU_MAX (APP_MAX_SESSIONS + 4)
 
 typedef struct {
   session_t sessions[APP_MAX_SESSIONS];
@@ -63,6 +72,9 @@ typedef struct {
   char token[48];      // required X-Tidbyt-Token when non-empty
   char transport[12];  // "sim" | "wifi" | "usb"
   uint32_t lightbar;   // last lightbar colour sent (0xRRGGBB), to avoid resending
+  int menu_cursor;     // VIEW_MENU selection
+  pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
+  uint32_t pad_hz;     // controller reports/s
   char health_extra[256];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
 } app_t;
 
@@ -104,6 +116,9 @@ void app_clear(app_t* app, fx_list_t* fx);
 typedef enum { PB_NONE, PB_YES, PB_ALWAYS, PB_NO } perm_button_t;
 int app_permission_buttons(const pending_t* p);
 perm_button_t app_permission_button(const pending_t* p, int i);
+
+int app_menu_items(const app_t* app, menu_item_t* out, int max);  // sessions, then apps
+const char* app_view_name(view_t v);
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
 int app_session_count(const app_t* app);

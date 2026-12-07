@@ -230,6 +230,44 @@ static void test_reset_clears_sessions_and_releases_prompts(void) {
   TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
 }
 
+static void test_ps_opens_home_menu_with_sessions_and_apps(void) {
+  post("/hooks", "session_start", "mac-a");
+  post("/hooks", "session_start", "mac-b");
+  press(BTN_PS, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(&app, items, APP_MENU_MAX);
+  TEST_ASSERT_EQUAL_INT(3, n);  // 2 sessions + Controller test
+  TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
+  press(BTN_UP, 0);  // wraps to the last row: Controller test
+  TEST_ASSERT_EQUAL_INT(2, app.menu_cursor);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
+  press(BTN_TRIANGLE, 0);  // buttons are just being tested in diagnostics
+  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
+  press(BTN_CIRCLE, 0);  // ○ = back
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  press(BTN_DOWN, 0);  // wrap → first session
+  press(BTN_DOWN, 0);  // → second session
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+  TEST_ASSERT_EQUAL_INT(items[1].session, app.focus_session);
+  press(BTN_CIRCLE, 0);  // ○ on a session → menu
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(1, app.menu_cursor);  // remembers where you were
+}
+
+static void test_prompt_interrupts_menu_and_controller_test(void) {
+  press(BTN_CREATE, 0);
+  TEST_ASSERT_EQUAL(VIEW_DIAG, app.view);
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  press(BTN_PS, 0);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  post("/hooks/decide", "permission_request_bash", "mac-b");
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+}
+
 // ---------------------------------------------------------------- router
 
 static void test_router_auth_and_errors(void) {
@@ -286,6 +324,8 @@ static void test_golden_views(void) {
   post("/hooks/decide", "pre_tool_use_ask", "mac-b");
   press(BTN_R1, 0);  // next prompt: the question
   render_golden("claude_question");
+  press(BTN_PS, 0);
+  render_golden("claude_menu");
 }
 
 int main(void) {
@@ -305,6 +345,8 @@ int main(void) {
   RUN_TEST(test_question_decline_with_triangle);
   RUN_TEST(test_decide_endpoint_ignores_non_decisions);
   RUN_TEST(test_reset_clears_sessions_and_releases_prompts);
+  RUN_TEST(test_ps_opens_home_menu_with_sessions_and_apps);
+  RUN_TEST(test_prompt_interrupts_menu_and_controller_test);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_router_input_and_state_and_screen);
   RUN_TEST(test_golden_views);

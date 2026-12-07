@@ -81,6 +81,7 @@ static const char* GLYPHS[][5] = {
     [GLYPH_PAUSE] = {".....", "#.#..", "#.#..", "#.#..", "....."},
     [GLYPH_DOT] = {".....", ".##..", "####.", "####.", ".##.."},
     [GLYPH_CHEVRON] = {"#....", ".#...", "..#..", ".#...", "#...."},
+    [GLYPH_PAD] = {".....", "#####", "#.#.#", "#####", "#...#"},
 };
 
 void glyph_draw(fb_t* fb, int x, int y, glyph_t g, rgb_t c) {

@@ -430,17 +430,76 @@ static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
   }
 }
 
+const char* app_view_name(view_t v) {
+  switch (v) {
+    case VIEW_HOME: return "home";
+    case VIEW_PROMPT: return "prompt";
+    case VIEW_MENU: return "menu";
+    case VIEW_DIAG: return "diag";
+  }
+  return "?";
+}
+
+int app_menu_items(const app_t* app, menu_item_t* out, int max) {
+  int n = 0;
+  for (int i = 0; i < APP_MAX_SESSIONS && n < max; i++)
+    if (app->sessions[i].used) out[n++] = (menu_item_t){.kind = MENU_SESSION, .session = i};
+  if (n < max) out[n++] = (menu_item_t){.kind = MENU_APP_CONTROLLER, .session = -1};
+  return n;
+}
+
+static void open_menu(app_t* app) {
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(app, items, APP_MENU_MAX);
+  app->menu_cursor = 0;
+  for (int i = 0; i < n; i++)
+    if (items[i].kind == MENU_SESSION && items[i].session == app->focus_session) app->menu_cursor = i;
+  app->view = VIEW_MENU;
+  LOG_I(TAG, "menu open (%d items, cursor %d)", n, app->menu_cursor);
+}
+
+static void press_menu(app_t* app, button_t b) {
+  menu_item_t items[APP_MENU_MAX];
+  int n = app_menu_items(app, items, APP_MENU_MAX);
+  if (app->menu_cursor >= n) app->menu_cursor = n - 1;
+  if (b == BTN_UP) app->menu_cursor = (app->menu_cursor + n - 1) % n;
+  else if (b == BTN_DOWN) app->menu_cursor = (app->menu_cursor + 1) % n;
+  else if (b == BTN_CIRCLE) app->view = VIEW_HOME;
+  else if (b == BTN_CROSS) {
+    const menu_item_t* it = &items[app->menu_cursor];
+    if (it->kind == MENU_APP_CONTROLLER) {
+      app->view = VIEW_DIAG;
+      LOG_I(TAG, "menu → controller test");
+    } else {
+      app->focus_session = it->session;
+      app->view = VIEW_HOME;
+      int pi = oldest_pending(app, it->session);
+      LOG_I(TAG, "menu → session %s/%.8s%s", app->sessions[it->session].host, app->sessions[it->session].id,
+            pi >= 0 ? " (has a prompt)" : "");
+      if (pi >= 0) open_prompt(app, pi);
+    }
+  }
+}
+
 void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
   (void)now;
   app->held = held;
-  LOG_I(TAG, "press 0x%05x held=0x%05x view=%s", (unsigned)b, (unsigned)held, app->view == VIEW_PROMPT ? "prompt" : "home");
+  LOG_I(TAG, "press 0x%05x held=0x%05x view=%s", (unsigned)b, (unsigned)held, app_view_name(app->view));
   if (b == BTN_PS) {
-    app->view = VIEW_HOME;
+    open_menu(app);
+  } else if (b == BTN_CREATE) {  // shortcut: controller test on/off
+    app->view = app->view == VIEW_DIAG ? VIEW_HOME : VIEW_DIAG;
+    LOG_I(TAG, "controller test %s", app->view == VIEW_DIAG ? "on" : "off");
   } else if (app->view == VIEW_PROMPT && app->focus_pending >= 0 && app->pending[app->focus_pending].used) {
     press_prompt(app, b, held, fx);
+  } else if (app->view == VIEW_MENU) {
+    press_menu(app, b);
+  } else if (app->view == VIEW_DIAG) {
+    if (b == BTN_CIRCLE) app->view = VIEW_MENU;  // back, cursor still on Controller test; other buttons are just being tested
   } else {
     app->view = VIEW_HOME;
-    if (b == BTN_LEFT || b == BTN_L1) cycle_session(app, -1);
+    if (b == BTN_CIRCLE) open_menu(app);
+    else if (b == BTN_LEFT || b == BTN_L1) cycle_session(app, -1);
     else if (b == BTN_RIGHT || b == BTN_R1) cycle_session(app, 1);
     else if (b == BTN_CROSS) {
       int pi = oldest_pending(app, app->focus_session);

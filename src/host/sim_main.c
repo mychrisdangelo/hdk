@@ -418,7 +418,7 @@ static void draw_term(uint32_t t) {
     o += (size_t)snprintf(out + o, sizeof(out) - o, "\x1b[0m\r\n");
   }
   o += (size_t)snprintf(out + o, sizeof(out) - o,
-                        "\x1b[0m\x1b[2m arrows  x=✕ o=○ t=△ s=□  q/e=L1/R1  a=R2+✕  p=PS  ^C quit  "
+                        "\x1b[0m\x1b[2m arrows  x=✕ o=○ t=△ s=□  q/e=L1/R1  a=R2+✕  p=PS c=Create  ^C quit  "
                         "| %d sessions %d waiting \x1b[0m\x1b[K",
                         app_session_count(&app), app_pending_count(&app));
   write_all(STDOUT_FILENO, out, o);
@@ -442,6 +442,7 @@ static void on_key(void) {
       case 'e': b = BTN_R1; break;
       case 'a': b = BTN_CROSS; held = BTN_R2; break;
       case 'p': b = BTN_PS; break;
+      case 'c': b = BTN_CREATE; break;
       default: break;
     }
   if (!b) return;
