@@ -74,6 +74,7 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 **Platform ideas**
 - 💬 MCP server on the bridge so Claude can build new Tidbyt experiences live (declarative scenes in JSON/YAML + widgets + button events; logic stays on the Mac; Claude can screenshot what it built). Optional later: Lua/Berry scripting on device, Pixlet-style WebP widget.
 - 📌 App suite: Diagnostics (controller ✅), original Arcade games (no recreations of existing games/ROMs).
+- ✅ HOME menu = sessions + apps only; each session's actions (OPEN · STOP · MODE · WORD) in its own submenu; menus nest, ✕ in / ○ out (user, 2026-12-06).
 - 📌 F1 standalone LAN, F2 progress streaming via hooks (see 6b).
 
 ## 1. Goals
@@ -479,6 +480,39 @@ Rules:
 - The effect list holds `FX_MAX` (16) effects per call: a test that loops over many requests drains it with `fx_free(&fx)`.
 - Before a commit: unit + integration + `python3 tools/tb.py build` all pass.
 
+## 7c. Architecture rules (set 2026-12-06 — details in docs/architecture.html "Module map" / "Runtime model")
+
+**Who owns state.** `app_t` belongs to ONE task (device: the shell task; sim: its loop). Nothing else reads or writes it:
+other tasks post events (`shell_post_*`). Inside the core each field has one owner module (listed in `core/app_internal.h`
+and next to the field in `app.h`): sessions → `claude/sessions.c`, prompts → `claude/prompts.c`, menu → `menu.c`,
+an app's own state → its `apps/<app>.c`, computers → `pairing.c`, overlays → `overlays.c`. Other modules read, the owner writes.
+Pages/JSON (`api_json.c`, `web.c`, `status_page.c`) only read.
+
+**The contract.** Events in: `core/core.h` (router_handle, app_on_pad_press / app_on_press, app_on_request_closed,
+app_on_tick, app_set_* from the shell). Effects out: `core/fx.h`, built only with the `fx_*` constructors. The core never
+does I/O, never blocks, is pure C (no ESP-IDF include; `#ifdef ESP_PLATFORM` only in `log.h` / `util.h`).
+
+**Add an app (e.g. a game):** a `VIEW_X` + `MENU_APP_X` in `app.h`, its state as one struct field of `app_t`, one file
+`core/apps/x.c` defining `const app_def_t APP_X` (open / press / tick / hidden_tick / render; `leave` if it holds a resource,
+like PAIR CONTROLLER's BT search), one line in `apps/registry.c`, tests + a golden in `test_app`. ○ in an app → `menu_open()`.
+**Add a menu level:** a `MENU_LEVEL_*` + row kinds in `app.h`, rows in `app_menu_items`, a `choose()` case, a row look
+in `menu.c`; it inherits the highlight, the per-level selection and ○ = up.
+**Add an endpoint:** parse + auth in `router.c` (or `web.c` for browser pages), call the owning module, JSON from
+`api_json.c`; a unit test in `test_router` and an integration test over direct / tether / wifi.
+**Add a service (driver):** in `platform/esp32/`, its own task or callbacks; talks to the core only by posting events and
+by executing an effect kind; a sim twin in `host/sim_main.c` so integration tests cover it.
+
+**Stack + memory.** Shell stack 10 KB: no local above a few hundred bytes on any core path (big buffers: `static` +
+`CORE_PSRAM_BSS`, the core is single-task so statics are safe — never re-enter an entry point). Report the deepest new
+call path when adding depth. Internal RAM is for WiFi / BT / DMA: app data in PSRAM (`EXT_RAM_BSS_ATTR`, cJSON hooks).
+No per-frame allocation; no new task without measuring heap and stack (`/api/v1/health` `stack_free_shell`, `heap_*`).
+BTstack calls from other tasks go through `btstack_run_loop_execute_on_main_thread`, one queued registration at a time,
+never before the run loop exists (pad.c shows the pattern).
+
+**Testing.** Every behaviour change: unit tests in the core (happy + failure paths, 2³² ms wrap), a golden for every new
+screen (look at it), an integration test if it crosses HTTP. Before a commit: `pio test -e native`,
+`python3 -m pytest -q test/integration`, `pio run -e sim`, `python3 tools/tb.py build`.
+
 ## 8. Log
 
 - **2026-12-06** — Recon: Gen1 / ESP32-D0WD-V3 / 8MB PSRAM / stock v31953. Stock flash backed up. Confirmed Claude Code `http` hooks + `PermissionRequest`/`AskUserQuestion`/`Stop` reply semantics make the Tidbyt a direct hook endpoint. Wrote tb.py, skills, plan, architecture + presentation. Baseline `pio run -e tidbyt` builds (2m08s). Found x86-only PlatformIO cmake (Rosetta popup). Chose self-describing device + on-screen pairing for zero-setup opt-in. **Decided: C17 + simulator.** Next: Phase 1.
@@ -513,3 +547,4 @@ Rules:
 - **2026-12-06** — Test audit (§7b): unit 77 → 154 (core suite split into `test_app` / `test_router` / `test_snake` on a shared `test/harness.h`), integration 73 → 109 (API edges over direct/tether/wifi, the `curl` hooks `tb.py` writes, repoint). Bugs found and fixed, each with a regression test: long machine names (>19 chars) or session ids opened a new session on every hook; leaving PAIR CONTROLLER by PS/Create/a prompt/reset left the controller search on; "NO NEWS" / hint / elapsed timer not safe across the 2³² ms wrap (two goldens had shown NO NEWS 1193H2M); home footer still said ○ STOP (now ✕ STOP); `/status` answered on the WiFi setup network; the MCP 401 body was invalid JSON; a non-string WiFi password was taken as "open network"; MCP set_focus could label another machine's session when the host name was long.
 - **2026-12-06** — Switch controllers (worktree branch, waiting for hardware): controller kind in `pad_state_t`, `core/padmap` (positions → roles, per-kind face layout: Switch A = yes by default), button labels from one helper (A B X Y / HOME on Switch pads), CONTROLLER SETTINGS app saved to NVS, player-LED fallback for no-lightbar pads, sim `--pad`. Bluepad32 4.2.0: Switch Pro + Joy-Con yes, Switch 2 no. 93 unit (+8 padmap, +8 app; 10 new goldens), 82 integration (+9: test_controllers on direct/tether/wifi).
 - **2026-12-06** — LANDER game (worktree branch): fixed 25 ms Q16 physics (deterministic per seed), procedural ridge + 2 pads, stars, flame, pixel explosion, rumble on engine-on / landing / crash; hold-to-burn from the real pad's held state (keyboard/API presses pulse 180 ms). Self-contained registry-shaped API (reset / press / set_held + tick → events / render with labels). SNAKE: OPTIONS pauses. Unit 212 (+23 lander, +6 app; 8 new goldens), integration +6 (test_games on direct/tether/wifi).
+- **2026-12-06** — Architecture refactor (worktree branch): `app.c` god-reducer split into `claude/sessions.c`, `claude/prompts.c`, `menu.c`, `overlays.c` and a registry of menu apps (`apps/*.c`, `app_def_t`); router split into `auth.c` / `api_json.c` / `status_page.c`; contract headers `core/core.h` (events in) + `core/fx.h` (effects out); `app_set_pad`. **PS menu is a stack** (user): HOME = sessions + apps only; ✕ on a session → OPEN · STOP CLAUDE · MODE · WORD; ○ = up a level, on HOME back to where you were; `/api/v1/state` `menu_path`. MODE rides on the next YES (setMode is only possible inside a permission answer). Stack/RAM: parsed hook + shell effect list off the stack (~3 KB less on the hook path), core statics to PSRAM (internal static RAM 84.9 → 81.0 KB). pad.c: BTstack posts guarded (no double registration, none before the run loop). See §7c rules.
