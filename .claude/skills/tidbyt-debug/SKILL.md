@@ -21,3 +21,5 @@ Triage checklist:
 4. Each module logs with its own tag (`main`, `wifi`, `http`, `bt`, `ui`, `hooks`) — grep by tag.
 
 Report findings with the exact log lines, the suspected cause, and the next step.
+
+**If the USB bridge is running** it owns the serial port: read `logs/device.log` (device logs, timestamped) and `logs/bridge.log` instead of `tb.py monitor`.

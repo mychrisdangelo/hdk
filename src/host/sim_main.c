@@ -1,6 +1,11 @@
 // Claude Tidbyt simulator: the real core (router + reducer + views) behind a POSIX HTTP server.
 //
 //   python3 tools/tb.py sim [--port 8064] [--listen 127.0.0.1] [--token T] [--timeout-ms N] [--term] [--record DIR]
+//                           [--tether [--tether-noise]]
+//
+// --tether also serves the API over the USB tether protocol (core/tether.h) on a pseudo-terminal, exactly
+// like the device does over its UART; prints "tether pty /dev/ttysN" so tools/bridge.py can attach to it.
+// --tether-noise interleaves fake ESP-IDF log lines, to prove the framing survives the device's logs.
 //
 // --term draws the 64x32 screen in this terminal (half-block truecolor) and reads the keyboard as the
 // controller: arrows=d-pad  x/space/enter=✕  o=○  t=△  s=□  q/e=L1/R1  a=R2+✕ (always)  p=PS.
@@ -23,6 +28,7 @@
 #include "core/app.h"
 #include "core/log.h"
 #include "core/router.h"
+#include "core/tether.h"
 
 static const char* TAG = "sim";
 
@@ -46,6 +52,18 @@ static bool tio_saved;
 static volatile sig_atomic_t quit;
 static const char* record_dir;  // --record DIR: save every hook body (fixture capture)
 static unsigned record_n;
+
+// ---- USB tether over a pty (same protocol as the device UART)
+static int tether_fd = -1, tether_slave = -1;
+static bool tether_noise;
+static tether_rx_t tether_rx;
+static char tether_line[TETHER_LINE_MAX * 2];
+static size_t tether_line_len;
+typedef struct {
+  bool used;
+  uint32_t req_id, tag;
+} tether_req_t;
+static tether_req_t tether_reqs[32];
 
 static uint32_t now_ms(void) {
   struct timespec ts;
@@ -92,6 +110,10 @@ static void write_all(int fd, const char* p, size_t n) {
   while (n) {
     ssize_t w = write(fd, p, n);
     if (w < 0 && errno == EINTR) continue;
+    if (w < 0 && errno == EAGAIN) {  // pty buffer full: wait for the bridge to drain it
+      struct pollfd pw = {.fd = fd, .events = POLLOUT};
+      if (poll(&pw, 1, 2000) > 0) continue;
+    }
     if (w <= 0) {
       LOG_W(TAG, "write failed: %s", strerror(errno));
       return;
@@ -101,6 +123,8 @@ static void write_all(int fd, const char* p, size_t n) {
   }
 }
 
+static bool tether_reply(fx_t* f);
+
 static void run_effects(fx_list_t* fx) {
   for (int i = 0; i < fx->n; i++) {
     fx_t* f = &fx->v[i];
@@ -108,6 +132,7 @@ static void run_effects(fx_list_t* fx) {
       LOG_I(TAG, "pad: lightbar #%02x%02x%02x rumble=%ums", f->r, f->g, f->b, f->rumble_ms);
       continue;
     }
+    if (tether_reply(f)) continue;
     conn_t* c = conn_by_req(f->req_id);
     if (!c) {
       LOG_W(TAG, "reply for req %u but client is gone", (unsigned)f->req_id);
@@ -229,6 +254,153 @@ static void on_readable(conn_t* c) {
   try_dispatch(c);
 }
 
+
+// ---------------------------------------------------------------- tether
+
+static void tether_emit(void* ctx, const char* line, size_t len) {
+  (void)ctx;
+  if (tether_fd >= 0) write_all(tether_fd, line, len);
+}
+
+static void tether_send_line(const char* fmt, unsigned a, const char* b) {
+  char l[96];
+  int n = b ? snprintf(l, sizeof(l), fmt, a, b) : snprintf(l, sizeof(l), fmt, a);
+  tether_emit(NULL, l, (size_t)n);
+}
+
+static bool tether_reply(fx_t* f) {
+  for (int i = 0; i < 32; i++) {
+    tether_req_t* t = &tether_reqs[i];
+    if (!t->used || t->req_id != f->req_id) continue;
+    char head[96];
+    int h = snprintf(head, sizeof(head), "%d %s\n", f->status, f->content_type);
+    size_t n = (size_t)h + f->body_len;
+    char* msg = malloc(n);
+    memcpy(msg, head, (size_t)h);
+    memcpy(msg + h, f->body, f->body_len);
+    int lines = tether_encode('A', t->tag, msg, n, tether_emit, NULL);
+    LOG_I(TAG, "-> tether tag %u %d (%zu bytes, %d lines)", (unsigned)t->tag, f->status, f->body_len, lines);
+    free(msg);
+    t->used = false;
+    return true;
+  }
+  return false;
+}
+
+static tether_req_t* tether_by_tag(uint32_t tag) {
+  for (int i = 0; i < 32; i++)
+    if (tether_reqs[i].used && tether_reqs[i].tag == tag) return &tether_reqs[i];
+  return NULL;
+}
+
+static void tether_close(tether_req_t* t, const char* why) {
+  LOG_I(TAG, "tether tag %u closed (%s)", (unsigned)t->tag, why);
+  fx_list_t fx = {.n = 0};
+  t->used = false;
+  app_on_request_closed(&app, t->req_id, now_ms(), &fx);
+  run_effects(&fx);
+}
+
+static void tether_on_line(const char* line, size_t len) {
+  tether_ev_t ev = tether_rx_line(&tether_rx, line, len, now_ms());
+  switch (ev.kind) {
+    case TEV_RESET:
+      LOG_I(TAG, "tether reset by bridge");
+      for (int i = 0; i < 32; i++)
+        if (tether_reqs[i].used) tether_close(&tether_reqs[i], "reset");
+      tether_send_line("@TB1 HELLO 1 %x\n", app.boot_ms, NULL);
+      break;
+    case TEV_CLOSE: {
+      tether_req_t* t = tether_by_tag(ev.tag);
+      if (t) tether_close(t, "client gone");
+      break;
+    }
+    case TEV_BAD:
+      LOG_W(TAG, "tether bad line (tag %u): %s", (unsigned)ev.tag, ev.text);
+      if (ev.tag) tether_send_line("@TB1 E %u %s\n", ev.tag, ev.text);
+      break;
+    case TEV_MSG: {
+      if (ev.msg_kind != 'Q') {
+        free(ev.data);
+        break;
+      }
+      char *method, *path, *host, *token;
+      int off = tether_req_split((char*)ev.data, ev.len, &method, &path, &host, &token);
+      int slot = -1;
+      for (int i = 0; i < 32 && slot < 0; i++)
+        if (!tether_reqs[i].used) slot = i;
+      if (off < 0 || slot < 0) {
+        LOG_W(TAG, "tether tag %u: %s", (unsigned)ev.tag, off < 0 ? "bad request header" : "too many requests");
+        tether_send_line("@TB1 E %u %s\n", ev.tag, off < 0 ? "bad request" : "busy");
+        free(ev.data);
+        break;
+      }
+      tether_reqs[slot] = (tether_req_t){.used = true, .req_id = next_req++, .tag = ev.tag};
+      LOG_I(TAG, "<- tether tag %u %s %s (%zu bytes) req %u", (unsigned)ev.tag, method, path, ev.len - (size_t)off,
+            (unsigned)tether_reqs[slot].req_id);
+      http_req_t req = {.method = method, .path = path, .body = (char*)ev.data + off, .body_len = ev.len - (size_t)off,
+                        .token = token, .host = host, .req_id = tether_reqs[slot].req_id};
+      fx_list_t fx = {.n = 0};
+      router_handle(&app, &req, now_ms(), &fx);
+      if (tether_reqs[slot].used) {
+        bool replied = false;
+        for (int i = 0; i < fx.n; i++) replied |= fx.v[i].kind == FX_REPLY && fx.v[i].req_id == req.req_id;
+        if (!replied) LOG_I(TAG, "tether tag %u parked", (unsigned)ev.tag);
+      }
+      run_effects(&fx);
+      free(ev.data);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+static void tether_on_readable(void) {
+  char buf[4096];
+  ssize_t n = read(tether_fd, buf, sizeof(buf));
+  if (n <= 0) return;  // EIO while no one has the other end open
+  for (ssize_t i = 0; i < n; i++) {
+    if (buf[i] == '\n') {
+      tether_on_line(tether_line, tether_line_len);
+      tether_line_len = 0;
+    } else if (tether_line_len < sizeof(tether_line)) {
+      tether_line[tether_line_len++] = buf[i];
+    }
+  }
+}
+
+static int tether_open(void) {
+  tether_fd = posix_openpt(O_RDWR | O_NOCTTY);
+  if (tether_fd < 0 || grantpt(tether_fd) || unlockpt(tether_fd)) {
+    LOG_E(TAG, "pty: %s", strerror(errno));
+    return -1;
+  }
+  const char* name = ptsname(tether_fd);
+  // hold the slave open in raw mode: no echo of our own answers, no EIO before the bridge attaches
+  tether_slave = open(name, O_RDWR | O_NOCTTY);
+  struct termios t;
+  tcgetattr(tether_slave, &t);
+  cfmakeraw(&t);
+  tcsetattr(tether_slave, TCSANOW, &t);
+  fcntl(tether_fd, F_SETFL, O_NONBLOCK);
+  tether_rx_init(&tether_rx, 256 * 1024);
+  LOG_I(TAG, "tether on pty %s%s", name, tether_noise ? " (with log noise)" : "");
+  printf("tether pty %s\n", name);
+  fflush(stdout);
+  tether_send_line("@TB1 HELLO 1 %x\n", app.boot_ms, NULL);
+  return 0;
+}
+
+static void tether_noise_tick(uint32_t t) {
+  static uint32_t last, n;
+  if (!tether_noise || t - last < 15) return;
+  last = t;
+  char l[128];
+  int k = snprintf(l, sizeof(l), "I (%u) pad: noise %u buttons=0x0000 @TB0 not-ours\n", (unsigned)t, (unsigned)n++);
+  tether_emit(NULL, l, (size_t)k);
+}
+
 // ---------------------------------------------------------------- terminal screen + keyboard
 
 static void draw_term(uint32_t t) {
@@ -293,8 +465,10 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--timeout-ms") && i + 1 < argc) timeout_ms = atol(argv[++i]);
     else if (!strcmp(argv[i], "--term")) term_mode = true;
     else if (!strcmp(argv[i], "--record") && i + 1 < argc) record_dir = argv[++i];
+    else if (!strcmp(argv[i], "--tether")) tether_fd = 0;  // opened after app_init
+    else if (!strcmp(argv[i], "--tether-noise")) tether_noise = true;
     else {
-      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--port N] [--listen ADDR] [--token T] [--timeout-ms N] [--term] [--record DIR] [--tether [--tether-noise]]\n", argv[0]);
       return 2;
     }
   }
@@ -334,6 +508,7 @@ int main(int argc, char** argv) {
   }
   LOG_I(TAG, "sim ready http://%s:%d (auth=%s, decide timeout=%us)", listen_addr, port, app.token[0] ? "token" : "none",
         (unsigned)(app.decide_timeout_ms / 1000));
+  if (tether_fd == 0 && tether_open()) return 1;
   if (!term_mode) {
     printf("sim ready http://%s:%d\n", listen_addr, port);
     fflush(stdout);
@@ -341,13 +516,17 @@ int main(int argc, char** argv) {
 
   uint32_t last_draw = 0;
   while (!quit) {
-    struct pollfd pfd[MAX_CONNS + 2];
-    int idx[MAX_CONNS + 2], n = 0;
+    struct pollfd pfd[MAX_CONNS + 3];
+    int idx[MAX_CONNS + 3], n = 0;
     pfd[n] = (struct pollfd){.fd = lfd, .events = POLLIN};
     idx[n++] = -1;
     if (term_mode) {
       pfd[n] = (struct pollfd){.fd = STDIN_FILENO, .events = POLLIN};
       idx[n++] = -2;
+    }
+    if (tether_fd > 0) {
+      pfd[n] = (struct pollfd){.fd = tether_fd, .events = POLLIN};
+      idx[n++] = -3;
     }
     for (int i = 0; i < MAX_CONNS; i++)
       if (conns[i].fd >= 0) {
@@ -375,6 +554,8 @@ int main(int argc, char** argv) {
         conns[slot].fd = cfd;
       } else if (idx[k] == -2) {
         on_key();
+      } else if (idx[k] == -3) {
+        tether_on_readable();
       } else {
         on_readable(&conns[idx[k]]);
       }
@@ -383,6 +564,7 @@ int main(int argc, char** argv) {
     fx_list_t fx = {.n = 0};
     app_on_tick(&app, t, &fx);
     run_effects(&fx);
+    tether_noise_tick(t);
     if (term_mode && t - last_draw >= 50) {
       draw_term(t);
       last_draw = t;

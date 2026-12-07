@@ -203,6 +203,17 @@ static void test_decide_endpoint_ignores_non_decisions(void) {
   TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
 }
 
+static void test_reset_clears_sessions_and_releases_prompts(void) {
+  post("/hooks", "session_start", "mac-a");
+  uint32_t id = post("/hooks/decide", "permission_request_bash", "mac-b");
+  uint32_t r = request("POST", "/api/v1/reset", "", NULL);
+  TEST_ASSERT_EQUAL_INT(200, reply_for(r)->status);
+  TEST_ASSERT_EQUAL_STRING("{}", reply_for(id)->body);
+  TEST_ASSERT_EQUAL_INT(0, app_session_count(&app));
+  TEST_ASSERT_EQUAL_INT(0, app_pending_count(&app));
+  TEST_ASSERT_EQUAL(VIEW_HOME, app.view);
+}
+
 // ---------------------------------------------------------------- router
 
 static void test_router_auth_and_errors(void) {
@@ -268,6 +279,7 @@ int main(void) {
   RUN_TEST(test_question_picker_two_questions);
   RUN_TEST(test_question_decline_with_triangle);
   RUN_TEST(test_decide_endpoint_ignores_non_decisions);
+  RUN_TEST(test_reset_clears_sessions_and_releases_prompts);
   RUN_TEST(test_router_auth_and_errors);
   RUN_TEST(test_router_input_and_state_and_screen);
   RUN_TEST(test_golden_views);

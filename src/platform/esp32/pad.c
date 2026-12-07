@@ -1,0 +1,214 @@
+// DualSense via Bluepad32 custom platform. Callbacks run on the BTstack run-loop thread.
+#include "pad.h"
+
+#include <btstack_run_loop.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <string.h>
+#include <uni.h>
+
+#include "shell.h"
+
+static const char* TAG = "pad";
+
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static pad_info_t s_info;          // published snapshot (guarded by s_mux)
+static uni_hid_device_t* s_dev;    // BT thread only
+static uint32_t s_prev_buttons;    // BT thread only
+static int64_t s_last_report_us, s_window_start_us;
+static uint32_t s_window_reports, s_window_gap;
+
+// feedback requested from other tasks, applied on the BT thread
+static uint8_t s_r = 0x14, s_g = 0x40, s_b = 0xff;  // idle blue until the app says otherwise
+static uint16_t s_rumble_ms;
+static volatile bool s_fb_scheduled;
+static volatile bool s_bt_ready;  // BTstack run loop exists (set in on_init, called from uni_init)
+static btstack_context_callback_registration_t s_fb_reg;
+
+static uint32_t to_core(const uni_gamepad_t* gp) {
+  uint32_t b = 0;
+  if (gp->dpad & DPAD_UP) b |= BTN_UP;
+  if (gp->dpad & DPAD_DOWN) b |= BTN_DOWN;
+  if (gp->dpad & DPAD_LEFT) b |= BTN_LEFT;
+  if (gp->dpad & DPAD_RIGHT) b |= BTN_RIGHT;
+  if (gp->buttons & BUTTON_A) b |= BTN_CROSS;
+  if (gp->buttons & BUTTON_B) b |= BTN_CIRCLE;
+  if (gp->buttons & BUTTON_X) b |= BTN_SQUARE;
+  if (gp->buttons & BUTTON_Y) b |= BTN_TRIANGLE;
+  if (gp->buttons & BUTTON_SHOULDER_L) b |= BTN_L1;
+  if (gp->buttons & BUTTON_SHOULDER_R) b |= BTN_R1;
+  if (gp->buttons & BUTTON_TRIGGER_L) b |= BTN_L2;
+  if (gp->buttons & BUTTON_TRIGGER_R) b |= BTN_R2;
+  if (gp->buttons & BUTTON_THUMB_L) b |= BTN_L3;
+  if (gp->buttons & BUTTON_THUMB_R) b |= BTN_R3;
+  if (gp->misc_buttons & MISC_BUTTON_SELECT) b |= BTN_CREATE;
+  if (gp->misc_buttons & MISC_BUTTON_START) b |= BTN_OPTIONS;
+  if (gp->misc_buttons & MISC_BUTTON_SYSTEM) b |= BTN_PS;
+  if (gp->misc_buttons & MISC_BUTTON_CAPTURE) b |= BTN_MUTE;
+  return b;
+}
+
+static void apply_feedback(void* ctx) {
+  (void)ctx;
+  s_fb_scheduled = false;
+  taskENTER_CRITICAL(&s_mux);
+  uint8_t r = s_r, g = s_g, b = s_b;
+  uint16_t ms = s_rumble_ms;
+  s_rumble_ms = 0;
+  taskEXIT_CRITICAL(&s_mux);
+  if (!s_dev) return;
+  if (s_dev->report_parser.set_lightbar_color) s_dev->report_parser.set_lightbar_color(s_dev, r, g, b);
+  if (ms && s_dev->report_parser.play_dual_rumble) s_dev->report_parser.play_dual_rumble(s_dev, 0, ms, 160, 60);
+  ESP_LOGD(TAG, "feedback applied #%02x%02x%02x rumble %ums", r, g, b, ms);
+}
+
+void pad_feedback(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms) {
+  taskENTER_CRITICAL(&s_mux);
+  s_r = r;
+  s_g = g;
+  s_b = b;
+  if (rumble_ms) s_rumble_ms = rumble_ms;
+  taskEXIT_CRITICAL(&s_mux);
+  // Before Bluetooth is up there is no run loop to post to (that asserted at boot); the colour is
+  // remembered and applied when a controller becomes ready.
+  if (s_bt_ready && !s_fb_scheduled) {  // one registration in flight at a time (BTstack links it into a list)
+    s_fb_scheduled = true;
+    s_fb_reg.callback = apply_feedback;
+    btstack_run_loop_execute_on_main_thread(&s_fb_reg);
+  }
+  ESP_LOGI(TAG, "lightbar #%02x%02x%02x%s", r, g, b, rumble_ms ? " + rumble" : "");
+}
+
+void pad_info(pad_info_t* out) {
+  taskENTER_CRITICAL(&s_mux);
+  *out = s_info;
+  taskEXIT_CRITICAL(&s_mux);
+}
+
+// ---------------------------------------------------------------- Bluepad32 platform callbacks
+
+static void on_init(int argc, const char** argv) {
+  (void)argc;
+  (void)argv;
+  s_bt_ready = true;
+  ESP_LOGI(TAG, "platform init");
+}
+
+static void on_init_complete(void) {
+  ESP_LOGI(TAG, "bluetooth ready; stored pairings:");
+  uni_bt_list_keys_unsafe();
+  uni_bt_start_scanning_and_autoconnect_unsafe();
+  uni_bt_allow_incoming_connections(true);
+  ESP_LOGI(TAG, "scanning — a paired DualSense reconnects with the PS button; new ones: hold PS + Create");
+}
+
+static uni_error_t on_discovered(bd_addr_t addr, const char* name, uint16_t cod, uint8_t rssi) {
+  ESP_LOGI(TAG, "discovered %s '%s' cod=0x%04x rssi=%d", bd_addr_to_str(addr), name ? name : "", cod, rssi);
+  if (((cod & UNI_BT_COD_MINOR_MASK) & UNI_BT_COD_MINOR_KEYBOARD) == UNI_BT_COD_MINOR_KEYBOARD) {
+    ESP_LOGI(TAG, "ignoring keyboard");
+    return UNI_ERROR_IGNORE_DEVICE;
+  }
+  return UNI_ERROR_SUCCESS;
+}
+
+static void on_connected(uni_hid_device_t* d) { ESP_LOGI(TAG, "connected %s", bd_addr_to_str(d->conn.btaddr)); }
+
+static void on_disconnected(uni_hid_device_t* d) {
+  ESP_LOGW(TAG, "disconnected '%s'", d->name);
+  if (d == s_dev) s_dev = NULL;
+  s_prev_buttons = 0;
+  taskENTER_CRITICAL(&s_mux);
+  memset(&s_info.state, 0, sizeof(s_info.state));
+  s_info.state.battery = PAD_BATTERY_UNKNOWN;
+  taskEXIT_CRITICAL(&s_mux);
+}
+
+static uni_error_t on_ready(uni_hid_device_t* d) {
+  if (s_dev && s_dev != d) {
+    ESP_LOGW(TAG, "second controller '%s' ignored (one at a time)", d->name);
+    return UNI_ERROR_IGNORE_DEVICE;
+  }
+  s_dev = d;
+  s_prev_buttons = 0;
+  ESP_LOGI(TAG, "READY '%s'", d->name);
+  taskENTER_CRITICAL(&s_mux);
+  s_info.state.connected = true;
+  strncpy(s_info.name, d->name, sizeof(s_info.name) - 1);
+  s_rumble_ms = 150;  // hello rumble
+  taskEXIT_CRITICAL(&s_mux);
+  if (d->report_parser.set_player_leds) d->report_parser.set_player_leds(d, 0x01);
+  apply_feedback(NULL);  // restore the app's current lightbar colour
+  return UNI_ERROR_SUCCESS;
+}
+
+static void on_controller_data(uni_hid_device_t* d, uni_controller_t* ctl) {
+  if (ctl->klass != UNI_CONTROLLER_CLASS_GAMEPAD || d != s_dev) return;
+  const uni_gamepad_t* gp = &ctl->gamepad;
+  int64_t now = esp_timer_get_time();
+  if (s_last_report_us) {
+    uint32_t gap = (uint32_t)((now - s_last_report_us) / 1000);
+    if (gap > s_window_gap) s_window_gap = gap;
+  }
+  s_last_report_us = now;
+  s_window_reports++;
+
+  uint32_t buttons = to_core(gp);
+  uint32_t down = buttons & ~s_prev_buttons;
+  s_prev_buttons = buttons;
+
+  taskENTER_CRITICAL(&s_mux);
+  pad_state_t* p = &s_info.state;
+  p->connected = true;
+  p->buttons = buttons;
+  p->lx = (int16_t)gp->axis_x;
+  p->ly = (int16_t)gp->axis_y;
+  p->rx = (int16_t)gp->axis_rx;
+  p->ry = (int16_t)gp->axis_ry;
+  p->l2 = (uint16_t)gp->brake;
+  p->r2 = (uint16_t)gp->throttle;
+  p->battery = ctl->battery;
+  if (now - s_window_start_us >= 1000000) {
+    s_info.report_hz = s_window_reports;
+    s_info.max_gap_ms = s_window_gap;
+    s_window_reports = 0;
+    s_window_gap = 0;
+    s_window_start_us = now;
+  }
+  taskEXIT_CRITICAL(&s_mux);
+
+  for (uint32_t bit = 1; down; bit <<= 1) {
+    if (!(down & bit)) continue;
+    down &= ~bit;
+    s_info.presses++;
+    ESP_LOGI(TAG, "press 0x%05x (held 0x%05x)", (unsigned)bit, (unsigned)buttons);
+    shell_post_press(bit, buttons);
+  }
+}
+
+static const uni_property_t* get_property(uni_property_idx_t idx) {
+  (void)idx;
+  return NULL;
+}
+
+static void on_oob_event(uni_platform_oob_event_t event, void* data) {
+  // The PS button arrives as a system OOB event *and* in misc_buttons; we use misc_buttons.
+  if (event == UNI_PLATFORM_OOB_BLUETOOTH_ENABLED) ESP_LOGI(TAG, "bluetooth scanning=%d", (int)(bool)data);
+}
+
+struct uni_platform* pad_get_platform(void) {
+  static struct uni_platform plat = {
+      .name = "claude-tidbyt",
+      .init = on_init,
+      .on_init_complete = on_init_complete,
+      .on_device_discovered = on_discovered,
+      .on_device_connected = on_connected,
+      .on_device_disconnected = on_disconnected,
+      .on_device_ready = on_ready,
+      .on_oob_event = on_oob_event,
+      .on_controller_data = on_controller_data,
+      .get_property = get_property,
+  };
+  s_info.state.battery = PAD_BATTERY_UNKNOWN;
+  return &plat;
+}

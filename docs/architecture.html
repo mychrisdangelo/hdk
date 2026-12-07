@@ -44,10 +44,10 @@
 <body>
 <main>
   <h1>Claude <span>Tidbyt</span> — architecture</h1>
-  <p class="dim">A 64×32 big-pixel console for Claude Code, controlled with a PS5 DualSense. Living document. Last updated 2026-12-06 (Phase 1: core + simulator). Plan and status live in <code>planning.md</code>.</p>
+  <p class="dim">A 64×32 big-pixel console for Claude Code, controlled with a PS5 DualSense. Living document. Last updated 2026-12-06 (USB tether on real hardware). Plan and status live in <code>planning.md</code>.</p>
   <nav>
     <a href="#overview">overview</a><a href="#components">components</a><a href="#modules">modules</a>
-    <a href="#runtime">runtime model</a><a href="#seq-status">seq: status</a><a href="#seq-permission">seq: permission</a>
+    <a href="#runtime">runtime model</a><a href="#tether">usb tether</a><a href="#seq-status">seq: status</a><a href="#seq-permission">seq: permission</a>
     <a href="#seq-question">seq: question</a><a href="#seq-fallback">seq: fallback</a><a href="#seq-connect">seq: connect</a>
     <a href="#seq-pair">seq: controller</a><a href="#api">HTTP API</a><a href="#ui">screens</a><a href="#input">buttons</a>
     <a href="#testing">testing</a><a href="#memory">memory</a><a href="#security">security</a><a href="#decisions">decisions</a>
@@ -88,20 +88,21 @@
     <text class="s" x="230" y="70">POST /hooks</text><text class="s" x="700" y="388">buttons (BT Classic HID) ←</text><text class="s" x="700" y="350">→ lightbar · rumble</text>
   </svg>
 
-  <h2 id="modules">Module map <span class="badge next">Phase 1 target</span></h2>
+  <h2 id="modules">Module map <span class="badge now">built</span></h2>
   <p>Functional core, imperative shell. Everything in <code>core/</code> compiles on the Mac and is unit-tested. Platform code only translates hardware to and from core events and effects.</p>
   <table>
     <tr><th>Path</th><th>Responsibility</th><th>Depends on</th><th>Tested by</th></tr>
-    <tr><td><code>src/main.c</code></td><td>Wiring only: init platform, start app task</td><td>everything</td><td>device smoke</td></tr>
-    <tr><td><code>src/core/model.h</code></td><td>Sessions, pending requests, focus, controller state</td><td>—</td><td>unit</td></tr>
-    <tr><td><code>src/core/app.c</code></td><td><b>Reducer</b>: <code>app_step(state*, event*) → effects[]</code></td><td>model, ui</td><td>unit (table-driven)</td></tr>
-    <tr><td><code>src/core/hooks.c</code></td><td>Hook JSON → domain events; decisions → reply JSON</td><td>cJSON</td><td>unit + recorded fixtures</td></tr>
-    <tr><td><code>src/core/router.c</code></td><td><code>route(req) → response | PENDING(id)</code>, token check</td><td>hooks</td><td>unit + integration</td></tr>
-    <tr><td><code>src/core/input.c</code></td><td>Raw pad state → edge-triggered buttons, repeat, chords</td><td>—</td><td>unit</td></tr>
-    <tr><td><code>src/core/ui/</code></td><td>Framebuffer, 3×5/5×7 fonts, sprites, views, tickers</td><td>model</td><td>golden frames</td></tr>
-    <tr><td><code>src/core/log.h</code></td><td><code>LOG_I/W/E(tag,…)</code> → ESP_LOG or stderr</td><td>—</td><td>—</td></tr>
-    <tr><td><code>src/platform/esp32/*</code></td><td>display (HUB75), wifi, mdns, http, gamepad (Bluepad32), nvs</td><td>ESP-IDF</td><td>device tests</td></tr>
-    <tr><td><code>src/platform/host/*</code></td><td>Simulator: POSIX HTTP, terminal renderer, keyboard pad, PNG screen</td><td>POSIX</td><td>integration</td></tr>
+    <tr><td><code>src/core/app.c</code></td><td><b>Reducer</b>: sessions (host+session_id), parked prompts, button grammar, timeouts → effects (<code>FX_REPLY</code>, <code>FX_PAD</code>)</td><td>hooks, ui</td><td>unit (43)</td></tr>
+    <tr><td><code>src/core/hooks.c</code></td><td>Hook JSON → <code>hook_t</code>; decisions → reply JSON</td><td>cJSON</td><td>unit + real recorded fixtures</td></tr>
+    <tr><td><code>src/core/router.c</code></td><td>HTTP API v1 for every transport, token check</td><td>app</td><td>unit + integration</td></tr>
+    <tr><td><code>src/core/tether.c</code></td><td>USB tether codec: CRC32, base64, chunked lines, reassembly</td><td>—</td><td>unit (12) + Python twin in <code>tools/tether.py</code></td></tr>
+    <tr><td><code>src/core/ui/</code></td><td>Framebuffer, 3×5 font, tickers, glyphs; Claude views + Diagnostics → Controller</td><td>app</td><td>golden frames</td></tr>
+    <tr><td><code>src/platform/esp32/shell.c</code></td><td><b>App task</b>: owns <code>app_t</code>, event queue, effect execution, 30fps render, health</td><td>core, display, pad</td><td>device contract suite</td></tr>
+    <tr><td><code>src/platform/esp32/tether_uart.c</code></td><td>UART0: tether rx task → shell; answers on a tx task</td><td>core/tether, IDF uart</td><td>device contract suite</td></tr>
+    <tr><td><code>src/platform/esp32/pad.c</code></td><td>Bluepad32 platform: DualSense → <code>BTN_*</code> presses; lightbar/rumble on the BT thread</td><td>Bluepad32</td><td>spike S1 + manual</td></tr>
+    <tr><td><code>src/platform/esp32/display.cpp</code></td><td>HUB75 panel (I2S DMA)</td><td>lib/HUB75</td><td>screen grab</td></tr>
+    <tr><td><code>src/host/sim_main.c</code></td><td>Simulator: POSIX HTTP, <code>--term</code> screen + keyboard pad, <code>--tether</code> pty, <code>--record</code></td><td>POSIX</td><td>integration</td></tr>
+    <tr><td><code>tools/bridge.py</code></td><td>USB bridge: <code>127.0.0.1:8064</code> ↔ serial; cancel on hang-up; offline → <code>{}</code>; trims payloads; tees device logs</td><td>pyserial</td><td>integration (pty + real device)</td></tr>
     <tr><td><code>tools/tb.py</code></td><td>Dev CLI behind all skills</td><td>pio, esptool</td><td>used daily</td></tr>
   </table>
 
@@ -138,6 +139,20 @@
   <div id="s5"></div>
   <h2 id="seq-pair">Sequence: DualSense pairing</h2>
   <div id="s6"></div>
+
+  <h2 id="tether">USB tether <span class="badge now">built</span></h2>
+  <p>For machines where the Tidbyt can't join the network (VPN'd work laptop), the USB cable carries the same HTTP API. <code>tools/bridge.py</code> serves <code>http://127.0.0.1:8064</code>; Claude Code's hooks can't tell the difference. UART0 also carries the device's logs, so the protocol is <b>line-based</b>: a log line can only land between our lines, and every message has a <b>CRC32</b>, so a garbled frame is rejected, never acted on.</p>
+  <table>
+    <tr><th>Direction</th><th>Line</th><th>Meaning</th></tr>
+    <tr><td>Mac → Tidbyt</td><td><code>@TB1 Q &lt;tag&gt; &lt;i&gt; &lt;n&gt; &lt;crc&gt; &lt;b64&gt;</code></td><td>Request chunk i of n (192 raw bytes each). Message = <code>METHOD PATH HOST TOKEN\n</code> + body</td></tr>
+    <tr><td>Mac → Tidbyt</td><td><code>@TB1 C &lt;tag&gt;</code></td><td>Claude Code hung up: cancel the parked prompt</td></tr>
+    <tr><td>Mac → Tidbyt</td><td><code>@TB1 R</code></td><td>Bridge (re)started: drop every tether request</td></tr>
+    <tr><td>Tidbyt → Mac</td><td><code>@TB1 A &lt;tag&gt; &lt;i&gt; &lt;n&gt; &lt;crc&gt; &lt;b64&gt;</code></td><td>Answer chunk. Message = <code>STATUS CONTENT-TYPE\n</code> + body</td></tr>
+    <tr><td>Tidbyt → Mac</td><td><code>@TB1 E &lt;tag&gt; &lt;reason&gt;</code></td><td>Could not handle (bad CRC, busy, too big) → bridge answers hooks <code>{}</code></td></tr>
+    <tr><td>Tidbyt → Mac</td><td><code>@TB1 HELLO 1 &lt;boot_id&gt;</code></td><td>Boot / reply to R. A new boot id means a reboot: the bridge releases all waiting hooks</td></tr>
+  </table>
+  <p>Measured on the Gen1 at 115200 baud: health round trip ≈100ms, screen.ppm ≈0.9s, 0 garbled frames across hundreds of lines interleaved with logs. Opening the port asserts DTR+RTS first, so attaching never reboots the ESP32. The bridge trims hook strings over 1KB (file contents, diffs) because the device only shows summaries. It never trims <code>AskUserQuestion</code>, whose input is echoed back.</p>
+  <div id="s7"></div>
 
   <h2 id="api">HTTP API v1 <span class="badge next">Phase 2</span></h2>
   <table>
@@ -240,7 +255,9 @@ anything else      → {}   (200, empty = no opinion)
     <tr><td>Self-describing device + on-screen pairing</td><td>Near-zero setup per machine</td><td><span class="badge now">decided</span></td></tr>
     <tr><td>Single app task + pure reducer</td><td>No locks. Deterministic and replayable tests</td><td><span class="badge now">decided</span></td></tr>
     <tr><td>C17 core + Unity + pytest + simulator</td><td>Native to HDK/Bluepad32; testable off-device</td><td><span class="badge now">decided</span></td></tr>
-    <tr><td>Bluepad32 for DualSense</td><td>Only mature BT Classic HID host with DualSense lightbar/rumble</td><td><span class="badge next">spike S1</span></td></tr>
+    <tr><td>Bluepad32 for DualSense</td><td>Only mature BT Classic HID host with DualSense lightbar/rumble</td><td><span class="badge now">in firmware</span></td></tr>
+    <tr><td>USB tether: line-framed, CRC'd, shares UART0 with logs</td><td>Works behind a VPN with no device WiFi. The same API means the same tests and hooks</td><td><span class="badge now">built</span></td></tr>
+    <tr><td>Firmware = Claude Tidbyt only (stock HDK app removed); Gen1 only</td><td>Gen2's ESP32-S3 has no Bluetooth Classic, so it can't host a DualSense. Stock image backed up in <code>backups/</code>, upstream code in git history</td><td><span class="badge now">decided</span></td></tr>
   </table>
 
   <footer>docs/architecture.html · rendered with docs/assets/pixel.js · keep in sync via the <code>tidbyt-docs</code> skill</footer>
@@ -295,6 +312,17 @@ anything else      → {}   (200, empty = no opinion)
     {f:2,t:1,l:"{token}",d:true},
     {f:1,t:0,l:"show settings.json diff → merge hooks"},
     {note:"next prompt → session card appears",over:[1,2]}
+  ]);
+  Pixel.seq(document.getElementById("s7"), [CC, "bridge.py (Mac)", "USB serial", TB], [
+    {f:0,t:1,l:"POST 127.0.0.1:8064/hooks/decide PermissionRequest",hot:true},
+    {f:1,t:2,l:"@TB1 Q 41 0 3 9c1e… (3 lines, trimmed JSON)"},
+    {f:2,t:3,l:"tether rx → shell queue → router: PARKED"},
+    {note:"device logs keep flowing on the same wire; the bridge tees them to logs/device.log",over:[1,3]},
+    {f:3,t:3,l:"✕ on the DualSense"},
+    {f:3,t:2,l:"@TB1 A 41 0 1 77ab… (allow)",hot:true},
+    {f:2,t:1,l:"CRC ok → tag 41"},
+    {f:1,t:0,l:"200 {decision:{behavior:allow}}",hot:true},
+    {note:"Claude Code hangs up first → @TB1 C 41 → prompt removed · device unplugged → {} at once",over:[0,3]}
   ]);
   Pixel.seq(document.getElementById("s6"), ["You", "DualSense", "gamepad (Bluepad32)", TB], [
     {f:0,t:3,l:"Options → Pair controller"},

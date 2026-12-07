@@ -186,8 +186,11 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 
 ### Phase 2 — hooks (read-only status) — **USB tether first, WiFi second**
 Priority: USB tether is the primary transport (works at work behind VPN *and* at home); WiFi/LAN is the secondary transport for wall-power use. Same API on both.
-- [ ] **(first)** Serial transport on device (framed REQ/RES over UART, coexisting with logs) + `tools/bridge.py` (stdlib-only, localhost:8064 ↔ serial, launchd agent)
-- [ ] Integration tests run the same contract suite against sim, device-over-WiFi and device-over-bridge
+- [x] **USB tether** (2026-12-06): `core/tether` codec (CRC32, line-framed, 12 unit tests) · device `platform/esp32/tether_uart.c` · `tools/bridge.py` (localhost:8064 ↔ serial; offline → `{}`; hang-up → cancel; reboot → release; trims >1KB strings; tees `logs/device.log`) · `tb.py bridge`, `tb.py screen|health` auto-use the bridge or talk tether directly · skill `tidbyt-bridge`
+- [ ] launchd agent for the bridge (start at login, survive replug) + `--relay` LAN opt-in with a device token
+- [x] Same contract suite runs against sim, bridge→pty→sim (with log noise), and the **real Tidbyt over USB** (`TIDBYT_URL=http://127.0.0.1:8064`); device-over-WiFi still to do
+- [x] Real `claude -p` → bridge → USB → Tidbyt: ✕ allow / △ deny (e2e)
+- [ ] DualSense press on real hardware drives a real prompt (needs the user's hands)
 - [x] `core/router` + `core/hooks` (cJSON) + token check — done in core; device http adapter still to do
 - [x] Fixture capture of **real** hook payloads (`sim --record`) → `test/fixtures/real/cc-2.1.337-print/`
 - [x] Contract tests (pytest vs sim)
@@ -197,8 +200,9 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 - [ ] mDNS service `_claude-tidbyt._tcp` with TXT `version`, `api=v1`
 
 ### Phase 3 — Controller in the app
-- [ ] gamepad adapter → button events; pairing UX; NVS-remembered pairing
-- [ ] Lightbar/rumble effects from reducer
+- [x] gamepad adapter → button events (`platform/esp32/pad.c`, one controller at a time); Bluepad32 remembers pairings in NVS
+- [x] Lightbar/rumble effects from reducer (applied on the BT thread)
+- [ ] Pairing UX on screen
 - [ ] Carousel navigation, details view
 
 ### Phase 4 — Decisions from the couch
@@ -282,3 +286,4 @@ The device is a small console with apps, launched from a home menu (PS button):
 - **2026-12-06** — Started Phase 1 early: `src/core/` exists; controller visualiser promoted to Diagnostics → Controller (`core/ui/view_diag_pad`), 6 native tests incl. 2 goldens; spike renders through core. Priority clarified: USB tether before WiFi. Added F3 app suite (Claude / Diagnostics / original Arcade).
 - **2026-12-06** — North star set: multi-session, multi-computer Claude Code control is the priority; apps parked. Multi-computer needs network reach → device WiFi (home) or bridge LAN relay (work).
 - **2026-12-06** — Steps 1–3 done: core app + router + views, simulator, 30 unit / 12 integration / 2 e2e tests green. Real Claude Code (2.1.337, `-p`) drove the sim: PermissionRequest parked → ✕ via API → tool ran. Learnings: hooks split into `/hooks` (status, instant `{}`) and `/hooks/decide` (parks) so the `*` and `AskUserQuestion` PreToolUse matchers never collide; `-p` sessions send no SessionStart (core auto-creates sessions); real payloads also carry `prompt_id`, `effort`, `duration_ms`, `background_tasks`. Env note: `/usr/local/bin/claude` is a stale broken npm global; tests prefer `~/.claude/local/claude`.
+- **2026-12-06** — **USB tether works on the real Tidbyt.** Promoted spike S1 into the real firmware (`src/platform/esp32/`: shell = single app task, pad, tether_uart, display); removed the stock HDK app sources and the Gen2 env (S3 has no BT Classic). Contract suite (11) + real `claude -p` e2e pass over USB; 0 garbled frames among ~600 interleaved log lines; health RTT ≈100ms, screen ≈0.9s at 115200; internal heap ≈88KB free after BT. Bugs found on hardware: (1) BTstack asserted at boot because the first lightbar effect ran before `btstack_init` → pad defers until BT is up; (2) IDF newlib has no `flockfile` → frames go straight through `uart_write_bytes` (atomic per call); (3) GCC `-Wformat-truncation` catches what clang doesn't → device build is part of the loop. Added `POST /api/v1/reset` (clear board; also gives device tests a clean slate).

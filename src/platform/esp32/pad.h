@@ -1,0 +1,21 @@
+// DualSense via Bluepad32 (BTstack thread). Turns controller reports into core button presses for the
+// shell, keeps a snapshot for the Diagnostics → Controller view, and applies lightbar/rumble effects.
+#pragma once
+#include <stdint.h>
+
+#include "core/input.h"
+
+struct uni_platform;
+struct uni_platform* pad_get_platform(void);
+
+typedef struct {
+  pad_state_t state;      // hardware-neutral (core/input.h)
+  uint32_t report_hz;     // controller reports per second, last window
+  uint32_t max_gap_ms;    // worst gap between reports, last window
+  uint32_t presses;       // total button-down edges
+  char name[24];
+} pad_info_t;
+
+void pad_info(pad_info_t* out);  // any task
+// Any task: set lightbar colour (remembered across reconnects) and optionally rumble.
+void pad_feedback(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms);

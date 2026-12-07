@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""USB tether bridge: serves the Tidbyt's HTTP API on this Mac and carries it over the USB serial cable.
+
+    python3 tools/bridge.py                    # http://127.0.0.1:8064  ↔  auto-detected /dev/cu.usbserial-*
+    python3 tools/bridge.py --port /dev/ttys012 --http-port 8065   (e.g. the simulator's --tether pty)
+    python3 tools/bridge.py --relay            # also accept other machines on the LAN (opt-in)
+
+Claude Code's hooks point at the bridge exactly as they would at the device over WiFi. The bridge:
+  * forwards every request as tether frames and relays the device's answer;
+  * holds the HTTP connection open while the device parks a decision, and tells the device (C <tag>) when
+    Claude Code hangs up (answered in the terminal), so the prompt disappears from the screen;
+  * never blocks Claude Code: if the device is unplugged/rebooting, hooks get `{}` at once;
+  * trims huge string fields (file contents, diffs) before they cross the 115200-baud wire;
+  * owns the serial port, so it also tees the device's logs to logs/device.log.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import logging
+import os
+import select
+import socket
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tether  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+PORT_GLOBS = ["/dev/cu.usbserial-*", "/dev/cu.SLAB_USBtoUART*", "/dev/cu.wchusbserial*"]
+log = logging.getLogger("bridge")
+
+DECIDE_TIMEOUT = 290.0  # < Claude Code hook timeout (300s); device answers {} at 240s first
+OTHER_TIMEOUT = 20.0
+
+
+class Bridge:
+    def __init__(self, a: argparse.Namespace) -> None:
+        self.a = a
+        self.link: tether.Link | None = None
+        self.port: str | None = None
+        self.device_hello: str | None = None
+        self.started = time.time()
+        self.stats = {"requests": 0, "parked": 0, "cancelled": 0, "offline_replies": 0, "timeouts": 0,
+                      "errors": 0, "compacted_bytes": 0, "reconnects": 0}
+        self.devlog = open(a.device_log, "a", buffering=1) if a.device_log else None
+
+    # ---------------------------------------------------------------- serial lifecycle
+    def find_port(self) -> str | None:
+        if self.a.port:
+            return self.a.port if os.path.exists(self.a.port) else None
+        ports = sorted(p for g in PORT_GLOBS for p in glob.glob(g))
+        return ports[0] if ports else None
+
+    def on_log(self, line: str) -> None:
+        if self.devlog:
+            self.devlog.write(f"{time.strftime('%H:%M:%S')} {line}\n")
+
+    def on_hello(self, text: str) -> None:
+        if self.device_hello and text != self.device_hello:
+            n = self.link.fail_all("device rebooted") if self.link else 0
+            log.warning("device rebooted (HELLO %s → %s); released %d waiting request(s)", self.device_hello, text, n)
+        self.device_hello = text
+
+    def keep_connected(self) -> None:
+        last_missing = 0.0
+        while True:
+            if self.link and self.link.alive:
+                time.sleep(1)
+                continue
+            if self.link:
+                log.error("lost %s; reconnecting", self.port)
+                self.link.close()
+                self.link = None
+                self.stats["reconnects"] += 1
+            port = self.find_port()
+            if not port:
+                if time.time() - last_missing > 30:
+                    log.warning("no Tidbyt serial port (%s); hooks answer {} until it appears", self.a.port or PORT_GLOBS)
+                    last_missing = time.time()
+                time.sleep(2)
+                continue
+            try:
+                ser = tether.open_port(port)
+            except Exception as e:  # noqa: BLE001  (busy: tb.py monitor / esptool holding it)
+                log.warning("cannot open %s: %s (is `tb.py monitor` or a flash running?)", port, e)
+                time.sleep(3)
+                continue
+            self.port = port
+            link = tether.Link(ser, on_log=self.on_log, on_hello=self.on_hello)
+            hello = link.reset()
+            if hello:
+                log.info("tether up on %s (device HELLO %s)", port, hello)
+            else:
+                log.warning("opened %s but no HELLO within 3s — is the Claude Tidbyt firmware flashed? (will keep trying requests)", port)
+            self.link = link
+
+    @property
+    def up(self) -> bool:
+        return bool(self.link and self.link.alive)
+
+    # ---------------------------------------------------------------- payload trimming
+    def compact(self, body: bytes) -> bytes:
+        """Truncate long strings (file contents, diffs, tool output). The device only shows short summaries
+        and replies never need the trimmed fields (allow/deny don't echo input; AskUserQuestion inputs are small)."""
+        limit = self.a.max_field
+        if limit <= 0 or len(body) < limit:
+            return body
+        try:
+            doc = json.loads(body)
+        except ValueError:
+            return body
+
+        def walk(v):
+            if isinstance(v, str) and len(v) > limit:
+                return v[:limit] + f"…[+{len(v) - limit}]"
+            if isinstance(v, dict):
+                return {k: walk(x) for k, x in v.items()}
+            if isinstance(v, list):
+                return [walk(x) for x in v]
+            return v
+
+        if doc.get("tool_name") == "AskUserQuestion":
+            return body  # echoed back verbatim in the answer: never alter it
+        out = json.dumps(walk(doc), separators=(",", ":")).encode()
+        if len(out) < len(body):
+            self.stats["compacted_bytes"] += len(body) - len(out)
+            log.info("trimmed hook %d → %d bytes", len(body), len(out))
+            return out
+        return body
+
+    def health(self) -> dict:
+        d = {"bridge": True, "port": self.port, "device": self.up, "device_hello": self.device_hello,
+             "uptime_s": round(time.time() - self.started), "relay": self.a.relay, **self.stats}
+        if self.link:
+            d["link"] = dict(self.link.stats)
+            d["waiting"] = len(self.link.waiters)
+        return d
+
+
+def make_handler(br: Bridge):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "claude-tidbyt-bridge/1"
+
+        def log_message(self, fmt, *args):  # route http.server's access log through logging
+            log.debug("%s " + fmt, self.client_address[0], *args)
+
+        def reply(self, status: int, ctype: str, body: bytes) -> None:
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError as e:
+                log.info("client went away before the reply: %s", e)
+            self.close_connection = True
+
+        def client_gone(self) -> bool:
+            try:
+                r, _, _ = select.select([self.connection], [], [], 0)
+                return bool(r) and self.connection.recv(1, socket.MSG_PEEK) == b""
+            except OSError:
+                return True
+
+        def handle_any(self, method: str) -> None:
+            t0 = time.time()
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(n) if n else b""
+            path = self.path.split("?", 1)[0]
+            is_hook = path.startswith("/hooks")
+            br.stats["requests"] += 1
+            if path == "/bridge/health":
+                return self.reply(200, "application/json", json.dumps(br.health()).encode())
+            if not br.up:
+                br.stats["offline_replies"] += 1
+                log.info("%s %s while device offline → %s", method, path, "{}" if is_hook else "503")
+                if is_hook:
+                    return self.reply(200, "application/json", b"{}")
+                return self.reply(503, "application/json", b'{"error":"tidbyt not connected","bridge":true}')
+            if is_hook:
+                body = br.compact(body)
+            link = br.link
+            tag = link.new_tag()
+            msg = tether.request_msg(method, path, self.headers.get("X-Tidbyt-Host"), self.headers.get("X-Tidbyt-Token"), body)
+            evt, box = link.send(tag, msg)
+            log.info("→ tag %d %s %s host=%s (%d bytes, %d lines)", tag, method, path,
+                     self.headers.get("X-Tidbyt-Host") or "-", len(body), -(-len(msg) // tether.CHUNK))
+            deadline = t0 + (DECIDE_TIMEOUT if path == "/hooks/decide" else OTHER_TIMEOUT)
+            parked_logged = False
+            while not evt.wait(0.25):
+                if not parked_logged and time.time() - t0 > 2:
+                    br.stats["parked"] += 1
+                    parked_logged = True
+                    log.info("tag %d waiting for a button press on the Tidbyt…", tag)
+                if self.client_gone():
+                    br.stats["cancelled"] += 1
+                    log.info("tag %d: Claude Code hung up (answered elsewhere?) → cancel on device", tag)
+                    link.cancel(tag)
+                    return
+                if time.time() > deadline:
+                    br.stats["timeouts"] += 1
+                    log.warning("tag %d: no answer in %.0fs", tag, time.time() - t0)
+                    link.cancel(tag)
+                    return self.reply(200, "application/json", b"{}") if is_hook else self.reply(504, "application/json", b'{"error":"device timeout"}')
+            kind, payload = box[0]
+            if kind != "answer":
+                br.stats["errors"] += 1
+                log.warning("tag %d failed: %s", tag, payload)
+                if is_hook:
+                    return self.reply(200, "application/json", b"{}")  # never block Claude Code
+                return self.reply(502, "application/json", json.dumps({"error": payload}).encode())
+            status, ctype, data = payload
+            log.info("← tag %d %d %s (%d bytes) in %.0fms", tag, status, ctype, len(data), (time.time() - t0) * 1000)
+            self.reply(status, ctype, data)
+
+        def do_GET(self):
+            self.handle_any("GET")
+
+        def do_POST(self):
+            self.handle_any("POST")
+
+    return Handler
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", help="serial device (default: auto-detect the Tidbyt's USB serial)")
+    ap.add_argument("--http-port", type=int, default=8064)
+    ap.add_argument("--listen", default="127.0.0.1")
+    ap.add_argument("--relay", action="store_true", help="listen on all interfaces so other machines on the LAN can connect")
+    ap.add_argument("--max-field", type=int, default=1024, help="trim hook strings longer than this (0 = never)")
+    ap.add_argument("--log", default=str(ROOT / "logs" / "bridge.log"))
+    ap.add_argument("--device-log", default=str(ROOT / "logs" / "device.log"))
+    ap.add_argument("-v", "--verbose", action="store_true")
+    a = ap.parse_args()
+    if a.relay:
+        a.listen = "0.0.0.0"
+
+    Path(a.log).parent.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s [%(name)s] %(levelname)s %(message)s", "%H:%M:%S")
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if a.verbose else logging.INFO)
+    for h in (logging.StreamHandler(sys.stderr), logging.FileHandler(a.log)):
+        h.setFormatter(fmt)
+        root.addHandler(h)
+
+    br = Bridge(a)
+    threading.Thread(target=br.keep_connected, name="serial", daemon=True).start()
+    srv = ThreadingHTTPServer((a.listen, a.http_port), make_handler(br))
+    srv.daemon_threads = True
+    log.info("bridge listening on http://%s:%d (serial %s)%s", a.listen, a.http_port, a.port or "auto",
+             " — LAN RELAY ON: other machines can reach the Tidbyt; set a device token" if a.relay else "")
+    print(f"bridge ready http://{a.listen}:{a.http_port}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        log.info("bridge stopping")
+    finally:
+        if br.link:
+            br.link.close()
+
+
+if __name__ == "__main__":
+    main()

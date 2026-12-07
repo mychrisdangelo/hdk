@@ -6,6 +6,14 @@ description: Opt a Claude Code install (this machine or another on the LAN) into
 
 The device is self-describing; this skill just follows it. (Phase 2 — check planning.md for status.)
 
+**USB (works today, incl. VPN'd work Macs):** the Tidbyt is plugged into this Mac → start the bridge
+(skill `tidbyt-bridge`), then the Tidbyt is `http://127.0.0.1:8064`. Generate hooks with
+`python3 tools/tb.py hooks --url http://127.0.0.1:8064 --host $(hostname -s)`, show the user the diff, and
+merge them into `~/.claude/settings.json` (or project `.claude/settings.local.json`). For a one-off session
+without touching settings: `claude --settings <file>`. Pairing (steps 3–4 below) is not implemented yet.
+
+**WiFi / other machines (not yet — Phase 2):**
+
 1. **Discover:** `curl -s --max-time 3 http://claude-tidbyt.local/api/v1/health`. If that fails: `dns-sd -B _claude-tidbyt._tcp` (Ctrl-free: run with `timeout 5`), or `python3 tools/tb.py ip` when USB-connected.
 2. **Read the device's instructions:** `curl -s http://<host>/connect.md` and follow them. They are the source of truth if they differ from this file.
 3. **Pair:** `curl -s -XPOST http://<host>/api/v1/pair -d '{"hostname":"'$(hostname -s)'"}'` — tell the user to press ✕ on the controller when the Tidbyt shows `PAIR <HOST>?`. The response contains `token`.

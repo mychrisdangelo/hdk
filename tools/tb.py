@@ -136,7 +136,15 @@ def capture_serial(seconds: float, reset: bool, port: str) -> list[str]:
     LOG_DIR.mkdir(exist_ok=True)
     out = LOG_DIR / f"serial-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     lines: list[str] = []
-    with open_serial(port) as s:
+    try:
+        s = open_serial(port)
+    except Exception as e:  # noqa: BLE001
+        if bridge_up():
+            log.error("%s is held by the USB bridge — device logs are in logs/device.log (tail -f logs/device.log)", port)
+        else:
+            log.error("cannot open %s: %s", port, e)
+        sys.exit(1)
+    with s:
         if reset:
             log.info("rebooting device via RTS (DTR low keeps it out of the bootloader)")
             s.dtr = False
@@ -238,6 +246,9 @@ def cmd_build(a: argparse.Namespace) -> None:
 
 
 def cmd_flash(a: argparse.Namespace) -> None:
+    if bridge_up() and not getattr(a, "project", None):
+        log.warning("the USB bridge (or sim) is serving :8064; if it's the bridge it holds the serial port — "
+                    "stop it first: pkill -f tools/bridge.py (restart after: tb.py bridge)")
     if not list(BACKUP_DIR.glob("*.bin")) and not a.no_backup_check:
         log.error("no stock backup in backups/ — run `tb.py backup` first (or pass --no-backup-check)")
         sys.exit(2)
@@ -336,10 +347,26 @@ def cmd_sim(a: argparse.Namespace) -> None:
     os.chdir(ROOT)
     os.execv(str(sim), args)
 
+BRIDGE = "127.0.0.1:8064"
+
+
+def bridge_up() -> bool:
+    """Is tools/bridge.py (or the simulator) serving on localhost:8064?"""
+    import urllib.request
+    try:
+        urllib.request.urlopen(f"http://{BRIDGE}/api/v1/health", timeout=1.5).read()
+        return True
+    except OSError:
+        return False
+
+
 def try_host(host: str | None) -> str | None:
-    """Explicit --host, else mDNS; None if the device isn't reachable over the network."""
+    """Explicit --host, else the USB bridge on localhost, else mDNS; None if nothing answers over HTTP."""
     if host:
         return host
+    if bridge_up():
+        log.info("using the bridge/sim at %s", BRIDGE)
+        return BRIDGE
     try:
         ip = socket.gethostbyname(MDNS_HOST)
         log.info("mDNS %s -> %s", MDNS_HOST, ip)
@@ -349,22 +376,27 @@ def try_host(host: str | None) -> str | None:
         return None
 
 
-def serial_command(cmd: str, prefix: str, timeout: float = 4.0) -> str:
-    """Send a console command over USB serial (no reboot) and return the first line starting with prefix."""
+def tether_request(method: str, path: str, timeout: float = 15) -> tuple[int, str, bytes]:
+    """One HTTP API request straight over the USB tether (when no bridge holds the port)."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import tether
     port = find_port()
-    with open_serial(port, timeout=0.1) as ser:
-        ser.reset_input_buffer()
-        ser.write(b"\r\n" + cmd.encode() + b"\r\n")
-        log.info("serial> %s", cmd)
-        buf, end = b"", time.time() + timeout
-        while time.time() < end:
-            buf += ser.read(16384)
-            text = ANSI.sub("", buf.decode("utf-8", "replace"))
-            for line in text.splitlines():
-                if line.startswith(prefix) and (line.endswith("=") or line.endswith("}") or len(line) > 8000):
-                    return line
-        log.error("no '%s' reply over serial within %.0fs (is the firmware's console running?)", prefix.strip(), timeout)
+    try:
+        ser = tether.open_port(port)
+    except Exception as e:  # noqa: BLE001
+        log.error("cannot open %s (%s). If the bridge is running, use it: it owns the port.", port, e)
         sys.exit(1)
+    link = tether.Link(ser)
+    try:
+        t0 = time.time()
+        status, ctype, body = link.request(method, path, timeout=timeout)
+        log.info("tether %s %s -> %d %s (%d bytes) in %.0fms", method, path, status, ctype, len(body), (time.time() - t0) * 1000)
+        return status, ctype, body
+    except (TimeoutError, IOError) as e:
+        log.error("tether request failed: %s (is the Claude Tidbyt firmware flashed? `tb.py monitor` to check)", e)
+        sys.exit(1)
+    finally:
+        link.close()
 
 
 def write_png(path: Path, w: int, h: int, rgb: bytes) -> None:
@@ -375,47 +407,6 @@ def write_png(path: Path, w: int, h: int, rgb: bytes) -> None:
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
-
-
-def serial_screen(attempts: int = 4) -> tuple[bytes, int, int]:
-    """Collect the chunked SCR frame; tolerate interleaved log lines; merge chunks across retries."""
-    import base64, binascii
-    chunks: dict[int, bytes] = {}
-    w = h = total = n = 0
-    rx = re.compile(r"SCR (\d+) ([A-Za-z0-9+/=]+)$")
-    for attempt in range(1, attempts + 1):
-        with open_serial(find_port(), timeout=0.1) as ser:
-            ser.reset_input_buffer()
-            ser.write(b"\r\nscreen\r\n")
-            log.info("serial> screen (attempt %d)", attempt)
-            buf, end = b"", time.time() + 5
-            while time.time() < end and b"SCREND" not in buf:
-                buf += ser.read(16384)
-        for line in ANSI.sub("", buf.decode("utf-8", "replace")).splitlines():
-            line = line.strip()
-            if line.startswith("SCRBEGIN "):
-                _, w, h, total, n = line.split()
-                w, h, total, n = int(w), int(h), int(total), int(n)
-                continue
-            m = rx.match(line)
-            if not m or not n:
-                continue
-            idx = int(m.group(1))
-            expect = min(96, total - idx * 96)
-            try:
-                raw = base64.b64decode(m.group(2), validate=True)
-            except binascii.Error:
-                continue
-            if len(raw) == expect:
-                chunks[idx] = raw
-        missing = [i for i in range(n)] if not n else [i for i in range(n) if i not in chunks]
-        log.info("attempt %d: %d/%d chunks valid", attempt, n - len(missing) if n else 0, n)
-        if n and not missing:
-            rgb = b"".join(chunks[i] for i in range(n))
-            log.info("serial frame %dx%d (%d bytes) OK", w, h, len(rgb))
-            return rgb, w, h
-    log.error("could not collect a complete frame over serial after %d attempts", attempts)
-    sys.exit(1)
 
 
 def grab_frame(a: argparse.Namespace) -> tuple[int, int, bytes, str]:
@@ -432,8 +423,10 @@ def grab_frame(a: argparse.Namespace) -> tuple[int, int, bytes, str]:
             return w, h, parts[3], "http"
         except OSError as e:
             log.warning("HTTP screen grab failed (%s); falling back to serial", e)
-    rgb, w, h = serial_screen()
-    return int(w), int(h), rgb, "serial"
+    status, _, data = tether_request("GET", "/api/v1/screen.ppm")
+    parts = data.split(b"\n", 3)
+    w, h = map(int, parts[1].split())
+    return w, h, parts[3], "usb-tether"
 
 
 def save_scaled_png(out: Path, w: int, h: int, rgb: bytes, s: int) -> None:
@@ -482,9 +475,16 @@ def cmd_health(a: argparse.Namespace) -> None:
             return
         except OSError as e:
             log.warning("HTTP health failed (%s); falling back to serial", e)
-    line = serial_command("health", "HEALTH ")
-    log.info("health via serial")
-    print(json.dumps(json.loads(line[len("HEALTH "):]), indent=2))
+    status, _, body = tether_request("GET", "/api/v1/health")
+    log.info("health via usb tether")
+    print(json.dumps(json.loads(body), indent=2))
+
+
+def cmd_bridge(a: argparse.Namespace) -> None:
+    """Run tools/bridge.py in the foreground (extra args pass through)."""
+    args = [sys.executable, str(ROOT / "tools" / "bridge.py")] + a.bridge_args
+    log.info("exec %s", " ".join(args))
+    os.execv(sys.executable, args)
 
 
 STATUS_EVENTS = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SubagentStart", "SubagentStop"]
@@ -549,6 +549,8 @@ def main() -> None:
     hk.add_argument("--url", default="http://127.0.0.1:8064"); hk.add_argument("--host")
     hk.add_argument("--token", action="store_true", help="send X-Tidbyt-Token from $TIDBYT_TOKEN")
     hk.set_defaults(fn=cmd_hooks)
+    br = sub.add_parser("bridge", help="USB tether bridge: http://127.0.0.1:8064 <-> Tidbyt serial")
+    br.add_argument("bridge_args", nargs=argparse.REMAINDER); br.set_defaults(fn=cmd_bridge)
     he = sub.add_parser("health"); he.add_argument("--host"); he.add_argument("--serial", action="store_true")
     he.set_defaults(fn=cmd_health)
     a = p.parse_args()

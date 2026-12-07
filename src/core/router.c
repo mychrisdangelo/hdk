@@ -47,12 +47,12 @@ static void reply_error(fx_list_t* fx, uint32_t id, int status, const char* msg)
 }
 
 static char* health_json(const app_t* app, uint32_t now) {
-  char buf[256];
+  char buf[512];
   snprintf(buf, sizeof(buf),
            "{\"ok\":true,\"name\":\"claude-tidbyt\",\"api\":1,\"transport\":\"%s\",\"uptime_ms\":%u,"
-           "\"sessions\":%d,\"pending\":%d,\"auth\":%s}",
+           "\"sessions\":%d,\"pending\":%d,\"auth\":%s%s%s}",
            app->transport, (unsigned)(now - app->boot_ms), app_session_count(app), app_pending_count(app),
-           app->token[0] ? "true" : "false");
+           app->token[0] ? "true" : "false", app->health_extra[0] ? ",\"device\":" : "", app->health_extra);
   return dup_str(buf);
 }
 
@@ -158,6 +158,10 @@ void router_handle(app_t* app, const http_req_t* req, uint32_t now, fx_list_t* f
   else if (post && !strcmp(req->path, "/hooks/decide")) handle_hook(app, req, true, now, fx);
   else if (post && !strcmp(req->path, "/api/v1/input")) handle_input(app, req, now, fx);
   else if (get && !strcmp(req->path, "/api/v1/state")) reply_json(fx, req->req_id, 200, state_json(app));
+  else if (post && !strcmp(req->path, "/api/v1/reset")) {
+    app_clear(app, fx);
+    reply_json(fx, req->req_id, 200, dup_str("{\"ok\":true}"));
+  }
   else if (get && !strcmp(req->path, "/api/v1/screen.ppm")) handle_screen(app, req, now, fx);
   else reply_error(fx, req->req_id, 404, "not found");
 }

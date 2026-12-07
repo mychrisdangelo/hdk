@@ -214,6 +214,18 @@
 
 <section class="slide">
   <div class="kicker">deep dive · 6</div>
+  <h2>USB tether: same API, through the cable</h2>
+  <table>
+    <tr><td>Why</td><td>The work Mac is on VPN, and the Tidbyt can't join work WiFi. The USB cable is always there</td></tr>
+    <tr><td>Mac</td><td><code>tb.py bridge</code> serves <code>127.0.0.1:8064</code>. Hooks point at it exactly as they would at the device</td></tr>
+    <tr><td>Wire</td><td><code>@TB1 Q/A tag i n crc b64</code> lines share UART0 with the logs. CRC32 means garbled frames are never acted on</td></tr>
+    <tr><td>Never block</td><td>Unplugged or rebooting → <code>{}</code> at once. Claude hangs up → <code>C tag</code> cancels the prompt</td></tr>
+    <tr><td>Proven</td><td>The same contract suite runs against the sim, bridge→pty→sim with log noise, and the real Tidbyt. Real <code>claude -p</code> allowed and denied over USB</td></tr>
+  </table>
+</section>
+
+<section class="slide">
+  <div class="kicker">deep dive · 7</div>
   <h2>Testing pyramid</h2>
   <table>
     <tr><th>layer</th><th>tool</th><th>proves</th></tr>
@@ -226,7 +238,7 @@
 </section>
 
 <section class="slide">
-  <div class="kicker">deep dive · 7</div>
+  <div class="kicker">deep dive · 8</div>
   <h2>Built from this Claude Code session</h2>
   <div class="cols">
 <pre>tidbyt-build    tb.py build
@@ -308,6 +320,12 @@ tidbyt-docs     plan + these docs</pre>
     { q: "How do golden-frame tests also run on real hardware?",
       o: ["A camera photographs the LEDs", "GET /api/v1/screen.ppm returns the framebuffer for the same comparison", "They don't", "Serial port screenshots"],
       a: 1, why: "The same PPM goldens are used on the sim and the device." },
+    { q: "The Tidbyt is on USB and logs are streaming on the same serial line. How does the tether avoid acting on a corrupted request?",
+      o: ["It doesn't need to: USB serial never corrupts data", "Each message travels as whole newline-terminated base64 lines with a CRC32; bad or missing chunks void the message, and hooks fall back to {}", "Logging is turned off while the bridge runs", "The bridge retries every request three times"],
+      a: 1, why: "A log line can only land between frame lines (each is one atomic UART write). The CRC catches anything else, and a voided decision just means the terminal asks instead." },
+    { q: "Claude Code is waiting on a parked permission, and you unplug the Tidbyt. What happens?",
+      o: ["Claude Code hangs until its 300s hook timeout", "The bridge sees the link drop, answers {} at once, and Claude Code shows its normal prompt", "The tool is auto-denied", "The bridge queues it until the Tidbyt returns"],
+      a: 1, why: "Prime directive: never get in the way. Losing the link (or a new HELLO boot id) releases every waiting hook with {}." },
   ];
   const host = document.getElementById("quiz-slides");
   let score = 0, answered = 0;

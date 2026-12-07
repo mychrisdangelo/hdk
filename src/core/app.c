@@ -395,7 +395,8 @@ static void press_prompt(app_t* app, button_t b, uint32_t held, fx_list_t* fx) {
         break;
       }
       p->chosen[p->q_index] = (uint8_t)(1u << p->cursor);
-      /* fallthrough: single-select advances immediately */
+      // single-select advances immediately
+      __attribute__((fallthrough));
     case BTN_SQUARE:
       if (b == BTN_SQUARE && !(q->multi && p->chosen[p->q_index])) break;
       if (++p->q_index >= p->n_questions) finish_question(app, pi, fx);
@@ -431,6 +432,21 @@ void app_on_tick(app_t* app, uint32_t now, fx_list_t* fx) {
   for (int i = 0; i < APP_MAX_PENDING; i++)
     if (app->pending[i].used && time_reached(now, app->pending[i].deadline_ms))
       resolve(app, i, hook_reply_empty(), "device timeout → terminal will ask", fx);
+  update_lightbar(app, fx);
+}
+
+void app_clear(app_t* app, fx_list_t* fx) {
+  int n = 0;
+  for (int si = 0; si < APP_MAX_SESSIONS; si++)
+    if (app->sessions[si].used) {
+      remove_session(app, si, fx);  // answers that session's prompts with {}
+      n++;
+    }
+  for (int i = 0; i < APP_MAX_PENDING; i++)  // orphans (shouldn't exist, but never leave a hook hanging)
+    if (app->pending[i].used) resolve(app, i, hook_reply_empty(), "cleared", fx);
+  app->view = VIEW_HOME;
+  app->focus_session = app->focus_pending = -1;
+  LOG_I(TAG, "cleared %d session(s)", n);
   update_lightbar(app, fx);
 }
 

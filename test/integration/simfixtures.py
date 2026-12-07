@@ -1,7 +1,9 @@
 """Integration fixtures: build the simulator once, start a fresh instance per test on a free port."""
 import json
 import socket
+import os
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -28,9 +30,13 @@ def free_port() -> int:
     return port
 
 
+DEVICE_URL = os.environ.get("TIDBYT_URL")  # e.g. http://127.0.0.1:8064 (bridge) → also run against the real Tidbyt
+
+
 class Sim:
-    def __init__(self, port: int, token: str | None, proc: subprocess.Popen):
-        self.base, self.token, self.proc = f"http://127.0.0.1:{port}", token, proc
+    def __init__(self, port: int | str, token: str | None, proc: subprocess.Popen | None):
+        self.base = port if isinstance(port, str) else f"http://127.0.0.1:{port}"
+        self.token, self.proc = token, proc
 
     def request(self, method: str, path: str, body: bytes | None = None, host: str | None = None,
                 token: str | None = "default", timeout: float = 10) -> tuple[int, bytes]:
@@ -70,23 +76,77 @@ class Sim:
         raise AssertionError(f"expected {n} pending, have {self.state()['pending']}")
 
 
-@pytest.fixture
+def _wait_line(proc, prefix: str, timeout: float = 10) -> str:
+    end = time.time() + timeout
+    while time.time() < end:
+        line = proc.stdout.readline()
+        if line.startswith(prefix):
+            return line.strip()
+        if not line and proc.poll() is not None:
+            break
+    raise AssertionError(f"process never printed {prefix!r}")
+
+
+@pytest.fixture(params=["direct", "tether"] + (["device"] if DEVICE_URL else []))
 def sim(request):
+    """The simulator reached directly over HTTP, and through tools/bridge.py over the USB tether protocol
+    (pty) with fake device logs interleaved — the same path a real Tidbyt on USB takes."""
     marker = request.node.get_closest_marker("sim_args")
     extra = list(marker.args) if marker else []
-    token = None
-    if "--token" in extra:
-        token = extra[extra.index("--token") + 1]
+    token = extra[extra.index("--token") + 1] if "--token" in extra else None
+    if request.param == "device":
+        if extra:
+            pytest.skip(f"needs simulator flags {extra}")
+        s = Sim(DEVICE_URL.rstrip("/"), os.environ.get("TIDBYT_TOKEN"), None)
+        status, _ = s.request("POST", "/api/v1/reset", b"")
+        assert status == 200, f"device at {DEVICE_URL} not reachable / no reset ({status})"
+        s.tethered = True
+        yield s
+        s.request("POST", "/api/v1/reset", b"")
+        return
+    name = request.node.name.replace("[", "-").replace("]", "")
+    (ROOT / "logs").mkdir(exist_ok=True)
+    log = open(ROOT / "logs" / f"sim-test-{name}.log", "w")
     port = free_port()
-    log = open(ROOT / "logs" / f"sim-test-{request.node.name}.log", "w")
-    proc = subprocess.Popen([str(SIM), "--port", str(port), *extra], cwd=ROOT, stdout=subprocess.PIPE,
-                            stderr=log, text=True)
-    assert proc.stdout.readline().startswith("sim ready"), "simulator did not start"
-    s = Sim(port, token, proc)
-    yield s
-    proc.terminate()
-    proc.wait(timeout=5)
-    log.close()
+    tethered = request.param == "tether"
+    procs = []
+    args = [str(SIM), "--port", str(port), *extra] + (["--tether", "--tether-noise"] if tethered else [])
+    simp = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True)
+    procs.append(simp)
+    base_port = port
+    try:
+        if tethered:
+            pty = _wait_line(simp, "tether pty ").split()[-1]
+        _wait_line(simp, "sim ready")
+        if tethered:
+            base_port = free_port()
+            br = subprocess.Popen([sys.executable, str(ROOT / "tools" / "bridge.py"), "--port", pty, "--http-port", str(base_port),
+                                   "--log", str(ROOT / "logs" / f"bridge-test-{name}.log"), "--device-log", ""],
+                                  cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True)
+            procs.append(br)
+            _wait_line(br, "bridge ready")
+            end = time.time() + 10
+            while time.time() < end:
+                try:
+                    h = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{base_port}/bridge/health", timeout=2).read())
+                    if h["device"] and h["device_hello"]:
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.05)
+            else:
+                raise AssertionError("bridge never saw the simulator's HELLO")
+        s = Sim(base_port, token, simp)
+        s.tethered = tethered
+        yield s
+    finally:
+        for pr in reversed(procs):
+            pr.terminate()
+            try:
+                pr.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pr.kill()
+        log.close()
 
 
 def pytest_configure(config):

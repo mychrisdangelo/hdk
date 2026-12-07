@@ -60,6 +60,7 @@ typedef struct {
   char token[48];      // required X-Tidbyt-Token when non-empty
   char transport[12];  // "sim" | "wifi" | "usb"
   uint32_t lightbar;   // last lightbar colour sent (0xRRGGBB), to avoid resending
+  char health_extra[256];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
 } app_t;
 
 typedef enum { FX_REPLY, FX_PAD } fx_kind_t;
@@ -92,6 +93,9 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now_ms, fx_lis
 void app_on_tick(app_t* app, uint32_t now_ms, fx_list_t* fx);
 // The HTTP client behind a parked request went away (e.g. answered in the terminal).
 void app_on_request_closed(app_t* app, uint32_t req_id, uint32_t now_ms, fx_list_t* fx);
+
+// Forget every session; parked prompts are answered {} (the terminal asks instead). POST /api/v1/reset.
+void app_clear(app_t* app, fx_list_t* fx);
 
 void app_render(const app_t* app, fb_t* fb, uint32_t now_ms);
 int app_session_count(const app_t* app);
