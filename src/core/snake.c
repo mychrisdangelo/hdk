@@ -77,6 +77,17 @@ bool snake_press(snake_t* g, button_t b, uint32_t now) {
     }
     return true;
   }
+  if (b == BTN_OPTIONS) {  // OPTIONS / START (+ on a Switch pad) = pause / resume, like any console game
+    if (g->state == SNAKE_PLAYING) {
+      g->state = SNAKE_PAUSED;
+      LOG_I(TAG, "paused by OPTIONS (score %d)", g->score);
+    } else if (g->state == SNAKE_PAUSED) {
+      g->state = SNAKE_PLAYING;
+      g->next_step = now;
+      LOG_I(TAG, "resumed by OPTIONS");
+    }
+    return true;
+  }
   if (b == BTN_CROSS) {
     if (g->state == SNAKE_DEAD) {
       if ((int32_t)(now - g->died_at) < 600) return true;  // don't restart from a panicked mash

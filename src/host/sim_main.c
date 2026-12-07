@@ -12,7 +12,7 @@
 // --tether-noise interleaves fake ESP-IDF log lines, to prove the framing survives the device's logs.
 //
 // --term draws the 64x32 screen in this terminal (half-block truecolor) and reads the keyboard as the
-// controller: arrows=d-pad  x/space/enter=✕  o=○  t=△  s=□  q/e=L1/R1  a=R2+✕ (always)  p=PS.
+// controller: arrows=d-pad  x/space/enter=✕  o=○  t=△  s=□  q/e=L1/R1  a=R2+✕ (always)  p=PS  m=OPTIONS.
 // Without --term it runs headless (logs to stderr) and is driven via HTTP (/api/v1/input).
 //
 // --pad KIND pretends a controller of that kind is connected (dualsense, dualshock4, switch_pro, joycon, other):
@@ -548,7 +548,7 @@ static void draw_term(uint32_t t) {
     o += (size_t)snprintf(out + o, sizeof(out) - o, "\x1b[0m\r\n");
   }
   o += (size_t)snprintf(out + o, sizeof(out) - o,
-                        "\x1b[0m\x1b[2m arrows  x=✕ o=○ t=△ s=□  q/e=L1/R1  a=R2+✕  p=PS c=Create  k=pad  ^C quit  "
+                        "\x1b[0m\x1b[2m arrows  x=✕ o=○ t=△ s=□  q/e=L1/R1  a=R2+✕  p=PS c=Create m=Options  k=pad  ^C quit  "
                         "| %d sessions %d waiting \x1b[0m\x1b[K",
                         app_session_count(&app), app_pending_count(&app));
   write_all(STDOUT_FILENO, out, o);
@@ -573,6 +573,7 @@ static void on_key(void) {
       case 'a': b = BTN_CROSS; held = BTN_R2; break;
       case 'p': b = BTN_PS; break;
       case 'c': b = BTN_CREATE; break;
+      case 'm': b = BTN_OPTIONS; break;  // OPTIONS / START: pauses the games
       case 'k':  // next controller kind (labels + mapping)
         sim_set_pad((pad_kind_t)((app.pad.kind + 1) % PAD_KIND_COUNT));
         return;
