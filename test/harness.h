@@ -117,6 +117,13 @@ static inline void render_golden(const char* name) {
   golden_check(&fb, name);
 }
 
+// …or at a chosen time (a game-over box that waits out a guard, say).
+static inline void render_golden_at(const char* name, uint32_t at) {
+  fb_t fb;
+  app_render(&app, &fb, at);
+  golden_check(&fb, name);
+}
+
 static inline int session_by_id(const char* id) {
   for (int i = 0; i < APP_MAX_SESSIONS; i++)
     if (app.sessions[i].used && !strcmp(app.sessions[i].id, id)) return i;
