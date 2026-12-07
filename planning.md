@@ -20,7 +20,24 @@ Implications:
 
 ## 0b. Your requests (running catalogue — newest last; tick when done)
 
-Every ask from the conversation lands here so nothing gets lost. Status: ✅ done · 🔨 in progress · 💬 proposed, waiting for your go · 📌 later.
+Every ask from the conversation lands here so nothing gets lost. Status: ✅ done · 🔨 in progress · 💬 proposed, waiting for your go · 📌 later · ❌ dropped · 💤 parked.
+
+### Open now (reconciled with the code + git log, 2026-12-06)
+
+What is genuinely left. Everything else in this section is done, dropped or parked.
+
+1. **Hardware checks (need your hands):** a DualSense press answering a real prompt end to end; Switch Pro + one Joy-Con (pair, Home = one press, A/B feel, layout survives reboot, player LEDs, reconnect); WiFi + BT together under load (`pad_hz` / max gap while hooks stream, HTTP RTT); the frame-pacer gains measured on the device (`frames_*`, `flip_us_max`); `AskUserQuestion` with a real interactive Claude session.
+2. **WiFi day-2:** Forget WiFi in the menu, captive-portal pop-up, reconnect UI, a stable setup password per unit, a real join from a phone over the setup network, heap watch over hours.
+3. **Two Tidbyts on one LAN:** unit 2 is flashed and running this build (panel order `brg`), but both still answer as `claude-tidbyt.local`: each unit needs its own name. (Unit identity / WiFi modes are being worked on in parallel: not done.)
+4. **Interactive session screen** (watchOS model: underline → ✕ opens a screen → ○ back): mode picker from the footer, background-shell list, a details screen for the full command; prompt + question screens in the same terminal style.
+5. **One controller per Claude session** (several pads paired, each bound to a session: lightbar, presses, rumble).
+6. **Flash over WiFi (OTA)** with rollback, then the supervisor partition (§4d).
+7. **Token count + thinking/effort** on the spinner line (not in hooks; needs the transcript).
+8. **Memory & performance budget:** heap floor checked by device tests, firmware-size line in `tb.py build`, stack high-water marks (shell stack has only ~2.3 KB of 10 KB free), frame-time budget.
+9. **Production hardening:** `/api/v1/input` off in production builds; computer tokens stored hashed (today: plain in NVS); TLS pinning later.
+10. Smaller: QR code on the network screen; animations / idle screensaver; bridge `--relay` for other computers at work; check whether the terminal also shows its prompt while the Tidbyt holds one; arm64 `cmake` for PlatformIO; CI running `native` + `sim`; Switch 2 pads (blocked: no Bluepad32 support).
+
+Being changed right now by other agents (don't treat as done): hooks (+ terminal-like DONE · NEXT? via asyncRewake), unit identity / WiFi modes + the one-page setup/teardown home page, test infrastructure. DUSTRUN (racing game) is merged.
 
 **Controller & navigation**
 - ✅ Prompt buttons get a focus underline; ←/→ move it, ✕ presses it (permission prompt). 📌 Same focus model on every screen.
@@ -31,15 +48,20 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - ✅ Switch mode from a prompt: Claude Code already offers it (setMode acceptEdits on file writes) → the button says EDITS. Verified with real Claude: the next edit doesn't ask.
 - ✅ Less dense lines 2–3 (user): Claude Code already sends a short summary for Bash (`tool_input.description`, e.g. "Run unit tests"). Session screen shows it; permission prompt shows it on line 2 and the real command on line 3 (machine moves into the header). 📌 Later: details screen (✕ on the line → full command/prompt), summaries for other tools.
 - ✅ Choose the spinner word: `/tidbyt-focus tests` names what a session is working on (replaces WHIRRING etc.), readable from across the room.
-- 📌 Pairing UX on screen for new controllers.
+- ✅ Pairing UX on screen for new controllers: the PAIR CONTROLLER app (searches only while open, △ △ forgets all) + the power-on PAIR? window with a 30 s countdown (only shown on a unit that never paired).
+- ✅ **Left stick navigates like the d-pad** on every controller (a sideways Joy-Con has no d-pad): dominant axis, dead zone + hysteresis, one press per flick (`padmap_stick_dirs`).
 - 💤 (parked by user 2026-12-06, not for a while) One DualSense, several Tidbyts: a DualSense remembers only one paired host, so one Tidbyt holds the controller and relays presses to the others over WiFi. Home menu → DEVICES → pick a Tidbyt; hold PS to come back. Tidbyts pair with each other with the same on-screen code (§4b). Not for a while; would need WiFi + pairing first.
-- ✏️ Security model: pair a computer by typing the code shown on the Tidbyt into the Claude session → per-machine token (pencilled in §4b).
+- ✅ Security model: per-computer tokens (§4b). Built as **controller-approved pairing**: the computer asks, the Tidbyt shows CONNECT <NAME>? CODE nnnn, ✕ approves (you check the code matches instead of typing it). PS → COMPUTERS or the Admin page removes one.
+- ✅ **Browser home page** at `http://claude-tidbyt.local/` (user): Home · Claude · Admin, styled like the presentation, live LED mirror once the browser is connected (a real example frame before).
+- ✅ **Pair the browser + YES/NO from the page**: the browser pairs exactly like a computer (✕ on the controller), then lists live sessions and answers yes/no prompts (`POST /api/v1/answer`); a 401 drops the stored token.
+- ✅ **Admin: one Terminal line** to add a computer (`curl -s …/connect.py | python3 - --url … --yes`) and one to remove it (`… --remove --yes`): removing strips every Tidbyt hook on that computer **and removes the computer from the Tidbyt's list** (`POST /api/v1/computers/forget {"self":true}`). "Paste into Claude Code" (`/connect.md`) kept as the alternative.
 - 📌 Interactive session screen (user, 2026-12-06): arrow around the Claude Code screen and select things on it, like the terminal. E.g. focus **⏵⏵ AUTO** → ✕ cycles the mode; focus **N SHELLS** → ✕ lists what the background shells are running. Design notes:
   - Mode: hooks can't push a change at any time; Claude Code takes `setMode` only inside a hook answer (PermissionRequest allow → `updatedPermissions`). So a picked mode is **queued** and applied with that session's next permission answer ("AUTO → EDITS at next prompt"), unless another channel turns up (check PreToolUse output fields).
   - Shells: keep the Stop payload's `background_tasks` entries (not just the count) and list them; live output isn't in any hook, so v1 = what's running, not its output.
   - **UX model (user): like watchOS.** The screen is too small for many things at once, so: an **underline** sits under whatever is selectable (same as the permission buttons); arrows move it; ✕ **opens a new screen** about that thing (mode picker, shell list, full command, session details); ○ always **backs out** one level. One thing per screen, depth instead of density. Same model on every screen.
+  - Partly there (2026-12-06): the PS menu stack gives each session a submenu with **MODE** (queued, rides on the next YES) and **WORD**. Still open: selecting things *on the session screen itself*, the shell list, the details screen.
 - ✏️ Flash over WiFi with a supervisor that can't be wiped: A/B slots + rollback + tiny recovery app (§4d).
-🔨✏️ WiFi password from a web page: Tidbyt shows its own setup network + password + address in big text; you join and type your WiFi password there (pencilled in §4c). **Built 2026-12-06** (core + sim + device): setup network `CLAUDE-TIDBYT-XXXX`, page at 192.168.4.1, join → saved to NVS only if it works, setup closes. Device boots into it when no WiFi is known. 📌 Still: verify a real join from a phone; captive-portal pop-up; **Forget WiFi**; stable setup password per device (it's new each boot).
+- 🔨 WiFi password from a web page: Tidbyt shows its own setup network + password + address in big text; you join and type your WiFi password there (pencilled in §4c). **Built 2026-12-06** (core + sim + device): setup network `CLAUDE-TIDBYT-XXXX`, page at 192.168.4.1, join → saved to NVS only if it works, setup closes. Device boots into it when no WiFi is known. Today's working path is `tb.py wifi` over USB (§4a); the phone hand-off is parked (BT starves it). 📌 Still: verify a real join from a phone; captive-portal pop-up; **Forget WiFi**; stable setup password per device (it's new each boot).
 
 **Look & feel**
 - ✅ Look like Claude Code: spinner line "✽ WORD 1M41S", "⏺ TOOL detail", footer "⏵⏵ AUTO · 1 SHELL".
@@ -49,7 +71,7 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
 - ✅ LANDER in the PS menu (generic moon-lander genre, own look), right under SNAKE: hold ✕/↑ to burn, ←/→ or the left stick to tilt 15°, OPTIONS pauses, ○ back (pauses). Land soft (≤5 px/s down, ≤3 sideways, ≤15°) with both feet on a pad; narrower pad = bigger multiplier; 3 ships; each level less fuel, narrower pads, wind from level 3. `core/lander.c`, `test/test_lander`.
 - ✅ DUSTRUN in the PS menu (original pseudo-3D night-desert racer, own name/track/look), right under LANDER: hold ✕ / R2 / ↑ to drive, □ / L2 / ↓ to brake, ←/→ or the left stick to steer (stick + triggers analog), OPTIONS pauses, ○ back (pauses). 3 lights, 3 laps against a clock (24 s, +15 s at the mid-lap checkpoint, +17 s per lap line); curves push you wide ∝ speed², the sand caps you at ⅓ speed, cars / cactus / posts bump you. Best lap + best race kept for the session. Track = a 17-section const table in flash; state 228 B. `core/dustrun.c`, `test/test_dustrun`.
 - ✅ OPTIONS (START / + on Switch) pauses / resumes SNAKE (user: "when I click the start button it needs to pause snake"); a game also pauses when a prompt or PS takes the screen. Sim keyboard: `m` = OPTIONS.
-- 📌 **Memory & performance budget** (user asked 2026-12-06 "are we careless?"). Internal RAM is the scarce thing (WiFi + BT + display DMA share ~190KB; PSRAM has 4MB free). Measured: free internal after BT went 15KB → 33KB by moving app state + framebuffer to PSRAM and trimming WiFi buffers. To do: a `heap_min_internal` floor checked by the device tests (fail under ~20KB), firmware-size line in `tb.py build` (now 0.8MB of a 3.9MB slot), stack high-water marks per task in health, frame time budget for the renderer.
+- 🔨 **Memory & performance budget** (user asked 2026-12-06 "are we careless?"). Internal RAM is the scarce thing (WiFi + BT + display DMA share ~190KB; PSRAM has 4MB free). Measured: free internal after BT went 15KB → 33KB by moving app state + framebuffer to PSRAM and trimming WiFi buffers. To do: a `heap_min_internal` floor checked by the device tests (fail under ~20KB), firmware-size line in `tb.py build` (now 0.8MB of a 3.9MB slot), stack high-water marks per task in health, frame time budget for the renderer. Done since: big core buffers static in PSRAM (`CORE_PSRAM_BSS`), hook path ~3 KB lighter, menu row lists off the shell stack, `stack_free_shell` + frame timings in health.
 - ✅ **Pairing is an app** (user, 2026-12-06): PAIR CONTROLLER in the menu searches only while open (○ = done). Otherwise no searching — a paired controller reconnects with PS, and the radio (shared with WiFi) stays free. A unit that has never paired searches at boot so you're never locked out. WiFi setup always silences the search.
 - 🔨 **Other controllers** (user: "eventually a Switch 2 controller"): **built, waiting for a hardware test with a real Switch pad.** Switch Pro / Joy-Con pair through PAIR CONTROLLER ("SWITCH PRO / JOY-CON: HOLD SYNC BUTTON"); the vendored Bluepad32 4.2.0 always compiles its Switch parser (no Kconfig switch needed). Design:
   - Bluepad32 reports face buttons **by position** for every brand (Nintendo B/A/Y/X arrive as bottom/right/left/top = our ✕/○/□/△ bits). `pad_state_t.kind` says which controller (DualSense, DualShock 4, Switch Pro, Joy-Con, other); presses carry their kind into the core.
@@ -58,23 +80,27 @@ Every ask from the conversation lands here so nothing gets lost. Status: ✅ don
   - **CONTROLLER SETTINGS** app (last menu row): name + kind, ←/→ or △ flips the layout, saved per kind in NVS (`ctpad/lay_<kind>`) via `FX_PAD_LAYOUT`. `/api/v1/state` reports `controller{kind,layout,confirm,back,menu}`; API presses stay roles. Sim: `--pad switch_pro` (keyboard = that pad by position; `k` cycles in `--term`).
   - No lightbar (Switch): the lightbar colour becomes a player-LED pattern (needs you = 4, working = 2, done = 3, idle = 1); Switch rumble works through the same call; no rumble motor = skipped.
   - Limits: one Joy-Con at a time, sideways (Bluepad32 doesn't merge a pair). **Switch 2** controllers: **not supported** by the vendored Bluepad32 4.2.0 (no parser, no PIDs; they use BLE + a new protocol) — revisit when upstream adds them.
+  - Left stick = d-pad on every pad (2026-12-06), so a sideways Joy-Con can navigate.
   - Hardware to-do: pair a Pro Controller + a Joy-Con; check Home gives one press (Bluepad32 auto-releases it), A/B feel right, the setting survives a reboot, player LEDs follow the session, reconnect by pressing a button.
 - 💡 **One controller per Claude session** (user, 2026-12-06: "COOL!"): several controllers paired at once, each one bound to a session — its lightbar takes that session's colour, its presses answer that session's prompts, rumble only on its session's events. Two people on the couch, or one controller per machine. Needs: Bluepad32 multi-device (it supports up to 4), a per-controller "owner session" in the app, a bind gesture (hold PS on a session screen = "this controller is this session's"), the Home/menu showing which controller owns what. Radio budget: each extra controller costs BT airtime — measure with WiFi on. Hooks in place (2026-12-06): presses already carry their controller kind (`app_on_pad_press(kind, …)`), layouts are per kind. Still needed: pad.c tracking up to `CONFIG_BLUEPAD32_MAX_DEVICES` (now 2; it ignores the second), a controller slot on each press + per-slot `pad_state_t`, `session.owner_slot`, feedback effects addressed to a slot (lightbar/LEDs/rumble), and the bind gesture.
-- 📌 **Second Tidbyt on WiFi** (factory-2 unit): flash this build, set up its WiFi from the page, two Tidbyts on one LAN (mDNS names must differ: `claude-tidbyt-XXXX.local`).
+- 🔨 **Second Tidbyt on WiFi** (factory-2 unit, MAC 24:4c:ab:e2:23:74): ✅ flashed with this build (backup first); ✅ its panel wires colours differently, fixed per unit with `tb.py display --order brg` (see Look & feel). 📌 Still: two Tidbyts on one LAN need different mDNS names (`claude-tidbyt-XXXX.local`) — unit identity is being worked on in parallel.
 - 📌 **WiFi day-2**: Forget WiFi in the menu, captive portal, reconnect UI, WiFi + BT stress (pad_hz while hooks stream), heap watch over hours.
 - 📌 Prompt + question screens in the same terminal style.
+- ✅ **Per-unit panel colour order** (user: "orange shows purple" on unit 2): `POST /api/v1/display {order}` (USB trusted / token), any of `rgb rbg grb gbr brg bgr`, saved in NVS `ctdisp/order`, applied at boot; `python3 tools/tb.py display --order brg` over the cable. Unit 2 = `brg`.
 - 📌 Token count like the spinner's "↓ 9.6k tokens" (not in hooks; bridge could read the transcript for sessions on this Mac) and "thinking"/effort.
 
 **Connecting**
 - ✅ USB tether (works behind VPN), bridge, `tb.py connect / disconnect / where`.
 - ❌ Bridge starts at login (launchd): dropped by rule, no software installed on the Mac. Instead: device WiFi so it's a network service.
-- 🔨 Device WiFi + mDNS (`claude-tidbyt.local`), token-gated, `tb.py connect --url http://claude-tidbyt.local`: built and tested on the simulator; first device run waits for `.env`. Next: on-screen pairing (§4b).
+- ✅ Device WiFi + mDNS (`claude-tidbyt.local`), token-gated: running on the device (WiFi from `tb.py wifi`; `.local` answers in 0.2 s since the IPv6 link-local fix), real Claude Code e2e over WiFi. On-screen pairing done (§4b).
+- ✅ **Connect in one line, disconnect in one line** (`/connect.py`, served by the Tidbyt, standard-library Python): pair (✕ on the controller) → silent `curl … || true` hooks into `~/.claude/settings.json` (or `--scope local`), no duplicates on re-run, token never printed; `--remove --yes` strips every Tidbyt hook on the computer and removes it from the Tidbyt. `tb.py connect / disconnect / where` stay as the repo's dev path.
 - 📌 Other computers at work: bridge `--relay` on the LAN (with a token).
 - 📌 Verify: does the terminal show its own prompt while the Tidbyt is holding one?
 
 **Platform ideas**
-- 💬 MCP server on the bridge so Claude can build new Tidbyt experiences live (declarative scenes in JSON/YAML + widgets + button events; logic stays on the Mac; Claude can screenshot what it built). Optional later: Lua/Berry scripting on device, Pixlet-style WebP widget.
-- 📌 App suite: Diagnostics (controller ✅), original Arcade games (no recreations of existing games/ROMs).
+- ❌ **MCP server: removed 2026-12-06** (hooks do everything the product needs; `/mcp`, `core/mcp.c`, `tb.py --mcp` are gone; connect/disconnect delete a leftover `tidbyt` MCP entry). The idea below stays as history.
+- 💤 (was 💬) MCP server on the bridge so Claude can build new Tidbyt experiences live (declarative scenes in JSON/YAML + widgets + button events; logic stays on the Mac; Claude can screenshot what it built). Optional later: Lua/Berry scripting on device, Pixlet-style WebP widget.
+- 🔨 App suite: Diagnostics (controller ✅), original Arcade games (no recreations of existing games/ROMs): SNAKE ✅, LANDER ✅; apps are a registry (`core/apps/registry.c`), one file each.
 - ✅ HOME menu = sessions + apps only; each session's actions (OPEN · STOP · MODE · WORD) in its own submenu; menus nest, ✕ in / ○ out (user, 2026-12-06).
 - 📌 F1 standalone LAN, F2 progress streaming via hooks (see 6b).
 
@@ -140,7 +166,7 @@ Logging: every module logs with its own tag (`main wifi http hooks app ui bt`), 
 ```
  Claude Code (any Mac on LAN)              Tidbyt (ESP32)                         DualSense
  ───────────────────────────               ───────────────────────────────        ─────────
- hooks: type=http ── POST /hooks ───────▶  http (esp_http_server, async)          BT Classic
+ hooks: curl cmd ── POST /hooks ────────▶  http (esp_http_server, async)          BT Classic
    X-Tidbyt-Token                            │ event                              │
  ◀── 200 {decision…} (held until press) ──   ▼                                    ▼
                                            app task (single owner of state) ◀── gamepad (Bluepad32)
@@ -152,25 +178,26 @@ Logging: every module logs with its own tag (`main wifi http hooks app ui bt`), 
 
 - **One app task owns all state.** HTTP, BT and timers post messages to a FreeRTOS queue; nothing else touches state → no locks in core.
 - **Long-poll decisions:** a blocking hook (`PermissionRequest`, `PreToolUse:AskUserQuestion`, opt-in `Stop`) is *parked* (ESP-IDF `httpd_req_async_handler_begin`) and answered when a button is pressed or after a device-side timeout (→ empty 200 → terminal takes over).
-- **Discovery:** mDNS `claude-tidbyt.local`, IP on the Network screen (+ QR), IP in the serial log (`tb.py ip`).
-- **Zero-setup opt-in (self-describing device):** the Tidbyt serves its own setup.
+- **Discovery:** mDNS `claude-tidbyt.local`, IP on the Network screen (QR still 📌), IP in the serial log (`tb.py ip`).
+- **Zero-setup opt-in (self-describing device)** — ✅ built: the Tidbyt serves its own setup.
   1. *Discover* — mDNS host `claude-tidbyt.local` + service `_claude-tidbyt._tcp` (resolves natively on macOS, nothing to install).
-  2. *Ask* — in any Claude Code: "connect to my Tidbyt" → Claude `curl`s `http://claude-tidbyt.local/connect.md`: instructions + a ready hooks block with the device's own URL filled in.
-  3. *Pair with the code on the screen* — see **§4b Security model**: the Tidbyt shows a short code, you tell Claude the code, Claude trades it for a per-machine token. Revoke per machine from the menu.
-  4. *Install* — Claude shows the diff and merges the `http` hooks (token as a header) into `~/.claude/settings.json`.
-  The repo's `tidbyt-connect` skill is a convenience wrapper; `/connect.md` on the device is the source of truth, so machines that never cloned this repo can join.
+  2. *Ask* — either paste "connect to my Tidbyt" into any Claude Code (Claude `curl`s `/connect.md`: short instructions written for Claude), or paste the Admin page's one Terminal line. Both end in the same script: `curl -s http://claude-tidbyt.local/connect.py | python3 - --url http://claude-tidbyt.local --yes`.
+  3. *Approve on the controller* — see **§4b**: `connect.py` POSTs `/api/v1/pair {name}`, prints `CODE nnnn`; the Tidbyt shows CONNECT <NAME>? CODE nnnn; ✕ approves, the script polls `/api/v1/pair/<id>` and gets this computer's own token once.
+  4. *Install* — the script writes silent `curl -sf … || true` command hooks (token as a header, never printed) into `~/.claude/settings.json` (or `--scope local`), backing up first. Running sessions type `/hooks` once.
+  Disconnect: `… | python3 - --remove --yes` strips every Tidbyt hook on the computer and removes the computer from the Tidbyt. (`/api/v1/hooks.json` from the first draft was never needed: the script builds the block.) The repo's `tidbyt-connect` skill / `tb.py connect` are the dev path; `/connect.py` on the device is the source of truth, so machines that never cloned this repo can join.
 
 ### 4a. System model — the Tidbyt is a small OS with apps (user, 2026-12-06)
 
 One picture everything else hangs off; new features say which part they are.
 
 - **Apps** — one on screen at a time, PS opens the menu, ○ backs out:
-  Claude (any number of **sessions**, each a Claude Code session on some machine), Snake, Controller test,
-  Pair controller, WiFi setup (parked, see below).
+  Claude (any number of **sessions**, each a Claude Code session on some machine), Controller test,
+  Pair controller, Snake, Lander, Computers, Network, Controller settings, WiFi setup (no menu row; parked, see below).
+  The menu is a stack: HOME = sessions + apps; ✕ on a session → OPEN · STOP CLAUDE · MODE · WORD.
 - **Services** — always running, apps use them, none of them is an app:
   - **Connectivity**: the USB tether (bridge on the Mac, trusted) and/or **WiFi** on the saved network. Same HTTP API on both.
-  - **Web server**: the API, plus a **status page** in the browser showing what the device is doing (registered sessions, current app, links). 📌 page to build.
-  - **Storage** (NVS on the ESP32's flash): WiFi network, setup password, "a controller has paired", later per-machine tokens.
+  - **Web server**: the API, plus ✅ the **browser home** at `/` (Home · Claude · Admin; built from `web/` into `core/web_assets.c` by `tools/gen_web.py`) and the older server-built `/status`.
+  - **Storage** (NVS on the ESP32's flash): WiFi network, setup password, "a controller has paired", computers + their tokens (`ctauth`), face layout per controller kind (`ctpad`), panel colour order (`ctdisp`).
   - **Controllers** (Bluetooth): paired ones reconnect with PS; searching only inside Pair controller.
 - **The radio is one resource** (BT and WiFi share it on the ESP32). One owner rule in one place — not "don't do X while Y" spread around:
   normal = WiFi station + paired controllers; **power-on 30 s window** / Pair controller / never-paired = + BT search;
@@ -182,7 +209,15 @@ One picture everything else hangs off; new features say which part they are.
   Later: the phone hand-off over the setup network (§4c) — **parked**: phones can't reliably see/join it next to a streaming
   DualSense (shared radio; pausing BT for setup is built but unproven).
 
- (pencilled in 2026-12-06 — not built yet)
+### 4b. Security model (pencilled in 2026-12-06 — ✅ built the same day as controller-approved pairing)
+
+**As built** (`core/pairing.c`, `core/auth.c`): the computer asks (`POST /api/v1/pair {name}` → `202 {pair_id, code}`),
+the Tidbyt shows **CONNECT <NAME>? CODE nnnn** over everything, ✕ approves / ○ refuses (10 s cooldown), 60 s expiry;
+`GET /api/v1/pair/<id>` hands the computer its own 32-hex token **once**. Max 8 computers in NVS (oldest replaced).
+PS → COMPUTERS or the Admin page removes one; `connect.py --remove` removes itself. Browsers pair the same way.
+Differences from the pencilled plan below: you *compare* a 4-digit code and press ✕ instead of typing a 6-character code
+into Claude; tokens are stored plain in NVS (hashing 📌); `/api/v1/input` is token-gated but not yet off in production (📌).
+The flashed developer token still works for the repo's tools. The original design, kept for history:
 
 **Idea (user):** a machine connects by proving it can see the physical Tidbyt. The Tidbyt shows a code;
 you give that code to the Claude session that wants to connect. Like Bluetooth/TV pairing.
@@ -226,7 +261,7 @@ access already beats everything); the dev bridge on 127.0.0.1 needs no token.
 | Lost/sold Tidbyt | forget-all at boot; tokens stored hashed | — |
 The Tidbyt never runs anything it receives: it only displays and answers allow/deny/choose.
 
-### 4c. WiFi setup from a web page (pencilled in 2026-12-06 — not built yet)
+### 4c. WiFi setup from a web page (pencilled in 2026-12-06 — built on core + sim + device, phone hand-off parked; see §4a)
 
 **Idea (user):** give the Tidbyt its WiFi password from a web page on your computer, not `.env`.
 - No saved WiFi, or it can't join for a while → **setup mode**: the Tidbyt runs its own WPA2 network
@@ -276,20 +311,21 @@ installed on the Mac.
 **Order:** (a) OTA into app0/app1 with rollback from our current app (no layout change); (b) the supervisor
 `factory` partition (one USB flash to repartition, then never USB again).
 
-### HTTP API v1 (draft)
+### HTTP API v1 (as built — full table with auth in docs/architecture.html "HTTP API")
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/hooks` | All Claude Code hook events (routes on `hook_event_name`). May be held open. |
-| GET | `/api/v1/health` | `{ok, version, uptime_s, heap, sessions, controller}` |
-| GET | `/api/v1/state` | Sessions, pending requests, focused view (debug/tests) |
-| GET | `/api/v1/screen.ppm` | Raw 64×32 framebuffer (golden tests on device; PNG in sim) |
-| POST | `/api/v1/input` | Inject a button (tests, sim keyboard) |
-| GET | `/connect.md` | Self-describing setup instructions for Claude Code (no auth) |
-| GET | `/api/v1/hooks.json` | Hooks block for `settings.json`, URL pre-filled (no auth) |
-| POST | `/api/v1/pair/start` | `{hostname}` → screen shows a one-time code (no auth; rate-limited) → `{pair_id, expires_s}` |
-| POST | `/api/v1/pair/finish` | `{pair_id, code}` → `{token, device_id}` (5 tries, 2 min) |
-| GET/DELETE | `/api/v1/machines` | list / revoke paired machines (token) |
+| POST | `/hooks` | Status hook events (routes on `hook_event_name`), `{}` at once (token) |
+| POST | `/hooks/decide` | PermissionRequest, PreToolUse(AskUserQuestion), Stop: parked until a press / the web page / timeout (token) |
+| GET | `/api/v1/health` | minimal without a token; full device metrics with one |
+| GET | `/api/v1/state` · `/api/v1/screen.ppm` | sessions + prompts + `menu_path` · raw 64×32 framebuffer (token) |
+| POST | `/api/v1/input` · `/api/v1/focus` · `/api/v1/reset` | press a button · a session's word · forget sessions (token) |
+| GET/POST | `/api/v1/display` | this panel's colour order `{order}` (USB / token) |
+| POST · GET | `/api/v1/pair` · `/api/v1/pair/<id>` | a computer or browser asks to connect → poll for the token (no auth) |
+| GET · POST | `/api/v1/home` · `/api/v1/answer` · `/api/v1/computers/forget` | browser page data · YES/NO from the page · remove a computer / `{"self":true}` (token for the POSTs) |
+| GET | `/` `/claude` `/admin` · `/connect.md` · `/connect.py` · `/status` | browser home · instructions for Claude · the connect script · server-built overview (no auth) |
+| GET/POST | `/setup` · `/api/v1/wifi` | WiFi setup page + join (setup network or USB only) |
+~~`/api/v1/hooks.json`, `/pair/start`, `/pair/finish`, `/machines`~~ from the draft: replaced by the rows above.
 
 ### Transport modes — WiFi **and** USB tether (decided 2026-12-06)
 Work use: the Mac is on a corporate VPN and the Tidbyt can't join work WiFi. Key insight: **the Tidbyt never needs the internet**, only a path to Claude Code.
@@ -306,7 +342,7 @@ Work use: the Mac is on a corporate VPN and the Tidbyt can't join work WiFi. Key
 - Not possible: sharing the Mac's internet over USB — Gen1 USB is a UART bridge chip (no USB-NIC). Not needed anyway.
 - Check at work: IT policy on USB devices; macOS has the USB-serial driver built in.
 
-### Button grammar (draft)
+### Button grammar (first draft — superseded: ○ is back, never stop/deny; the built grammar is in docs/architecture.html "Button grammar")
 
 | Button | Everywhere | On a prompt |
 |---|---|---|
@@ -335,38 +371,38 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 - [x] Skills: build, flash, debug, ip, test, sim, restore, connect, docs
 - [x] planning.md, docs/architecture.html, docs/presentation.html
 - [x] Decide language & testing (§3) → C17 core + Unity/native + pytest/sim + device smoke
-- [ ] Put WiFi creds in `.env` (**user**: `cp .env.example .env`, fill `TIDBYT_WIFI_SSID` + `TIDBYT_WIFI_PASSWORD`)
+- [x] ~~Put WiFi creds in `.env`~~ superseded: `tb.py wifi` reads `TIDBYT_WIFI_SSID` / `TIDBYT_WIFI_PASSWORD` from your shell or `.env` and saves them in the Tidbyt's NVS over USB
 
-### Phase 1 — Pixel core, simulator, first flash
-- [ ] Restructure `src/` → `core/` + `platform/esp32/` + `platform/host/`; `main.c` is wiring only
-- [ ] `[env:native]` + Unity; `[env:sim]`; CI runs both
-- [ ] `core/log.h` shared logging macros; heap reporter
+### Phase 1 — Pixel core, simulator, first flash ✅ (QR + CI open)
+- [x] Restructure `src/` → `core/` + `platform/esp32/` + `host/` (simulator: `src/host/sim_main.c`); `platform/esp32/main.c` is wiring only
+- [x] `[env:native]` + Unity; `[env:sim]` · [ ] CI runs both (the upstream workflow still only runs `pio run`)
+- [x] `core/log.h` shared logging macros (ESP_LOG on the device, stderr in sim/tests); heap in `/api/v1/health` + boot `heap @…` lines
 - [x] `[env:native]` + Unity + golden-frame harness (`test/golden.h`, `UPDATE_GOLDEN=1`, `tb.py png`) — platformio.ini split into `[esp32]` base + `native`
 - [x] `core/input.h` (hardware-neutral buttons), `core/ui/fb`, `core/log.h`, first view `view_diag_pad` (6 tests) — spike S1 renders through it
-- [ ] Pixel fonts (3×5 / 5×7) + sprites
+- [x] Pixel font 3×5 + glyphs (✕○□△, spinner, arrows) in `core/ui/text`, widgets/buttons in `core/ui/widgets` · [ ] a 5×7 font (not needed so far)
 - [x] **Core app** (2026-12-06): `core/hooks` (cJSON parse + replies), `core/app` (sessions keyed host+session_id, parked requests, button grammar, timeouts, client-gone), `core/router` (HTTP API v1, token), `core/ui/text` (3×5 font, tickers, glyphs), `core/ui/view_claude` (home carousel, permission, question) — 30 unit tests incl. 6 goldens
 - [x] **Simulator** `src/host/sim_main.c`: poll()-based HTTP server (parked conns), `--term` half-block screen + keyboard, `--record` hook capture; `tb.py sim|screen|hooks`
 - [x] **Integration** (pytest vs sim): 12 tests (parking, multi-machine queue, AskUserQuestion, timeout, hangup, 600KB payload, token, real-recording replay)
 - [x] **E2E** `tb.py test e2e`: real `claude -p` + http hooks → sim → ✕ allows / △ denies a Bash call (2 tests, ~9s)
 - [x] IP on the idle/boot screen + Home → network row (2 goldens) · [ ] QR
 - [x] sdkconfig: PSRAM; mDNS `claude-tidbyt.local` (espressif/mdns from the registry)
-- [ ] **First flash:** boots our UI, joins WiFi, shows IP; `tb.py ip` finds it
+- [x] **First flash:** boots our UI (USB tether first), joins WiFi (`tb.py wifi`), shows its IP; `tb.py ip` finds it — both Gen1 units
 
 ### Spike S1 — biggest risk first: DualSense + WiFi + HUB75 on Gen1  (branch `spike/s1-bluepad32`)
 - [x] Bluepad32 **4.2.0** (stable; supports ESP-IDF 5.3 = our platform 6.8.1) as submodule `external/bluepad32`; `tb.py deps` patches + integrates BTstack (idempotent)
 - [x] **See the device:** `tb.py screen` grabs the pixel-exact framebuffer (HTTP `/api/v1/screen.ppm` or serial console `screen`), `tb.py health` reads live metrics; skill `tidbyt-screen`. Serial attach no longer resets the board (DTR+RTS asserted before open).
 - [x] Boot: display ~63fps + BTstack scanning stable for minutes; internal heap 170K→118K (display)→85K (BT, before WiFi), no leak; CPU fixed to 240MHz (IDF default was 160)
-- [ ] Pair DualSense; measure report rate / max gap / edge→frame latency
-- [ ] **(critical for multi-computer at home)** With WiFi (`.env`): HTTP RTT under BT load, heap after WiFi, pad Hz/max gap with WiFi on (health now reports `pad_hz`, `pad_gap_ms`, `heap_internal`; boot logs `heap @after-wifi/@after-http`)
+- [x] Pair DualSense; report rate 392 Hz, max gap 19 ms without WiFi · [ ] edge→frame latency
+- [ ] **(critical for multi-computer at home)** With WiFi on: HTTP RTT under BT load, heap after WiFi, pad Hz/max gap with WiFi on (health now reports `pad_hz`, `pad_gap_ms`, `heap_internal`; boot logs `heap @after-wifi/@after-http`)
 - [x] Isolated PIO project `spikes/s1-bluepad32/` (own sdkconfig: PSRAM on, BT controller-only BTDM, coex) reusing `src/display.cpp` + `lib/HUB75`; builds (1305 KiB)
 - [ ] Measure: input latency, heap (internal vs PSRAM), display flicker, HTTP latency under BT load
-- [ ] Go/no-go; fallback = BLE controller (8BitDo etc.) or controller-on-Mac relay
+- [x] Go/no-go: **go** in practice — the spike was promoted into the real firmware (BT + WiFi + HUB75 run together on both units). The WiFi-under-BT-load numbers above are still to measure (→ Open now #1)
 
-### Phase 2 — hooks (read-only status) — **USB tether first, WiFi second**
+### Phase 2 — hooks (read-only status) — **USB tether first, WiFi second** ✅ (one hardware check open)
 Priority: USB tether is the primary transport (works at work behind VPN *and* at home); WiFi/LAN is the secondary transport for wall-power use. Same API on both.
 - [x] **USB tether** (2026-12-06): `core/tether` codec (CRC32, line-framed, 12 unit tests) · device `platform/esp32/tether_uart.c` · `tools/bridge.py` (localhost:8064 ↔ serial; offline → `{}`; hang-up → cancel; reboot → release; trims >1KB strings; tees `logs/device.log`) · `tb.py bridge`, `tb.py screen|health` auto-use the bridge or talk tether directly · skill `tidbyt-bridge`
 - [x] ~~launchd agent for the bridge~~ dropped: rule, nothing installed on the Mac
-- [x] Device WiFi + HTTP server + mDNS (`claude-tidbyt.local`): `net.c`, `http_wifi.c`; `tb.py connect --url http://claude-tidbyt.local` = discover + token check + write hooks (built + sim-tested; **device run pending `.env`**)
+- [x] Device WiFi + HTTP server + mDNS (`claude-tidbyt.local`): `net.c`, `http_wifi.c`; `tb.py connect --url http://claude-tidbyt.local` = discover + token check + write hooks (built, sim-tested, running on the device)
 - [x] Same contract suite runs against sim, bridge→pty→sim (with log noise), and the **real Tidbyt over USB** (`TIDBYT_URL=http://127.0.0.1:8064`); device-over-WiFi still to do
 - [x] Real `claude -p` → bridge → USB → Tidbyt: ✕ allow / △ deny (e2e)
 - [ ] DualSense press on real hardware drives a real prompt (needs the user's hands)
@@ -374,28 +410,32 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 - [x] Fixture capture of **real** hook payloads (`sim --record`) → `test/fixtures/real/cc-2.1.337-print/`
 - [x] Contract tests (pytest vs sim)
 - [x] Device http adapter (esp_http_server async handlers for parked requests; replies + hang-ups on the httpd task)
-- [ ] `/connect.md`, `/api/v1/hooks.json`, `/api/v1/pair` (approve on device, per-machine tokens in NVS)
-- [ ] `tidbyt-connect` skill = thin wrapper over `/connect.md`; real sessions appear on the device
+- [x] `/connect.md`, `/connect.py`, `/api/v1/pair` (approve with ✕ on the device, per-computer tokens in NVS) · ~~`/api/v1/hooks.json`~~ not needed (the script builds the hooks)
+- [x] `tidbyt-connect` skill (wraps `tb.py connect`; points other computers at the one-line `/connect.py`); real sessions appear on the device
 - [x] mDNS service `_claude-tidbyt._tcp` with TXT `version`, `api=v1`, `hooks=/hooks`
 
-### Phase 3 — Controller in the app
+### Phase 3 — Controller in the app ✅ (details view → Open now)
 - [x] gamepad adapter → button events (`platform/esp32/pad.c`, one controller at a time); Bluepad32 remembers pairings in NVS
 - [x] Lightbar/rumble effects from reducer (applied on the BT thread)
-- [ ] Pairing UX on screen
-- [ ] Carousel navigation, details view
+- [x] Pairing UX on screen (PAIR CONTROLLER app, power-on PAIR? window)
+- [x] Session navigation (L1/R1, ←/→, the PS menu stack, left stick = d-pad) · [ ] details view (→ Open now: interactive session screen)
+- [x] Other controllers: Switch Pro / Joy-Con (built; hardware test open), CONTROLLER SETTINGS
 
-### Phase 4 — Decisions from the couch
-- [x] Parked requests (async httpd) + device timeout → fallback (sim-tested; device over WiFi pending)
+### Phase 4 — Decisions from the couch ✅
+- [x] Parked requests (async httpd) + device timeout → fallback (sim + device over USB and WiFi)
 - [x] PermissionRequest allow / deny / always-allow (core + sim + e2e)
 - [x] AskUserQuestion picker (single + multi-select) — core + sim; **e2e with real Claude Code still TODO** (needs interactive session; `-p` may not offer AskUserQuestion)
 - [x] "Answered elsewhere" (connection closed) → prompt cleared (sim); verify real Claude Code closes the hook connection
 - [x] E2E: `claude -p` against sim, ✕ allows / △ denies
+- [x] YES/NO from the browser page (`/api/v1/answer`), same parked prompt as the controller
 
-### Phase 5 — Couch mode & polish
+### Phase 5 — Couch mode & polish 🔨
 - [x] Opt-in Stop-hook "continue" + quick replies (□ = wait for me) — 2026-12-06
 - [ ] Animations, transitions, idle screensaver
-- [ ] WiFi provisioning without reflash — design §4c (setup page); OTA updates + supervisor — design §4d
-- [ ] Multi-machine labels (hostname per session)
+- [x] WiFi provisioning without reflash: `tb.py wifi` over USB (setup page built, phone hand-off parked — §4c) · [ ] OTA updates + supervisor — design §4d
+- [x] Multi-machine labels (hostname per session from `X-Tidbyt-Host`; sessions keyed host + session_id)
+- [x] Browser home (Home · Claude · Admin), one-line connect / disconnect
+- [x] Games: SNAKE, LANDER (OPTIONS pauses)
 
 ## 6. Risks & open questions
 
@@ -408,11 +448,11 @@ Priority: USB tether is the primary transport (works at work behind VPN *and* at
 | `esp_http_server` handler blocks other requests | ✅ every request async (`httpd_req_async_handler_begin`), replies via `httpd_queue_work`, hang-ups via `close_fn`; integration test with 2 parked sessions (sim). Device run pending |
 | Big hook bodies (Write/Edit carry whole files) exhaust RAM | body → PSRAM in chunks, `core/jsontrim` cuts long strings (AskUserQuestion verbatim), cJSON allocates in PSRAM, >1MB → 413 |
 | mDNS blocked (client isolation, mesh routers) | IP on the idle screen + Home; `tb.py connect --pin-ip` (with a DHCP reservation) |
-| Shared WiFi token until pairing lands | baked from `$TIDBYT_TOKEN`/`.device-token`; no token → WiFi locked to health; replaced by per-machine tokens in §4b |
+| ~~Shared WiFi token until pairing lands~~ | ✅ per-computer tokens since controller-approved pairing (§4b); the baked dev token (`$TIDBYT_TOKEN`/`.device-token`) still works for the repo's tools |
 | Security on LAN (hook payloads contain commands, paths) | See **§4b Security model**: on-screen pairing code → per-machine token; `/input` off in production; plaintext HTTP accepted for home v1, TLS pinning later |
 | Stop-hook "continue" could surprise people | Opt-in per session, clearly shown on screen |
 | PlatformIO's bundled `cmake` is **x86-only** (runs under Rosetta → macOS "Intel-based apps" warning; breaks when Rosetta is removed). Python itself is universal/arm64 and fine | Phase 1: pin an arm64 `tool-cmake` via `platform_packages` / move to a newer espressif32 platform; `tb.py doctor` checks arch |
-| Instructions served by `/connect.md` are executed by Claude | LAN-only, Claude always shows the settings diff before writing; device text is short and static |
+| Instructions served by `/connect.md` (and the `/connect.py` script) are executed on the computer | LAN-only; device text is short and static; the script only edits Claude Code settings (backup first), and nothing happens without ✕ on the controller |
 | Existing `src/wifi.c` logs the WiFi **password** in plain text and gives up after N retries | ✅ replaced: `platform/esp32/net.c` reconnects forever (1→30s backoff), never logs secrets; creds reach the compiler as octal escapes |
 | `sdkconfig` churn between envs | Keep `sdkconfig.defaults` diffs small and documented here |
 
@@ -461,7 +501,8 @@ The device is a small console with apps, launched from a home menu (PS button):
 | find the device | tidbyt-ip | `python3 tools/tb.py ip` |
 | run tests | tidbyt-test | `python3 tools/tb.py test [unit|integration|device]` |
 | run without hardware | tidbyt-sim | `python3 tools/tb.py sim` |
-| connect a Claude Code install | tidbyt-connect | `python3 tools/tb.py connect --url http://claude-tidbyt.local` (diff) then `--yes` |
+| connect a Claude Code install | tidbyt-connect | any computer: `curl -s http://claude-tidbyt.local/connect.py \| python3 - --url http://claude-tidbyt.local --yes` (`--remove --yes` to undo) · this repo: `python3 tools/tb.py connect --url http://claude-tidbyt.local` (diff) then `--yes` |
+| fix a unit's LED colours | — | `python3 tools/tb.py display --order brg` (over USB; `rgb rbg grb gbr brg bgr`) |
 | go back to stock | tidbyt-restore | `python3 tools/tb.py restore --image backups/stock-gen1-v31953-20261206.bin --yes` |
 | update plan + docs | tidbyt-docs | — |
 
@@ -469,8 +510,8 @@ The device is a small console with apps, launched from a home menu (PS button):
 
 | Suite | Run | What's in it | Time |
 |---|---|---|---|
-| Unit + golden frames | `pio test -e native` (or `python3 tools/tb.py test unit`) | `test/test_app` reducer + screens · `test/test_router` HTTP API, auth per link, MCP, status page, WiFi setup · `test/test_snake` · `test/test_hooks` parser + reply JSON · `test_tether`, `test_jsontrim`, `test_diag_pad`. Shared driver: `test/harness.h` | ~5 s |
-| Integration | `python3 -m pytest -q test/integration` | the simulator over **direct / tether (USB bridge) / wifi** (`simfixtures.py`); `TIDBYT_URL=…` adds the real device. API edges, WiFi setup, the exact `curl` hooks `tb.py` writes, `tb.py connect`, `repoint.py` | ~15 s |
+| Unit + golden frames | `pio test -e native` (or `python3 tools/tb.py test unit`) | `test/test_app` reducer + screens · `test/test_router` HTTP API, auth per link, status page, WiFi setup, display order · `test_web` browser pages, `/answer`, forget · `test_pairing` · `test_controllers` · `test_padmap` · `test_snake` · `test_lander` · `test_frame` · `test_fx` · `test/test_hooks` parser + reply JSON · `test_tether`, `test_jsontrim`, `test_diag_pad`. Shared driver: `test/harness.h` | ~5 s |
+| Integration | `python3 -m pytest -q test/integration` | the simulator over **direct / tether (USB bridge) / wifi** (`simfixtures.py`); `TIDBYT_URL=…` adds the real device. API edges, WiFi setup, the exact `curl` hooks `tb.py` writes, `tb.py connect`, `connect.py` install / uninstall (in a temp dir, never this repo's settings), `repoint.py`, controllers, games | ~15 s |
 | End-to-end | `python3 -m pytest -q test/e2e -k <name>` | real `claude -p` against the sim (costs API calls: run the ones you touch) | ~10 s each |
 | Device | `python3 tools/tb.py test device` | flashes a test image: only with the user's go-ahead | — |
 
@@ -541,7 +582,7 @@ screen (look at it), an integration test if it crosses HTTP. Before a commit: `p
 - **2026-12-06** — ○ = back everywhere (✕ → STOP CLAUDE? to stop); SNAKE app; WiFi setup built end to end on the device (setup network up, 12 networks scanned, page served). Device crash-looped on the first try (sys_evt stack overflow from the scan handler; internal RAM 5KB) → fixed: scan buffer static, sys_evt 3.5KB, WiFi RX/TX static buffers 16→6, app state + framebuffer in PSRAM → 33KB internal free after BT. Backlog items added: memory budget, other controllers, second Tidbyt on WiFi, WiFi day-2.
 - **2026-12-06** — Hooks are now `curl -sf … || true` command hooks (no extra software; Tidbyt unreachable = silent, no more ECONNREFUSED noise); e2e 18/18 with real Claude Code. PAIR CONTROLLER app; BT search off by default. Planned: one controller per Claude session; Switch / Switch 2 controllers.
 - **2026-12-06** — System model written down (§4a): apps vs services vs the one shared radio. WiFi settings now come from your shell / .env over USB (`tb.py wifi`), saved to NVS on success; the phone setup network is parked (BT starves it; pause-BT-during-setup built, unproven).
-- **2026-12-06** — MCP server on the Tidbyt, step 1 ✅: POST /mcp (Streamable HTTP, JSON replies, token like the rest of the API), tools `status` + `set_focus` (finds the calling session through its PreToolUse hook). Real Claude Code e2e passes over direct/tether/WiFi; live on the device. Next: pairing by on-screen code (per-machine tokens), then a `connect` tool that writes the hooks.
+- **2026-12-06** — *(MCP server later removed, see below)* MCP server on the Tidbyt, step 1 ✅: POST /mcp (Streamable HTTP, JSON replies, token like the rest of the API), tools `status` + `set_focus` (finds the calling session through its PreToolUse hook). Real Claude Code e2e passes over direct/tether/WiFi; live on the device. Next: pairing by on-screen code (per-machine tokens), then a `connect` tool that writes the hooks.
 - **2026-12-06** — `.local` lookups 5 s → 0.2 s: the Tidbyt had no IPv6, so macOS waited 5 s for the AAAA answer; it now takes a link-local IPv6 (mDNS answers both). Settings use `claude-tidbyt.local` again. New skill `tidbyt-repoint` (standalone repoint.py: rewrites every Tidbyt hook + MCP entry to the current address). Status page lists the endpoints + the `claude mcp add` line (never the token). Power-on: countdown screen only if never paired; otherwise normal at once with a quiet 30 s search (paired controllers reconnect with PS any time).
 - **2026-12-06** — Controller-approved pairing ✅ (§4b): a computer POSTs /api/v1/pair, the Tidbyt shows CONNECT <NAME>? CODE nnnn over everything, ✕ approves and that computer gets its own 32-hex token (saved in NVS, max 8, oldest replaced), ○ refuses (10 s cooldown), 60 s expiry, token handed over once. PS → COMPUTERS lists/removes them; status page lists names. `tb.py connect` reuses a working token or pairs (`--pair`, `--mcp`). The flashed dev token still works. Next: web onboarding page (browser pairs the same way, then shows status + YES/NO).
 - **2026-12-06** — Performance pass on "sluggish scrolling". Causes: (1) tickers step 1 px / 50 ms but frames came every 33 ms at whatever time the loop woke → each pixel showed for 1 or 2 frames, irregularly (judder); (2) every frame, changed or not, was written to the panel, and the HUB75 driver's `flipDMABuffer()` busy-waits ~1.5 panel scans (~10 ms) per frame on the app core; (3) app task and httpd shared priority 5 on core 1. Fixes: `core/frame.c` pacer (25 ms absolute grid, frames rendered at grid time → every ticker step lasts exactly 2 frames), change detection (identical frames not pushed), flip wait sleeps instead of spinning (linker `--wrap`), app task prio 6. Health gains `frames_pushed/unchanged/late`, `render_us_max`, `push_us_max`, `flip_us_max`, `panel_hz`, `stack_free_shell`. Not yet measured on the device.
@@ -551,3 +592,4 @@ screen (look at it), an integration test if it crosses HTTP. Before a commit: `p
 - **2026-12-06** — Browser home at `/` (Home · Claude · Admin, one 15 KB static page generated from `web/` by `tools/gen_web.py`; live LED mirror via `/api/v1/screen.ppm` once the browser is paired; a 437 B PNG example frame before). Browser pairing + YES/NO from the page (`/api/v1/answer`). Device HTTP now sends 202/403/409/429 as themselves. **MCP server removed** (hooks do everything the product needs; it only added set_focus/status): `/mcp`, `core/mcp.c`, `tb.py --mcp`, tests; connect/disconnect drop a leftover `tidbyt` MCP entry. Admin: one Terminal line to add a computer (`curl …/connect.py | python3 - --url … --yes`) and one to remove its hooks; "paste into Claude Code" kept as the alternative. Known: shell task stack ~2.3 KB free of 10 KB.
 - **2026-12-06** — Architecture refactor (worktree branch): `app.c` god-reducer split into `claude/sessions.c`, `claude/prompts.c`, `menu.c`, `overlays.c` and a registry of menu apps (`apps/*.c`, `app_def_t`); router split into `auth.c` / `api_json.c` / `status_page.c`; contract headers `core/core.h` (events in) + `core/fx.h` (effects out); `app_set_pad`. **PS menu is a stack** (user): HOME = sessions + apps only; ✕ on a session → OPEN · STOP CLAUDE · MODE · WORD; ○ = up a level, on HOME back to where you were; `/api/v1/state` `menu_path`. MODE rides on the next YES (setMode is only possible inside a permission answer). Stack/RAM: parsed hook + shell effect list off the stack (~3 KB less on the hook path), core statics to PSRAM (internal static RAM 84.9 → 81.0 KB). pad.c: BTstack posts guarded (no double registration, none before the run loop). See §7c rules.
 - **2026-12-06** — DUSTRUN racing game (worktree branch): segment pseudo-3D road (40 segments projected per frame into a 328 B static table, strips filled row by row near→far with hill clipping, scenery + traffic far→near), parallax mesas + moon, fixed 25 ms integer physics (deterministic per seed). Sizes: `dustrun_t` 228 B, `dustrun.c.o` 14.3 KB flash + 328 B bss, deepest render chain ≈ 380 B of stack on xtensa (render 80 → overlay 128 → box 96 → text 64). Unit 244 (+30 dustrun incl. a bot that must finish flat-out and must time out at 55% throttle, +5 app; 16 new goldens), integration +6 (test_games on direct/tether/wifi).
+- **2026-12-06** — Since the refactor: left stick = d-pad on every pad; per-unit panel colour order (`/api/v1/display`, `tb.py display --order`, unit 2 = `brg`); `connect.py` install/uninstall made idempotent (no duplicate hooks; uninstall removes the computer from the Tidbyt). Docs reconciled with the code: §0b gets an **Open now** list, §5 ticks, §4/§4b/API table describe what was built; MCP marked removed everywhere (log entries above kept as history).
