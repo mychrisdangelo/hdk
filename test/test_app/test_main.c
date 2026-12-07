@@ -675,7 +675,7 @@ static uint32_t req_link(const char* method, const char* path, const char* body,
 
 static void test_wifi_setup_screen_and_join(void) {
   snprintf(app.token, sizeof(app.token), "secret");  // like the device: token required on the LAN
-  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "", "", "");
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "", "");
   app_set_network(&app, "setup", "", "claude-tidbyt.local");
   TEST_ASSERT_EQUAL(VIEW_SETUP, app.view);  // no WiFi saved → the setup screen comes up by itself
   render_golden("setup_screen");
@@ -690,7 +690,7 @@ static void test_wifi_setup_screen_and_join(void) {
   TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "Claude Tidbyt"));
   id = req_link("GET", "/api/v1/wifi", NULL, true, false);
   TEST_ASSERT_NOT_NULL(strstr(reply_for(id)->body, "\"HomeNet\""));
-  TEST_ASSERT_NULL(strstr(reply_for(id)->body, "K7QF3M9P"));  // never echoes passwords
+  TEST_ASSERT_NULL(strstr(reply_for(id)->body, "48271936"));  // never echoes passwords
   // nothing else is reachable from the setup network
   id = req_link("GET", "/api/v1/state", NULL, true, false);
   TEST_ASSERT_EQUAL_INT(403, reply_for(id)->status);
@@ -719,7 +719,7 @@ static void test_wifi_setup_screen_and_join(void) {
   TEST_ASSERT_EQUAL_STRING("joining", app.join_state);
   TEST_ASSERT_NULL(memmem(&app, sizeof(app), "correct horse", 13));  // not kept anywhere in app state
   render_golden("setup_joining");
-  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "", "failed", "HomeNet");
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "failed", "HomeNet");
   render_golden("setup_failed");
   // success: the shell reports the new network; setup closes → home shows the address
   app_set_setup(&app, "", "", "", "HomeNet", "ok", "HomeNet");
@@ -728,13 +728,13 @@ static void test_wifi_setup_screen_and_join(void) {
 }
 
 static void test_circle_on_setup_screen(void) {
-  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "", "", "");
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "", "", "");
   app_set_network(&app, "setup", "", "claude-tidbyt.local");
   press(BTN_CIRCLE, 0);  // ○ closes the app: setup network off (it's only up while the app is open)
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   TEST_ASSERT_NOT_NULL(find_wifi_fx(WIFI_SETUP_OFF));
   fx_free(&fx);
-  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "K7QF3M9P", "192.168.4.1", "HomeNet", "", "");
+  app_set_setup(&app, "CLAUDE-TIDBYT-2374", "48271936", "192.168.4.1", "HomeNet", "", "");
   app_wifi_setup(&app, true, &fx);
   press(BTN_CIRCLE, 0);  // WiFi saved: ○ cancels setup
   TEST_ASSERT_NOT_NULL(find_wifi_fx(WIFI_SETUP_OFF));

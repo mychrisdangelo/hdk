@@ -137,7 +137,7 @@ static bool tether_reply(fx_t* f);
 // Mirrors the device's network code so the setup flow is testable: password "wrongpassword" fails, anything
 // else joins after ~0.8s; the setup network then stays up 2s (so the page sees "ok") and closes.
 #define SIM_SETUP_SSID "CLAUDE-TIDBYT-SIM0"
-#define SIM_SETUP_PASS "K7QF3M9P"
+#define SIM_SETUP_PASS "48271936"
 static struct {
   bool setup;
   char saved[33], join[12], join_ssid[33];

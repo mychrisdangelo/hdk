@@ -43,7 +43,7 @@ def test_page_and_networks_on_the_setup_network(setup_sim):
     st, body = call(setup + "/api/v1/wifi")
     d = json.loads(body)
     assert st == 200 and d["state"] == "setup" and "HomeNet" in [n["ssid"] for n in d["networks"]]
-    assert "K7QF3M9P" not in body  # the setup password is on the screen, not in the API
+    assert "48271936" not in body  # the setup password is on the screen, not in the API
     st, scr = call(lan + "/api/v1/state", token=TOKEN)
     assert json.loads(scr)["view"] == "setup"  # the Tidbyt shows the setup screen by itself
 

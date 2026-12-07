@@ -310,10 +310,11 @@ void net_setup(bool on) {
     if (radio_on()) return;
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    static const char ALPHA[] = "ACDEFHJKMNPRTUVWXY3479";  // no 0/O, 1/I/L, 5/S, 8/B: easy to read off LEDs
+    // Digits only: on the 5px LED font W/M/N/H look alike (a user's join failed on exactly that). 8 digits =
+    // 10^8, and the network only exists while the setup app is open on a Tidbyt in front of you.
     char ssid[33], pass[12];
     snprintf(ssid, sizeof(ssid), "CLAUDE-TIDBYT-%02X%02X", mac[4], mac[5]);
-    for (int i = 0; i < 8; i++) pass[i] = ALPHA[esp_random() % (sizeof(ALPHA) - 1)];
+    for (int i = 0; i < 8; i++) pass[i] = (char)('0' + esp_random() % 10);
     pass[8] = 0;
     wifi_config_t ap = {0};
     strncpy((char*)ap.ap.ssid, ssid, sizeof(ap.ap.ssid) - 1);

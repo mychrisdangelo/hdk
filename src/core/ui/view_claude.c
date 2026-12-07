@@ -29,20 +29,26 @@ static int ordinal(const app_t* app, int si, int* total) {
   return pos;
 }
 
+// The Claude app with nothing connected yet (after a reboot, or no Claude Code pointed at us).
+//   ✸ CLAUDE                 header, like every app
+//   WAITING FOR CLAUDE CODE  (scrolls)
+//   USB / 192.168.1.42 / WIFI JOINING...   how Claude Code reaches this Tidbyt
+//   PS = MENU                the way out to the other apps
 static void view_empty(const app_t* app, fb_t* fb, uint32_t now) {
-  glyph_draw(fb, 29, 3, GLYPH_SPARK, (now / 400) % 2 ? C_ORANGE : rgb(150, 70, 25));
-  text_draw(fb, 20, 11, "CLAUDE", C_ORANGE);
-  text_draw(fb, 4, 19, "NO SESSIONS", C_DIM);
-  // At boot (no sessions yet) this is where you read the device's address.
+  fb_rect(fb, 0, 0, 64, 7, rgb(60, 25, 10));
+  glyph_draw(fb, 1, 1, GLYPH_SPARK, (now / 600) % 2 ? C_ORANGE : rgb(150, 70, 25));
+  text_draw(fb, 8, 1, "CLAUDE", C_ORANGE);
+  text_ticker(fb, 0, 9, 64, "WAITING FOR CLAUDE CODE", C_WHITE, now);
   char where[80];
-  if (app->net_ip[0]) {
-    snprintf(where, sizeof(where), "%s  %s", app->net_ip, app->net_host);  // IP first: it fits without scrolling
-    text_ticker(fb, 0, 26, 64, where, C_BLUE, now);
-  } else if (!strcmp(app->net_state, "joining")) {
-    text_ticker(fb, 0, 26, 64, "WIFI JOINING...", C_FAINT, now);
-  } else {
-    text_ticker(fb, 0, 26, 64, app->transport[0] ? "CONNECT A CLAUDE CODE SESSION" : "", C_FAINT, now);
-  }
+  rgb_t wc = C_BLUE;
+  if (app->net_ip[0]) snprintf(where, sizeof(where), "%s  %s", app->net_ip, app->net_host);  // IP first: fits unscrolled
+  else if (!strcmp(app->net_state, "joining")) snprintf(where, sizeof(where), "USB - WIFI JOINING...");
+  else if (!strcmp(app->net_state, "setup")) {
+    snprintf(where, sizeof(where), "USB - WIFI SETUP ON");
+    wc = C_YELLOW;
+  } else snprintf(where, sizeof(where), "USB");
+  text_ticker(fb, 0, 17, 64, where, wc, now);
+  text_draw(fb, 0, 25, "PS = MENU", C_FAINT);
 }
 
 // Home menu NETWORK row: "192.168.1.42" (green ⏺, fits 64px) / "WIFI JOINING" / "WIFI OFF".
@@ -307,7 +313,13 @@ static void view_setup(const app_t* app, fb_t* fb, uint32_t now) {
   snprintf(line, sizeof(line), "JOIN %s", app->setup_ssid);
   text_ticker(fb, 0, 9, 64, line, C_WHITE, now);
   text_draw(fb, 0, 17, "PASS", C_DIM);
-  text_draw(fb, 19, 17, app->setup_pass, C_YELLOW);
+  if (strlen(app->setup_pass) == 8) {  // "4827 1936": two groups are easier to read across a room and type
+    char grp[10];
+    snprintf(grp, sizeof(grp), "%.4s %.4s", app->setup_pass, app->setup_pass + 4);
+    text_draw(fb, 19, 17, grp, C_YELLOW);
+  } else {
+    text_draw(fb, 19, 17, app->setup_pass, C_YELLOW);
+  }
   if (!strcmp(app->join_state, "joining")) {
     snprintf(line, sizeof(line), "JOINING %s...", app->join_ssid);
     text_ticker(fb, 0, 25, 64, line, (now / 400) % 2 ? C_AMBER : rgb_dim(C_AMBER, 50), now);
