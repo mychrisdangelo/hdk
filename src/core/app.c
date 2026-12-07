@@ -693,6 +693,7 @@ static void press_menu(app_t* app, button_t b, fx_list_t* fx) {
     } else if (it->kind == MENU_APP_PAIR) {
       app->view = VIEW_PAIR;
       app->pair_since = app->now_ms;
+      app->forget_armed = false;
       fx_bt_pair(fx, true);
       LOG_I(TAG, "menu → pair controller: searching");
     } else if (it->kind == MENU_APP_SNAKE) {
@@ -743,7 +744,22 @@ void app_on_press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t
   } else if (app->view == VIEW_NET) {
     if (b == BTN_CIRCLE) open_menu(app);
   } else if (app->view == VIEW_PAIR) {
-    if (b == BTN_CIRCLE) {  // ○ = done: stop searching (paired controllers still reconnect with PS)
+    if (b == BTN_TRIANGLE && !app->forget_armed) {
+      app->forget_armed = true;
+      LOG_I(TAG, "pair controller: forget-all armed (△ again to confirm)");
+    } else if (b == BTN_TRIANGLE) {
+      app->forget_armed = false;
+      app->forgot_at = now;
+      if (fx->n < FX_MAX) {
+        fx_t* f = &fx->v[fx->n++];
+        memset(f, 0, sizeof(*f));
+        f->kind = FX_BT_FORGET;
+      }
+      LOG_I(TAG, "pair controller: FORGET ALL controllers");
+    } else if (app->forget_armed && b != BTN_CIRCLE) {
+      app->forget_armed = false;  // any other button cancels
+      LOG_I(TAG, "pair controller: forget-all cancelled");
+    } else if (b == BTN_CIRCLE) {  // ○ = done: stop searching (paired controllers still reconnect with PS)
       fx_bt_pair(fx, false);
       LOG_I(TAG, "pair controller: done, search off");
       open_menu(app);

@@ -206,6 +206,10 @@ static void run_effects(fx_list_t* fx) {
       simnet_effect(f);
       continue;
     }
+    if (f->kind == FX_BT_FORGET) {
+      LOG_I(TAG, "bt: all controller pairings forgotten");
+      continue;
+    }
     if (f->kind == FX_BT_PAIR) {
       LOG_I(TAG, "bt: controller search %s", f->rumble_ms ? "ON" : "off");
       continue;

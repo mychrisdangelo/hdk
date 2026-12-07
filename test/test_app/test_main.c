@@ -538,6 +538,17 @@ static void test_pair_app_searches_only_while_open(void) {
   render_golden("pair_searching");
   snprintf(app.pad_name, sizeof(app.pad_name), "Pro Controller");
   render_golden("pair_connected");
+  press(BTN_TRIANGLE, 0);  // arm
+  TEST_ASSERT_TRUE(app.forget_armed);
+  render_golden("pair_forget_confirm");
+  press(BTN_DOWN, 0);  // anything else cancels
+  TEST_ASSERT_FALSE(app.forget_armed);
+  press(BTN_TRIANGLE, 0);
+  press(BTN_TRIANGLE, 0);  // confirm
+  bool forgot = false;
+  for (int i = 0; i < fx.n; i++) forgot |= fx.v[i].kind == FX_BT_FORGET;
+  TEST_ASSERT_TRUE(forgot);
+  TEST_ASSERT_EQUAL(VIEW_PAIR, app.view);  // stays: pair the controller again right away
   fx_free(&fx);
   press(BTN_CIRCLE, 0);  // done: search off
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);

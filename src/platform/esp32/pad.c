@@ -142,6 +142,26 @@ void pad_pause(bool paused) {
   btstack_run_loop_execute_on_main_thread(&s_pause_reg);
 }
 
+static btstack_context_callback_registration_t s_forget_reg;
+
+static void apply_forget(void* arg) {  // BT thread
+  (void)arg;
+  if (s_dev) uni_hid_device_disconnect(s_dev);
+  uni_bt_del_keys_unsafe();
+  nvs_handle_t h;
+  if (nvs_open("ctpad", NVS_READWRITE, &h) == ESP_OK) {
+    nvs_erase_key(h, "paired");
+    nvs_commit(h);
+    nvs_close(h);
+  }
+  ESP_LOGI(TAG, "forgot ALL controller pairings (pair again: DualSense hold PS + Create)");
+}
+
+void pad_forget_all(void) {
+  s_forget_reg.callback = apply_forget;
+  btstack_run_loop_execute_on_main_thread(&s_forget_reg);
+}
+
 void pad_set_search(bool on) {
   if (on) uni_bt_start_scanning_and_autoconnect_safe();
   else uni_bt_stop_scanning_safe();

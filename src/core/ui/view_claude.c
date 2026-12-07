@@ -362,7 +362,12 @@ static void view_pair(const app_t* app, fb_t* fb, uint32_t now) {
   text_draw(fb, 9, 1, "PAIRING", C_WHITE);
   if ((now / 500) % 2) fb_rect(fb, 46, 2, 2, 2, C_PINK);  // searching blink
   text_ticker(fb, 0, 9, 64, "DUALSENSE: HOLD PS + CREATE   SWITCH: HOLD SYNC BUTTON", C_WHITE, now);
-  if (app->pad_name[0]) {
+  if (app->forget_armed) {
+    fb_rect(fb, 0, 15, 64, 9, rgb(70, 10, 20));
+    text_ticker(fb, 0, 17, 64, "FORGET ALL CONTROLLERS? TRIANGLE AGAIN", C_WHITE, now);
+  } else if (app->forgot_at && now - app->forgot_at < 4000) {
+    text_ticker(fb, 0, 17, 64, "ALL CONTROLLERS FORGOTTEN", C_YELLOW, now);
+  } else if (app->pad_name[0]) {
     char line[48];
     snprintf(line, sizeof(line), "ON: %s", app->pad_name);
     text_ticker(fb, 0, 17, 64, line, C_GREEN, now);
@@ -371,6 +376,8 @@ static void view_pair(const app_t* app, fb_t* fb, uint32_t now) {
   }
   glyph_draw(fb, 0, 25, GLYPH_CIRCLE, C_RED);
   text_draw(fb, 7, 25, "DONE", C_FAINT);
+  glyph_draw(fb, 30, 25, GLYPH_TRIANGLE, C_GREEN);
+  text_draw(fb, 37, 25, "FORGET", C_FAINT);
 }
 
 // STOP CLAUDE?  ✕ stop (at Claude's next step) · ○ back. Reached only by ✕ on a working session.

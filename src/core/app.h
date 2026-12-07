@@ -102,6 +102,8 @@ typedef struct {
   uint32_t hint_until;
   char pad_name[32];   // connected controller's name ("" = none); shell keeps it fresh
   uint32_t pair_since; // VIEW_PAIR: when searching started
+  bool forget_armed;   // VIEW_PAIR: △ pressed once; △ again forgets every controller
+  uint32_t forgot_at;  // when pairings were last forgotten (screen confirms for a few seconds)
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
   uint32_t pad_hz;     // controller reports/s
   char health_extra[768];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
@@ -125,7 +127,7 @@ typedef struct {
   } scan[APP_SCAN_MAX];
 } app_t;
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR } fx_kind_t;  // FX_BT_PAIR: search for controllers on/off (rumble_ms = 1/0)
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET } fx_kind_t;  // FX_BT_FORGET: delete all controller pairings  // FX_BT_PAIR: search for controllers on/off (rumble_ms = 1/0)
 typedef enum { WIFI_SETUP_ON, WIFI_SETUP_OFF, WIFI_JOIN } wifi_op_t;
 typedef struct {
   fx_kind_t kind;

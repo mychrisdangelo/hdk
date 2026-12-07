@@ -113,6 +113,11 @@ static void run_effects(fx_list_t* fx) {
       pad_feedback(f->r, f->g, f->b, f->rumble_ms);
       continue;
     }
+    if (f->kind == FX_BT_FORGET) {
+      ESP_LOGI(TAG, "forget all controllers");
+      pad_forget_all();
+      continue;
+    }
     if (f->kind == FX_BT_PAIR) {
       s_pair_open = f->rumble_ms != 0;
       ESP_LOGI(TAG, "PAIR CONTROLLER %s", s_pair_open ? "open" : "closed");

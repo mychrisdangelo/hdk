@@ -24,5 +24,8 @@ void pad_set_search(bool on);
 // has one radio, and a DualSense streaming ~700 reports/s starves the setup network (phones can't find it).
 // Off again: paired controllers reconnect with PS.
 void pad_pause(bool paused);
+// Forget every paired controller (any task): deletes the stored keys, drops the connected one, clears the
+// "has paired" flag (so the next boot searches again).
+void pad_forget_all(void);
 // Any task: set lightbar colour (remembered across reconnects) and optionally rumble.
 void pad_feedback(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms);
