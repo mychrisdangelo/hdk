@@ -130,7 +130,7 @@ const char WEB_INDEX_HTML[] =
     "async function startPair(){\n"
     "  const name='Browser '+(navigator.platform||'');\n"
     "  const r=await api('/api/v1/pair',{method:'POST',body:JSON.stringify({name})});\n"
-    "  if(r.s!==202){alert(r.b.error||'The Tidbyt is busy: try again in a minute.');return}\n"
+    "  if(!(r.s>=200&&r.s<300&&r.b.pair_id)){alert(r.b.error||('The Tidbyt said '+r.s+': try again in a minute.'));return}\n"
     "  pairing={name,code:r.b.code,id:r.b.pair_id};draw();\n"
     "  for(let i=0;i<70&&pairing;i++){\n"
     "    await new Promise(z=>setTimeout(z,1000));\n"
