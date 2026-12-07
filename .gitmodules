@@ -14,3 +14,7 @@
 	path = lib/HUB75
 	url = git@github.com:tidbyt/ESP32-HUB75-MatrixPanel-I2S-DMA.git
 	branch = rohan/esp-idf-5
+[submodule "external/bluepad32"]
+	path = external/bluepad32
+	url = https://github.com/ricardoquesada/bluepad32
+	ignore = dirty

@@ -146,9 +146,13 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 - [ ] sdkconfig: enable PSRAM; mDNS `claude-tidbyt.local`
 - [ ] **First flash:** boots our UI, joins WiFi, shows IP; `tb.py ip` finds it
 
-### Spike S1 — biggest risk first: DualSense + WiFi + HUB75 on Gen1
-- [ ] Bluepad32 as ESP-IDF component (BTstack; disable Bluedroid; BTDM controller)
-- [ ] Pair DualSense, log buttons, set lightbar, rumble — with WiFi up and display refreshing
+### Spike S1 — biggest risk first: DualSense + WiFi + HUB75 on Gen1  (branch `spike/s1-bluepad32`)
+- [x] Bluepad32 **4.2.0** (stable; supports ESP-IDF 5.3 = our platform 6.8.1) as submodule `external/bluepad32`; `tb.py deps` patches + integrates BTstack (idempotent)
+- [x] **See the device:** `tb.py screen` grabs the pixel-exact framebuffer (HTTP `/api/v1/screen.ppm` or serial console `screen`), `tb.py health` reads live metrics; skill `tidbyt-screen`. Serial attach no longer resets the board (DTR+RTS asserted before open).
+- [x] Boot: display ~63fps + BTstack scanning stable for minutes; internal heap 170K→118K (display)→85K (BT, before WiFi), no leak; CPU fixed to 240MHz (IDF default was 160)
+- [ ] Pair DualSense; measure report rate / max gap / edge→frame latency
+- [ ] With WiFi (`.env`): HTTP RTT under BT load (`tb.py health` loop), heap after WiFi
+- [x] Isolated PIO project `spikes/s1-bluepad32/` (own sdkconfig: PSRAM on, BT controller-only BTDM, coex) reusing `src/display.cpp` + `lib/HUB75`; builds (1305 KiB)
 - [ ] Measure: input latency, heap (internal vs PSRAM), display flicker, HTTP latency under BT load
 - [ ] Go/no-go; fallback = BLE controller (8BitDo etc.) or controller-on-Mac relay
 
@@ -191,7 +195,28 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 | Stop-hook "continue" could surprise people | Opt-in per session, clearly shown on screen |
 | PlatformIO's bundled `cmake` is **x86-only** (runs under Rosetta → macOS "Intel-based apps" warning; breaks when Rosetta is removed). Python itself is universal/arm64 and fine | Phase 1: pin an arm64 `tool-cmake` via `platform_packages` / move to a newer espressif32 platform; `tb.py doctor` checks arch |
 | Instructions served by `/connect.md` are executed by Claude | LAN-only, Claude always shows the settings diff before writing; device text is short and static |
+| Existing `src/wifi.c` logs the WiFi **password** in plain text and gives up after N retries | Replace in Phase 1 (spike `net.c` already reconnects forever, never logs secrets) |
 | `sdkconfig` churn between envs | Keep `sdkconfig.defaults` diffs small and documented here |
+
+## 6b. Future features (parking lot)
+
+Ideas we want, captured with what we know so far. Promote into a phase when ready.
+
+### F1 — Standalone on the LAN (wall power, no computer)
+- **Yes, this is the intended steady state.** USB to the Mac is only for flashing/logs; any USB power brick works. WiFi creds live on the device (NVS), it boots, joins WiFi, advertises `claude-tidbyt.local` + `_claude-tidbyt._tcp` via mDNS, and shows its IP on screen.
+- **Safety:** LAN-only, no outbound calls, nothing internet-facing. Pairing needs a physical ✕ press; per-machine revocable tokens. Caveats: mDNS announces presence to the LAN; HTTP is **plaintext**, so hook payloads (commands, paths) are readable by anyone already on your WiFi. Acceptable at home; options later: HTTPS with a self-signed cert pinned at pairing (costly on ESP32), or an IoT VLAN (but mDNS doesn't cross VLANs → use IP/DHCP reservation).
+- **Discovery from Claude Code:** macOS resolves `.local` natively → `curl http://claude-tidbyt.local/…` and hook URLs work. `dns-sd -B _claude-tidbyt._tcp` lists devices. Gotchas: Claude's WebFetch tool refuses `.local` hosts (use `curl` in Bash — skills already do); some mesh routers enable client isolation / block mDNS → fall back to on-screen IP + DHCP reservation. Linux needs avahi/nss-mdns.
+- Needs: WiFi provisioning without reflash (Phase 5), mDNS (Phase 1), OTA updates (Phase 5).
+
+### F2 — Streaming progress from Claude Code
+- Hooks are **discrete events, not a token stream** — but enough of them exist to show rich progress:
+  - per tool call: `PreToolUse` → `PostToolUse` / `PostToolUseFailure` (tool + target ticker, ✓/✗)
+  - todo list: `TaskCreated` / `TaskCompleted` → real progress bar ("4/7")
+  - parallelism: `SubagentStart` / `SubagentStop` ("3 agents"), `PostToolBatch`
+  - Claude's words: `MessageDisplay` fires while assistant text is displayed → scrolling ticker of the latest message
+  - lifecycle: `PreCompact`/`PostCompact`, `Notification`, `StopFailure` (API error)
+- True token-by-token streaming would need a Mac-side process tailing `transcript_path` → violates "no setup on the Mac"; not planned.
+- Design impact: the session model should hold `tasks_done/tasks_total`, `active_subagents`, `last_message_snippet`; hooks block gains these events (all fast `{}` replies, short timeouts). Worth a "progress" view per session.
 
 ## 7. How to get things done (cheat sheet)
 
@@ -211,3 +236,5 @@ Boot → Network/IP(+QR) → Pairing → **Session carousel** (card per session:
 ## 8. Log
 
 - **2026-12-06** — Recon: Gen1 / ESP32-D0WD-V3 / 8MB PSRAM / stock v31953. Stock flash backed up. Confirmed Claude Code `http` hooks + `PermissionRequest`/`AskUserQuestion`/`Stop` reply semantics make the Tidbyt a direct hook endpoint. Wrote tb.py, skills, plan, architecture + presentation. Baseline `pio run -e tidbyt` builds (2m08s). Found x86-only PlatformIO cmake (Rosetta popup). Chose self-describing device + on-screen pairing for zero-setup opt-in. **Decided: C17 + simulator.** Next: Phase 1.
+- **2026-12-06** — Spike S1 started on `spike/s1-bluepad32`: Bluepad32 4.2.0 + BTstack integrated, spike firmware builds. PIO gotcha: project CMake must `list(APPEND EXTRA_COMPONENT_DIRS …)` after `project.cmake` (a `set()` hides `src/` → "Couldn't find the main target"). Added F1 (standalone LAN) and F2 (progress via hooks) to parking lot.
+- **2026-12-06** — Spike S1 on device: BT + display stable. Added pixel-exact screen grab + health over serial/HTTP (`tb.py screen|health`). Found: pyserial default open resets the ESP32 on macOS (fixed: assert DTR+RTS first); IDF default CPU 160MHz → set 240.

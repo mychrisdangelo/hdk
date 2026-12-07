@@ -10,6 +10,8 @@ description: Capture and analyse the Tidbyt serial log (boot, crashes, Guru Medi
 - Attach without reboot: `python3 tools/tb.py monitor --no-reset --seconds 30`
 - Filter: `--grep 'wifi|bt|http|heap'`
 
+- Live state without rebooting: `python3 tools/tb.py health --serial`; see the screen: `python3 tools/tb.py screen` (tidbyt-screen skill).
+
 Every capture is saved to `logs/serial-*.log` — read the file for full context.
 
 Triage checklist:

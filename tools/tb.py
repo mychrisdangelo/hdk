@@ -7,14 +7,17 @@ device. Everything it does is logged to stderr and to logs/tb.log.
 
 Usage:
   python3 tools/tb.py doctor
-  python3 tools/tb.py build   [--env tidbyt]
-  python3 tools/tb.py flash   [--env tidbyt]
+  python3 tools/tb.py deps                      # patch+integrate BTstack into Bluepad32 (idempotent)
+  python3 tools/tb.py build   [--env tidbyt] [--project spikes/s1-bluepad32]
+  python3 tools/tb.py flash   [--env tidbyt] [--project spikes/s1-bluepad32]
   python3 tools/tb.py monitor [--seconds 15] [--no-reset] [--grep PATTERN]
   python3 tools/tb.py ip      [--seconds 20]
   python3 tools/tb.py backup
   python3 tools/tb.py restore --image backups/<file>.bin --yes
   python3 tools/tb.py test    [unit|integration|device|all]
   python3 tools/tb.py sim
+  python3 tools/tb.py screen  [--host IP | --serial] [--scale 10]  # live 64x32 frame -> logs/screen-*.png
+  python3 tools/tb.py health  [--host IP | --serial]
 
 Config: copy .env.example to .env (gitignored) for WiFi credentials etc.
 Override the serial port with TIDBYT_PORT=/dev/cu.xxx.
@@ -105,6 +108,22 @@ def run(cmd: list[str], env: dict[str, str] | None = None, check: bool = True) -
     return rc
 
 
+def open_serial(port: str, timeout: float = 0.2):
+    """Open the UART WITHOUT resetting the ESP32.
+
+    The auto-reset circuit pulls EN low only when RTS and DTR disagree; pyserial's default
+    open (both deasserted then toggled) reboots the board on macOS. Asserting both lines
+    *before* open keeps it running (verified 2026-12-06 on the Gen1 CP210x/CH34x bridge).
+    """
+    import serial
+    s = serial.Serial()
+    s.port, s.baudrate, s.timeout = port, 115200, timeout
+    s.dtr = True
+    s.rts = True
+    s.open()
+    return s
+
+
 def capture_serial(seconds: float, reset: bool, port: str) -> list[str]:
     """Read the device's UART for `seconds`. Optionally pulse EN to reboot into the app."""
     try:
@@ -115,13 +134,15 @@ def capture_serial(seconds: float, reset: bool, port: str) -> list[str]:
     LOG_DIR.mkdir(exist_ok=True)
     out = LOG_DIR / f"serial-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
     lines: list[str] = []
-    with serial.Serial(port, 115200, timeout=0.2) as s:
+    with open_serial(port) as s:
         if reset:
             log.info("rebooting device via RTS (DTR low keeps it out of the bootloader)")
             s.dtr = False
             s.rts = True
             time.sleep(0.1)
             s.rts = False
+        else:
+            log.info("attaching without reset")
         buf = b""
         end = time.time() + seconds
         while time.time() < end:
@@ -134,6 +155,17 @@ def capture_serial(seconds: float, reset: bool, port: str) -> list[str]:
 
 
 # ---------------------------------------------------------------- commands
+
+def project_args(a: argparse.Namespace) -> list[str]:
+    if not getattr(a, "project", None):
+        return []
+    d = ROOT / a.project
+    if not (d / "platformio.ini").exists():
+        log.error("no platformio.ini in %s", d)
+        sys.exit(2)
+    log.info("project dir: %s", a.project)
+    return ["-d", str(d)]
+
 
 def cmd_doctor(_: argparse.Namespace) -> None:
     ok = True
@@ -157,12 +189,47 @@ def cmd_doctor(_: argparse.Namespace) -> None:
     sys.exit(0 if ok else 1)
 
 
+BP32 = ROOT / "external" / "bluepad32"
+
+
+def cmd_deps(_: argparse.Namespace) -> None:
+    """Bluepad32 needs BTstack patched and copied in as an ESP-IDF component. Idempotent."""
+    btstack = BP32 / "external" / "btstack"
+    if not (btstack / "port" / "esp32" / "integrate_btstack.py").exists():
+        log.info("bluepad32/btstack submodules missing; initialising")
+        run(["git", "submodule", "update", "--init", "--recursive", "--depth", "1"])
+    for patch in sorted((BP32 / "external" / "patches").glob("*.patch")):
+        applied = subprocess.call(["git", "apply", "--reverse", "--check", str(patch)], cwd=btstack,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+        if applied:
+            log.info("btstack patch already applied: %s", patch.name)
+        else:
+            rc = subprocess.call(["git", "apply", str(patch)], cwd=btstack)
+            if rc != 0:
+                log.error("failed to apply btstack patch %s", patch.name)
+                sys.exit(rc)
+            log.info("applied btstack patch: %s", patch.name)
+    comp = BP32 / "src" / "components" / "btstack"
+    if comp.exists():
+        log.info("btstack component already integrated: %s", comp.relative_to(ROOT))
+    else:
+        log.info("integrating btstack as component -> %s", comp.relative_to(ROOT))
+        env = dict(os.environ, IDF_PATH="../../../../src")
+        rc = subprocess.call([sys.executable, "integrate_btstack.py"], cwd=btstack / "port" / "esp32", env=env)
+        if rc != 0 or not comp.exists():
+            log.error("integrate_btstack.py failed (rc=%d)", rc)
+            sys.exit(rc or 1)
+        log.info("btstack integrated OK")
+    log.info("deps OK")
+
+
 def cmd_build(a: argparse.Namespace) -> None:
     env = load_dotenv()
     for k in ["TIDBYT_WIFI_SSID", "TIDBYT_WIFI_PASSWORD", "TIDBYT_REMOTE_URL"]:
         env.setdefault(k, "")
-    run(["pio", "run", "-e", a.env], env=env)
-    elf = ROOT / ".pio" / "build" / a.env / "firmware.bin"
+    proj = project_args(a)
+    run(["pio", "run", "-e", a.env] + proj, env=env)
+    elf = (ROOT / a.project if a.project else ROOT) / ".pio" / "build" / a.env / "firmware.bin"
     if elf.exists():
         log.info("firmware: %s (%d KiB)", elf.relative_to(ROOT), elf.stat().st_size // 1024)
     log.info("build OK (env=%s)", a.env)
@@ -178,7 +245,7 @@ def cmd_flash(a: argparse.Namespace) -> None:
     for k in ["TIDBYT_WIFI_SSID", "TIDBYT_WIFI_PASSWORD", "TIDBYT_REMOTE_URL"]:
         env.setdefault(k, "")
     port = find_port()
-    run(["pio", "run", "-e", a.env, "-t", "upload", "--upload-port", port], env=env)
+    run(["pio", "run", "-e", a.env, "-t", "upload", "--upload-port", port] + project_args(a), env=env)
     log.info("flash OK (env=%s, port=%s). Tip: `tb.py monitor` to watch it boot", a.env, port)
 
 
@@ -264,13 +331,112 @@ def cmd_sim(_: argparse.Namespace) -> None:
     os.execv(str(sim), [str(sim)])
 
 
+def try_host(host: str | None) -> str | None:
+    """Explicit --host, else mDNS; None if the device isn't reachable over the network."""
+    if host:
+        return host
+    try:
+        ip = socket.gethostbyname(MDNS_HOST)
+        log.info("mDNS %s -> %s", MDNS_HOST, ip)
+        return ip
+    except OSError:
+        log.info("mDNS %s not resolvable", MDNS_HOST)
+        return None
+
+
+def serial_command(cmd: str, prefix: str, timeout: float = 4.0) -> str:
+    """Send a console command over USB serial (no reboot) and return the first line starting with prefix."""
+    port = find_port()
+    with open_serial(port, timeout=0.1) as ser:
+        ser.reset_input_buffer()
+        ser.write(b"\r\n" + cmd.encode() + b"\r\n")
+        log.info("serial> %s", cmd)
+        buf, end = b"", time.time() + timeout
+        while time.time() < end:
+            buf += ser.read(16384)
+            text = ANSI.sub("", buf.decode("utf-8", "replace"))
+            for line in text.splitlines():
+                if line.startswith(prefix) and (line.endswith("=") or line.endswith("}") or len(line) > 8000):
+                    return line
+        log.error("no '%s' reply over serial within %.0fs (is the firmware's console running?)", prefix.strip(), timeout)
+        sys.exit(1)
+
+
+def write_png(path: Path, w: int, h: int, rgb: bytes) -> None:
+    """Minimal PNG writer (no Pillow dependency)."""
+    import struct, zlib
+    raw = b"".join(b"\x00" + rgb[y * w * 3:(y + 1) * w * 3] for y in range(h))
+    def chunk(t: bytes, d: bytes) -> bytes:
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def grab_frame(a: argparse.Namespace) -> tuple[int, int, bytes, str]:
+    import base64, urllib.request
+    host = None if a.serial else try_host(a.host)
+    if host:
+        url = f"http://{host}/api/v1/screen.ppm"
+        t0 = time.time()
+        try:
+            data = urllib.request.urlopen(url, timeout=5).read()
+            log.info("GET %s -> %d bytes in %.0fms", url, len(data), (time.time() - t0) * 1000)
+            parts = data.split(b"\n", 3)
+            w, h = map(int, parts[1].split())
+            return w, h, parts[3], "http"
+        except OSError as e:
+            log.warning("HTTP screen grab failed (%s); falling back to serial", e)
+    line = serial_command("screen", "SCREEN ")
+    _, w, h, n, b64 = line.split(" ", 4)
+    rgb = base64.b64decode(b64.strip())
+    if len(rgb) != int(n):
+        log.error("serial frame length mismatch: got %d, expected %s", len(rgb), n)
+        sys.exit(1)
+    log.info("serial frame %sx%s (%d bytes) OK", w, h, len(rgb))
+    return int(w), int(h), rgb, "serial"
+
+
+def cmd_screen(a: argparse.Namespace) -> None:
+    w, h, rgb, via = grab_frame(a)
+    s = a.scale
+    big = bytearray()
+    for y in range(h * s):
+        row = rgb[(y // s) * w * 3:(y // s + 1) * w * 3]
+        for x in range(w):
+            big += row[x * 3:x * 3 + 3] * s
+    LOG_DIR.mkdir(exist_ok=True)
+    out = LOG_DIR / f"screen-{dt.datetime.now():%Y%m%d-%H%M%S}.png"
+    write_png(out, w * s, h * s, bytes(big))
+    lit = sum(1 for i in range(0, len(rgb), 3) if max(rgb[i:i + 3]) > 40)
+    log.info("screen via %s saved -> %s (%dx%d, %d/%d pixels lit >40)", via, out.relative_to(ROOT), w * s, h * s, lit, w * h)
+    print(out)
+
+
+def cmd_health(a: argparse.Namespace) -> None:
+    import json, urllib.request
+    host = None if a.serial else try_host(a.host)
+    if host:
+        try:
+            body = urllib.request.urlopen(f"http://{host}/api/v1/health", timeout=5).read().decode()
+            log.info("health via http %s", host)
+            print(json.dumps(json.loads(body), indent=2))
+            return
+        except OSError as e:
+            log.warning("HTTP health failed (%s); falling back to serial", e)
+    line = serial_command("health", "HEALTH ")
+    log.info("health via serial")
+    print(json.dumps(json.loads(line[len("HEALTH "):]), indent=2))
+
+
 def main() -> None:
     setup_logging()
     p = argparse.ArgumentParser(prog="tb", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor").set_defaults(fn=cmd_doctor)
-    b = sub.add_parser("build"); b.add_argument("--env", default=DEFAULT_ENV); b.set_defaults(fn=cmd_build)
-    f = sub.add_parser("flash"); f.add_argument("--env", default=DEFAULT_ENV)
+    sub.add_parser("deps").set_defaults(fn=cmd_deps)
+    b = sub.add_parser("build"); b.add_argument("--env", default=DEFAULT_ENV); b.add_argument("--project")
+    b.set_defaults(fn=cmd_build)
+    f = sub.add_parser("flash"); f.add_argument("--env", default=DEFAULT_ENV); f.add_argument("--project")
     f.add_argument("--no-backup-check", action="store_true"); f.set_defaults(fn=cmd_flash)
     m = sub.add_parser("monitor"); m.add_argument("--seconds", type=float, default=15)
     m.add_argument("--no-reset", action="store_true"); m.add_argument("--grep"); m.set_defaults(fn=cmd_monitor)
@@ -281,6 +447,10 @@ def main() -> None:
     t = sub.add_parser("test"); t.add_argument("suite", nargs="?", default="all",
                                                choices=["unit", "integration", "device", "all"]); t.set_defaults(fn=cmd_test)
     sub.add_parser("sim").set_defaults(fn=cmd_sim)
+    sc = sub.add_parser("screen"); sc.add_argument("--host"); sc.add_argument("--scale", type=int, default=10)
+    sc.add_argument("--serial", action="store_true", help="force USB serial instead of HTTP"); sc.set_defaults(fn=cmd_screen)
+    he = sub.add_parser("health"); he.add_argument("--host"); he.add_argument("--serial", action="store_true")
+    he.set_defaults(fn=cmd_health)
     a = p.parse_args()
     log.info("tb %s", " ".join(sys.argv[1:]))
     a.fn(a)

@@ -7,3 +7,4 @@ sdkconfig.old
 backups/
 logs/
 __pycache__/
+spikes/*/sdkconfig.old
