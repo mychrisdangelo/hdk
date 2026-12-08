@@ -454,7 +454,7 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(13, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Prism + Screensaver + Computers + Controller settings + Settings + About
+  TEST_ASSERT_EQUAL_INT(14, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Prism + Digdash + Screensaver + Computers + Controller settings + Settings + About
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
@@ -463,14 +463,15 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(MENU_APP_LANDER, items[5].kind);  // the games sit together
   TEST_ASSERT_EQUAL(MENU_APP_DUSTRUN, items[6].kind);
   TEST_ASSERT_EQUAL(MENU_APP_PRISM, items[7].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_SAVER, items[8].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[9].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_DIGDASH, items[8].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_SAVER, items[9].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[10].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(14, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[10].kind);  // NETWORK (only on a build with WiFi), Controller settings,
-  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[11].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_SETTINGS, items[12].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_ABOUT, items[13].kind);  // ABOUT last
+  TEST_ASSERT_EQUAL_INT(15, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[11].kind);  // NETWORK (only on a build with WiFi), Controller settings,
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[12].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_SETTINGS, items[13].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_ABOUT, items[14].kind);  // ABOUT last
   TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
 }
 
@@ -482,7 +483,7 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   app_menu_items(&app, items, APP_MENU_MAX);
   app.menu_cursor = 0;
   press(BTN_UP, 0);  // wraps to the last row: About
-  TEST_ASSERT_EQUAL_INT(12, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(13, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);  // its submenu
@@ -517,13 +518,13 @@ static void test_menu_survives_a_session_ending_under_the_cursor(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
   press(BTN_PS, 0);
-  app.menu_cursor = 12;  // About, the last row
-  post("/hooks", "session_end", "mac-b");  // 12 rows now: the cursor points past the end
+  app.menu_cursor = 13;  // About, the last row
+  post("/hooks", "session_end", "mac-b");  // 13 rows now: the cursor points past the end
   fb_t fb;
   app_render(&app, &fb, now);  // must not read past the list
   press(BTN_DOWN, 0);
-  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 12);
-  app.menu_cursor = 11;
+  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 13);
+  app.menu_cursor = 12;
   press(BTN_CROSS, 0);  // clamped to the last row (About), not garbage
   TEST_ASSERT_EQUAL(VIEW_ABOUT, app.view);
 }
@@ -2108,6 +2109,69 @@ static void test_prism_from_the_menu_plays_pauses_and_comes_back(void) {
   TEST_ASSERT_EQUAL(PRISM_PLAYING, g->state);
 }
 
+// ================================================================ DIGDASH (in the app; the game itself: test_digdash)
+
+static void test_digdash_from_the_menu_plays_pauses_and_comes_back(void) {
+  int row = menu_index(MENU_APP_DIGDASH);
+  TEST_ASSERT_EQUAL_INT(menu_index(MENU_APP_PRISM) + 1, row);  // with the other games
+  open_app(MENU_APP_DIGDASH);
+  TEST_ASSERT_EQUAL(VIEW_DIGDASH, app.view);
+  digdash_t* g = &app.digdash;
+  TEST_ASSERT_EQUAL(DIGDASH_TITLE, g->state);
+  render_golden("digdash_app_title");
+  press(BTN_CROSS, 0);  // start
+  TEST_ASSERT_EQUAL(DIGDASH_PLAYING, g->state);
+  fx_free(&fx);
+  uint32_t t = now;
+  app_on_tick(&app, t += 25, &fx);
+  TEST_ASSERT_TRUE(rumbled(80));  // the start: a tick
+  int32_t x0 = g->x;
+  now = t;
+  press(BTN_RIGHT, 0);  // walk (a press with no release: a short pulse)
+  for (int i = 0; i < 4; i++) app_on_tick(&app, t += 25, &fx);
+  now = t;
+  TEST_ASSERT_TRUE(g->x > x0);
+  press(BTN_OPTIONS, 0);  // OPTIONS pauses in the game
+  TEST_ASSERT_EQUAL(DIGDASH_PAUSED, g->state);
+  int32_t x = g->x;
+  for (int i = 1; i <= 5; i++) app_on_tick(&app, now + 100u * i, &fx);
+  TEST_ASSERT_EQUAL_INT32(x, g->x);
+  press(BTN_OPTIONS, 0);
+  TEST_ASSERT_EQUAL(DIGDASH_PLAYING, g->state);
+  g->score = 42;
+  press(BTN_CIRCLE, 0);  // ○ is the shovel swipe in here: it stays in the game
+  TEST_ASSERT_EQUAL(VIEW_DIGDASH, app.view);
+  TEST_ASSERT_EQUAL(DIGDASH_PLAYING, g->state);
+  TEST_ASSERT_TRUE(g->swipe > 0);
+  press(BTN_PS, 0);  // only PS / Home leaves, and the run pauses
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL(DIGDASH_PAUSED, g->state);
+  app.menu_cursor = row;
+  render_golden("menu_digdash_paused");  // DIGDASH (PAUSED 42)
+  open_app(MENU_APP_DIGDASH);  // the same run, still paused
+  TEST_ASSERT_EQUAL(DIGDASH_PAUSED, g->state);
+  TEST_ASSERT_EQUAL_INT(42, g->score);
+  press(BTN_OPTIONS, 0);
+  TEST_ASSERT_EQUAL(DIGDASH_PLAYING, g->state);
+}
+
+static void test_digdash_pauses_when_a_prompt_or_ps_takes_the_screen(void) {
+  open_app(MENU_APP_DIGDASH);
+  press(BTN_CROSS, 0);
+  TEST_ASSERT_TRUE(digdash_running(&app.digdash));
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(DIGDASH_PAUSED, app.digdash.state);
+  press(BTN_CIRCLE, 0);  // prompt → Home (it stays waiting)
+  open_app(MENU_APP_DIGDASH);
+  press(BTN_OPTIONS, 0);
+  TEST_ASSERT_TRUE(digdash_running(&app.digdash));
+  press(BTN_PS, 0);
+  app_on_tick(&app, now, &fx);
+  TEST_ASSERT_EQUAL(DIGDASH_PAUSED, app.digdash.state);
+}
+
 static void test_prism_pauses_when_a_prompt_or_ps_takes_the_screen(void) {
   open_app(MENU_APP_PRISM);
   press(BTN_CROSS, 0);
@@ -3011,6 +3075,8 @@ int main(void) {
   RUN_TEST(test_dustrun_shows_the_bang_when_a_prompt_waits_and_switch_labels);
   RUN_TEST(test_prism_from_the_menu_plays_pauses_and_comes_back);
   RUN_TEST(test_prism_pauses_when_a_prompt_or_ps_takes_the_screen);
+  RUN_TEST(test_digdash_from_the_menu_plays_pauses_and_comes_back);
+  RUN_TEST(test_digdash_pauses_when_a_prompt_or_ps_takes_the_screen);
   RUN_TEST(test_prism_fires_on_the_held_switch_a_and_buzzes_at_game_over);
   RUN_TEST(test_prism_is_playable_from_the_web_remote_hold);
   RUN_TEST(test_network_row_opens_the_network_level);

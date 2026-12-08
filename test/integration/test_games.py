@@ -96,3 +96,33 @@ def test_prism_opens_from_the_menu_plays_and_comes_back(sim):
     assert sim.state()["view"] == "prism"
     sim.press("ps")
     assert sim.state()["view"] == "menu"
+
+
+def test_digdash_opens_from_the_menu_plays_and_comes_back(sim):
+    """DIGDASH sits right under PRISM; ✕ starts and jumps, ↓ puts the shovel down in the air, ○ swipes the shovel
+    (it never leaves the game), OPTIONS pauses in-game, only PS leaves (the run pauses), and the run is still there."""
+    sim.press("ps")
+    rows = []
+    for _ in range(30):
+        rows.append(sim.state().get("menu_row"))
+        sim.press("down")
+        if sim.state().get("menu_row") == rows[0]:
+            break
+    assert rows.index("digdash") == rows.index("prism") + 1
+    assert rows[-1] == "about"
+    open_row(sim, "digdash")
+    assert sim.state()["view"] == "digdash"
+    sim.press("cross")    # start
+    sim.press("cross")    # jump
+    sim.press("down")     # shovel down
+    sim.press("circle")   # the shovel swipe: ○ / B never leaves the game
+    assert sim.state()["view"] == "digdash"
+    sim.press("options")  # pause in-game: stays on the game
+    assert sim.state()["view"] == "digdash"
+    sim.press("options")  # resume
+    sim.press("ps")       # only PS / Home leaves
+    assert sim.state()["view"] == "menu"
+    open_row(sim, "digdash")
+    assert sim.state()["view"] == "digdash"
+    sim.press("ps")
+    assert sim.state()["view"] == "menu"

@@ -15,6 +15,7 @@
 #include "core/lander.h"
 #include "core/dustrun.h"
 #include "core/prism.h"
+#include "core/digdash.h"
 #include "core/screensaver.h"
 
 #define APP_MAX_SESSIONS 12
@@ -190,7 +191,7 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT, VIEW_PRISM, VIEW_NAME_KEYS, VIEW_NAME_LIST, VIEW_SETTINGS } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT, VIEW_PRISM, VIEW_NAME_KEYS, VIEW_NAME_LIST, VIEW_SETTINGS, VIEW_DIGDASH } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
 
 // The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
 // ✕ on a session drills into its submenu (OPEN · STOP · MODE · NAME); MODE and NAME (MENU_LEVEL_WORD) drill once more.
@@ -199,7 +200,7 @@ typedef enum {
   MENU_NONE = -1,
   // top level
   MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET,
-  MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_PRISM, MENU_APP_SAVER, MENU_APP_ABOUT, MENU_APP_SETTINGS,
+  MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_PRISM, MENU_APP_SAVER, MENU_APP_ABOUT, MENU_APP_SETTINGS, MENU_APP_DIGDASH,
   // a session's submenu
   MENU_SESSION_OPEN, MENU_SESSION_OPEN_BIG /* straight into READ */, MENU_SESSION_STOP, MENU_SESSION_MODE,
   MENU_SESSION_WORD,
@@ -278,6 +279,7 @@ typedef struct {
   lander_t lander;     // the LANDER app (PS menu)
   dustrun_t dustrun;   // the DUSTRUN app (PS menu)
   prism_t prism;       // the PRISM app (PS menu)
+  digdash_t digdash;   // the DIGDASH app (PS menu)
   saver_t saver;       // the SCREENSAVER app (PS menu)
   // SETTINGS (core/settings.h, apps/settings_app.c): brightness, colour gains, idle screensaver / screen off,
   // READ text speed (set.text_speed: READ's ↑/↓ changes the same value), rumble. The shell loads them at boot
