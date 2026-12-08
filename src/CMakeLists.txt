@@ -15,3 +15,12 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -fstack-usage -fcallgraph-info=s
 
 # display.cpp: turn the HUB75 driver's busy-wait in flipDMABuffer() into a sleeping poll (see the comment there).
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=i2s_parallel_is_previous_buffer_free")
+
+# Panel colour depth: the DMA bit-planes live in internal RAM and scale with it (8-bit: 45.7 KB). Tried 6-bit on
+# 2026-12-07 (2374, USB-only): the panel took 8 KB less, yet free internal heap went DOWN (29.5 → 22.5 KB, min 23 →
+# 16 KB, largest block 19 → 12 KB): other allocators take internal RAM when it's there and the layout fragments
+# worse. So 8 stays. PUBLIC on the HUB75 library so display.cpp sees the same struct layout.
+set(TIDBYT_PANEL_BITS 8)
+idf_component_get_property(hub75_lib HUB75 COMPONENT_LIB)
+target_compile_definitions(${hub75_lib} PUBLIC PIXEL_COLOR_DEPTH_BITS=${TIDBYT_PANEL_BITS})
+message(STATUS "HUB75 panel colour depth: ${TIDBYT_PANEL_BITS} bits")
