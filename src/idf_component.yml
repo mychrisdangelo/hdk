@@ -1,0 +1,4 @@
+## ESP-IDF component manager: dependencies of the firmware component (src/).
+## mDNS left ESP-IDF core in 5.0; it comes from the Espressif registry (pinned in dependencies.lock).
+dependencies:
+  espressif/mdns: "^1.4.0"

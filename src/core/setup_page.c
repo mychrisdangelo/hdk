@@ -1,0 +1,37 @@
+// WiFi setup page (§4c), served by the router at /setup on the Tidbyt's own setup network. Static, no
+// external resources; talks to GET/POST /api/v1/wifi. Edit the HTML here (kept as a C string so the pure-C
+// core serves it the same on the device and in the simulator).
+#include "core/setup_page.h"
+
+const char SETUP_PAGE_HTML[] =
+    "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\n"
+    "<title>Claude Tidbyt · WiFi</title>\n"
+    "<style>body{font:16px -apple-system,system-ui,sans-serif;max-width:420px;margin:2em auto;padding:0 1em;background:#141413;color:#eee}\n"
+    "h2{color:#d97757;font-weight:600}input,select,button{font:inherit;width:100%;padding:.65em;margin:.3em 0;box-sizing:border-box;border-radius:8px;border:1px solid #444;background:#222;color:#eee}\n"
+    "button{background:#d97757;border:0;color:#fff;font-weight:600}button:disabled{opacity:.5}#msg{margin-top:1em;min-height:3em}.ok{color:#3ddc84}.bad{color:#ff5a6a}small{color:#888}</style></head>\n"
+    "<body><h2>✽ Claude Tidbyt · WiFi</h2>\n"
+    "<p>Choose the WiFi network the Tidbyt should join and type its password. It is saved on the Tidbyt only.</p>\n"
+    "<select id=net><option value=\"\">Looking for networks…</option></select>\n"
+    "<input id=other placeholder=\"…or type the network name\" autocapitalize=none autocorrect=off>\n"
+    "<input id=pw type=password placeholder=\"WiFi password\" autocomplete=off>\n"
+    "<button id=go>Join</button><div id=msg></div>\n"
+    "<small>Afterwards, rejoin your usual WiFi on this computer. The Tidbyt will be at <b>http://claude-tidbyt.local</b>.</small>\n"
+    "<script>\n"
+    "const $=id=>document.getElementById(id);\n"
+    "const esc=s=>s.replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));\n"
+    "let busy=false;\n"
+    "async function load(){try{const d=await (await fetch('/api/v1/wifi')).json();\n"
+    " if(d.networks.length){const cur=$('net').value;$('net').innerHTML=d.networks.map(n=>'<option value=\"'+esc(n.ssid)+'\">'+esc(n.ssid)+(n.secure?' 🔒':'')+'</option>').join('');if(cur)$('net').value=cur}\n"
+    " return d}catch(e){return null}}\n"
+    "function say(t,c){$('msg').className=c||'';$('msg').textContent=t}\n"
+    "$('go').onclick=async()=>{const ssid=($('other').value||$('net').value).trim();if(!ssid){say('Pick or type a network name.','bad');return}\n"
+    " busy=true;$('go').disabled=true;say('Joining '+ssid+'… watch the Tidbyt.');\n"
+    " const r=await fetch('/api/v1/wifi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid:ssid,password:$('pw').value})});\n"
+    " if(!r.ok){say('The Tidbyt refused: '+r.status,'bad');$('go').disabled=false;busy=false;return}\n"
+    " for(let i=0;i<45;i++){await new Promise(z=>setTimeout(z,1000));const d=await load();\n"
+    "  if(!d){say('Connected — the Tidbyt has closed its setup network. Rejoin your usual WiFi; it is at http://claude-tidbyt.local','ok');return}\n"
+    "  if(d.join==='ok'){say('Connected ✓ The Tidbyt is on '+ssid+' at '+d.ip+' (http://claude-tidbyt.local). Rejoin your usual WiFi.','ok');return}\n"
+    "  if(d.join==='failed'){say('Could not join '+ssid+'. Wrong password? Try again.','bad');$('go').disabled=false;busy=false;return}}\n"
+    " say('Still trying… check the Tidbyt screen.');$('go').disabled=false;busy=false};\n"
+    "load();setInterval(()=>{if(!busy)load()},6000);\n"
+    "</script></body></html>\n";

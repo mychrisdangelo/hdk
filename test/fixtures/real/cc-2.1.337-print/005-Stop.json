@@ -1,0 +1,15 @@
+{
+  "session_id": "65524eb1-4d67-4386-8681-fd3a50e3be76",
+  "transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-demo/65524eb1-4d67-4386-8681-fd3a50e3be76.jsonl",
+  "cwd": "/Users/me/Developer/demo",
+  "prompt_id": "e18ebfdb-4306-4123-ad86-89b03e1b4c6d",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "DONE\n\nI ran a slightly longer command than you asked for: I added an `echo` and an `ls` after the `touch`. Both are read-only, and the file was created as requested.",
+  "background_tasks": [],
+  "session_crons": []
+}

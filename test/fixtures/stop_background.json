@@ -1,0 +1,34 @@
+{
+  "session_id": "abc12345-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-hdk/abc.jsonl",
+  "cwd": "/Users/me/Developer/hdk",
+  "prompt_id": "e18ebfdb-4306-4123-ad86-89b03e1b4c6d",
+  "permission_mode": "default",
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "Started the watcher and a reviewer.",
+  "background_tasks": [
+    {
+      "id": "task-001",
+      "type": "shell",
+      "status": "running",
+      "description": "tail logs",
+      "command": "tail -f logs/sim.log"
+    },
+    {
+      "id": "task-002",
+      "type": "subagent",
+      "status": "running",
+      "description": "Review the diff",
+      "agent_type": "general-purpose"
+    }
+  ],
+  "session_crons": [
+    {
+      "id": "cron-001",
+      "schedule": "0 9 * * 1-5",
+      "recurring": true,
+      "prompt": "check the build"
+    }
+  ]
+}

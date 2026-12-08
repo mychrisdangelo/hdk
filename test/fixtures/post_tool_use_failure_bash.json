@@ -1,0 +1,17 @@
+{
+  "session_id": "abc12345-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-hdk/abc.jsonl",
+  "cwd": "/Users/me/Developer/hdk",
+  "prompt_id": "e18ebfdb-4306-4123-ad86-89b03e1b4c6d",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUseFailure",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "pio test -e native",
+    "description": "Run unit tests"
+  },
+  "tool_use_id": "toolu_01ABC",
+  "error": "Exit code 1\nError: 3 tests failed",
+  "is_interrupt": false,
+  "duration_ms": 4187
+}

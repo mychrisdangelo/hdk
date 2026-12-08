@@ -1,0 +1,19 @@
+{
+  "session_id": "abc12345-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/me/.claude/projects/x/abc.jsonl",
+  "cwd": "/Users/me/Developer/hdk",
+  "permission_mode": "auto",
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "All 6 tests pass. I fixed the off-by-one in the ticker.",
+  "background_tasks": [
+    {
+      "id": "b1",
+      "description": "python3 tools/bridge.py"
+    },
+    {
+      "id": "b2",
+      "description": "pio test"
+    }
+  ]
+}

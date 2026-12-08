@@ -1,0 +1,25 @@
+{
+  "session_id": "65524eb1-4d67-4386-8681-fd3a50e3be76",
+  "transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-demo/65524eb1-4d67-4386-8681-fd3a50e3be76.jsonl",
+  "cwd": "/Users/me/Developer/demo",
+  "prompt_id": "e18ebfdb-4306-4123-ad86-89b03e1b4c6d",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "touch /Users/me/Developer/demo/touched.txt && echo \"touch ok: $(date) exit=$?\" && ls -l /Users/me/Developer/demo/touched.txt",
+    "description": "Create touched.txt file in scratchpad e2e directory"
+  },
+  "tool_response": {
+    "stdout": "touch ok: Sun Dec  6 17:29:27 PST 2026 exit=0\n-rw-r--r--@ 1 me  staff  0 Dec  6 17:29 /Users/me/Developer/demo/touched.txt",
+    "stderr": "",
+    "interrupted": false,
+    "isImage": false,
+    "noOutputExpected": false
+  },
+  "tool_use_id": "toolu_01K78XgjwvyGp1XXUrCB5Gkb",
+  "duration_ms": 138
+}

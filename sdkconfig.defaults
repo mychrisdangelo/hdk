@@ -1,0 +1,71 @@
+# Claude Tidbyt firmware sdkconfig defaults — Tidbyt Gen1 (ESP32-D0WD-V3, 8MB flash, 8MB PSRAM). Proven in spike S1.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_XTAL_FREQ_AUTO=y
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS=y
+
+# --- PSRAM: keep internal RAM for DMA (HUB75), BT controller and WiFi
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# --- Bluetooth: controller only (BTstack host from Bluepad32), dual mode for BR/EDR (DualSense)
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_ONLY=y
+CONFIG_BTDM_CTRL_MODE_BTDM=y
+CONFIG_BTDM_CTRL_BR_EDR_MAX_ACL_CONN=3
+CONFIG_BTDM_CTRL_BLE_MAX_CONN=3
+CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN=0
+CONFIG_BTDM_CTRL_AUTO_LATENCY=y
+CONFIG_BTDM_CTRL_MODEM_SLEEP=n
+
+# --- WiFi + BT on one radio
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# --- Bluepad32
+CONFIG_BLUEPAD32_MAX_DEVICES=2
+CONFIG_BLUEPAD32_PLATFORM_CUSTOM=y
+CONFIG_BTSTACK_AUDIO=n
+
+# --- HTTP over WiFi (src/platform/esp32/http_wifi.c): every parked decision holds a socket.
+#     Two servers (:80 plain, :443 HTTPS), each uses 3 sockets itself → 10 for clients, split at boot by
+#     HTTPS ONLY (off: 5 + 5, on: 2 + 8). 16 is lwIP's maximum in this IDF.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# --- HTTPS with the Tidbyt's own key (tls_key.c): esp_https_server on :443, TLS 1.2 ECDHE-ECDSA P-256.
+#     mbedTLS allocates in PSRAM (16 KB in + 4 KB out record buffers per session, handshake bignums): internal RAM
+#     is the scarce one (~37 KB free after Bluetooth). The cert-select hook only times handshakes (it keeps the
+#     configured certificate).
+CONFIG_ESP_HTTPS_SERVER_ENABLE=y
+CONFIG_ESP_TLS_SERVER_CERT_SELECT_HOOK=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
+# --- UART0 is the USB tether (src/platform/esp32/tether_uart.c) *and* the log stream:
+#     Bluepad32's own REPL must not read it.
+CONFIG_BLUEPAD32_USB_CONSOLE_ENABLE=n
+
+# WiFi buffers: few fixed RX buffers in internal RAM, and 6 fixed TX (IDF keeps TX static
+# when PSRAM is on). The 16+16 defaults left 5KB internal with the setup network on.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER=y
+CONFIG_ESP_WIFI_TX_BUFFER_TYPE=0
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
+# sys_evt runs our WiFi event handler (scan results, join/save): 2304 overflowed
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=3584
+# lets EXT_RAM_BSS_ATTR put big statics (app state, framebuffer) in PSRAM
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+
+# USB tether + logs at 921600 (2026-12-07): at 115200 the live screen mirror + logs saturated the cable and
+# log writes stalled the render loop and Bluetooth setup (Joy-Con setup timeouts, ~30% late frames).
+CONFIG_ESP_CONSOLE_UART_CUSTOM=y
+CONFIG_ESP_CONSOLE_UART_CUSTOM_NUM_0=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=921600

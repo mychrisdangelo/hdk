@@ -1,0 +1,23 @@
+{
+  "session_id": "0a38e9c2-46ea-404e-91a0-fa14fbb2a37d",
+  "transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-demo/0a38e9c2-46ea-404e-91a0-fa14fbb2a37d.jsonl",
+  "cwd": "/Users/me/Developer/demo",
+  "prompt_id": "9c9497de-13c7-438d-a0e0-6324af50dd59",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "/Users/me/Developer/demo/notes.txt",
+    "content": "hello"
+  },
+  "permission_suggestions": [
+    {
+      "type": "setMode",
+      "mode": "acceptEdits",
+      "destination": "session"
+    }
+  ]
+}

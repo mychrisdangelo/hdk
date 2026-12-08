@@ -2,3 +2,18 @@
 sdkconfig.old
 .vscode
 .production
+# Claude Tidbyt
+.env
+# API token tools/tb.py bakes into the firmware when TIDBYT_TOKEN isn't set
+.device-token
+backups/
+logs/
+__pycache__/
+spikes/*/sdkconfig.old
+.DS_Store
+# ESP-IDF component manager downloads (pinned by dependencies.lock)
+managed_components/
+
+# Claude Code: agent worktrees and local-settings backups
+.claude/worktrees/
+.claude/settings.local.json.bak*

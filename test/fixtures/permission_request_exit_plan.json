@@ -1,0 +1,23 @@
+{
+  "session_id": "abc12345-0000-4000-8000-000000000001",
+  "transcript_path": "/Users/me/.claude/projects/-Users-me-Developer-hdk/abc.jsonl",
+  "cwd": "/Users/me/Developer/hdk",
+  "prompt_id": "e18ebfdb-4306-4123-ad86-89b03e1b4c6d",
+  "permission_mode": "plan",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "ExitPlanMode",
+  "tool_input": {
+    "plan": "## Make the hooks honest\n\n1. Step 1: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n2. Step 2: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n3. Step 3: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n4. Step 4: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n5. Step 5: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n6. Step 6: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n7. Step 7: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n8. Step 8: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n9. Step 9: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n10. Step 10: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n11. Step 11: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n12. Step 12: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n13. Step 13: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n14. Step 14: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n15. Step 15: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n16. Step 16: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n17. Step 17: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n18. Step 18: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n19. Step 19: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n20. Step 20: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n21. Step 21: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n22. Step 22: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n23. Step 23: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n24. Step 24: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n25. Step 25: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n26. Step 26: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n27. Step 27: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n28. Step 28: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n29. Step 29: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n30. Step 30: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n31. Step 31: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n32. Step 32: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n33. Step 33: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n34. Step 34: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n35. Step 35: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n36. Step 36: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n37. Step 37: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n38. Step 38: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n39. Step 39: change the thing in `src/core/hooks.c` so it says \"what it does\" — and test it (café ✓).\n",
+    "planFilePath": "/Users/me/.claude/plans/make-the-hooks-honest.md"
+  },
+  "permission_suggestions": [
+    {
+      "type": "setMode",
+      "mode": "acceptEdits",
+      "destination": "session"
+    }
+  ]
+}
