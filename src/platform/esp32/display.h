@@ -29,6 +29,8 @@ typedef struct {
   uint32_t draw_us_max;  // pixel write time, max since the last display_stats() call
   uint32_t flip_us_max;  // flip wait (sleeping, not spinning), max since the last call
   uint32_t refresh_hz;   // panel scan rate the HUB75 driver settled on
+  uint32_t flip_us_total; // all flip waits since boot (sleeping): the shell subtracts it from its frame work time
+  uint32_t dma_bytes;    // internal DMA-capable RAM the panel's bit-planes + descriptors took at begin()
 } display_stats_t;
 
 void display_push(const uint8_t *rgb);
@@ -40,6 +42,7 @@ void display_set_brightness(int oe);
 void display_set_gains(uint8_t r_pct, uint8_t g_pct, uint8_t b_pct);
 // Snapshot; resets the *_max fields.
 void display_stats(display_stats_t *out);
+uint32_t display_flip_us_total(void);  // running total of flip waits (µs, wraps): cheap, no reset
 
 #ifdef __cplusplus
 }

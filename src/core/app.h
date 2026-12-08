@@ -353,7 +353,7 @@ typedef struct {
   uint8_t face_layout[PAD_KIND_COUNT];
   uint8_t display_order;  // this unit's LED panel wiring: DISPLAY_ORDERS index (0 = rgb); shell loads it from NVS
   uint32_t pad_hz;     // controller reports/s
-  char health_extra[1024];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
+  char health_extra[2048];  // shell-provided JSON object (e.g. heap, pad, link) reported as "device"; "" = none
   // Network, kept fresh by the shell. net_state "" = this build/sim has no WiFi (no NETWORK row, no IP shown).
   char net_state[12];  // "off" | "joining" | "up" | "setup" (the Tidbyt's own setup network is on)
   char net_ip[16];     // dotted quad while up, else ""

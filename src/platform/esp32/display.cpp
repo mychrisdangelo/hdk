@@ -46,6 +46,7 @@ static const char *TAG = "display";
 #define CLK 33
 #endif
 
+static display_stats_t s_stats;  // render task only (display_stats is called from the same task)
 static MatrixPanel_I2S_DMA *_matrix;  // NULL until display_initialize() succeeds
 
 int display_initialize() {
@@ -71,6 +72,7 @@ int display_initialize() {
   );
 
   MatrixPanel_I2S_DMA *m = new MatrixPanel_I2S_DMA(mxconfig);
+  size_t dma_before = heap_caps_get_free_size(MALLOC_CAP_DMA);
 
   // Set brightness and clear the screen.
   m->setBrightness8(DISPLAY_DEFAULT_BRIGHTNESS);
@@ -79,6 +81,9 @@ int display_initialize() {
     return 1;
   }
   _matrix = m;
+  s_stats.dma_bytes = (uint32_t)(dma_before - heap_caps_get_free_size(MALLOC_CAP_DMA));  // the panel's share
+  ESP_LOGI(TAG, "HUB75 DMA buffers: %u bytes of internal RAM (%d-bit colour, double-buffered)",
+           (unsigned)s_stats.dma_bytes, PIXEL_COLOR_DEPTH_BITS);
   _matrix->fillScreenRGB888(0, 0, 0);
   ESP_LOGI(TAG, "HUB75 64x32 up: panel refresh %d Hz, double-buffered", _matrix->calculated_refresh_rate);
 
@@ -121,7 +126,6 @@ extern "C" bool __wrap_i2s_parallel_is_previous_buffer_free() {
 }
 
 // ---------------------------------------------------------------- timed push
-static display_stats_t s_stats;  // render task only (display_stats is called from the same task)
 // Panel wiring: which source channel (0 r, 1 g, 2 b) each wire gets. Some Gen1 panels are wired differently.
 static volatile uint8_t s_ord[3] = {0, 1, 2};
 
@@ -191,7 +195,10 @@ void display_push(const uint8_t *rgb) {
   s_stats.refresh_hz = (uint32_t)_matrix->calculated_refresh_rate;
   if ((uint32_t)(t1 - t0) > s_stats.draw_us_max) s_stats.draw_us_max = (uint32_t)(t1 - t0);
   if ((uint32_t)(t2 - t1) > s_stats.flip_us_max) s_stats.flip_us_max = (uint32_t)(t2 - t1);
+  s_stats.flip_us_total += (uint32_t)(t2 - t1);
 }
+
+uint32_t display_flip_us_total(void) { return s_stats.flip_us_total; }
 
 void display_stats(display_stats_t *out) {
   *out = s_stats;

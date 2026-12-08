@@ -287,6 +287,36 @@ def cmd_build(a: argparse.Namespace) -> None:
         if not ok and a.strict:
             log.error("build --strict: shell stack estimate over budget (python3 tools/tb.py stack for the paths)")
             sys.exit(1)
+        if not size_check(a.env):  # memory budgets: over budget fails the build
+            sys.exit(1)
+
+
+def size_check(env: str) -> bool:
+    """IRAM / internal DRAM / app-slot budgets from the device ELF (tools/sizecheck.py). Logs every line, the delta
+    since the last build, warnings and failures. Returns False only when a budget is exceeded."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        import sizecheck
+        r = sizecheck.analyse(ROOT, env)
+    except Exception as e:  # noqa: BLE001 — a broken analysis must never break a build
+        log.warning("size check could not run: %s", e)
+        return True
+    for line in r.lines:
+        log.info("size: %s", line)
+    for w in r.warnings:
+        log.warning("size: %s", w)
+    for f in r.failures:
+        log.error("size: OVER BUDGET: %s", f)
+    log.info("size check %s (budgets in tools/sizecheck.py)", "OK" if r.ok else "FAILED")
+    return r.ok
+
+
+def cmd_size(a: argparse.Namespace) -> None:
+    """Memory budgets of the last device build (IRAM, internal DRAM, PSRAM, app slot)."""
+    if not (ROOT / ".pio" / "build" / a.env / "firmware.elf").exists():
+        log.error("no build for %s yet: python3 tools/tb.py build", a.env)
+        sys.exit(1)
+    sys.exit(0 if size_check(a.env) else 1)
 
 
 def stack_check(env: str, top: int = 5, full: bool = True, strict: bool = False, budget: int | None = None,
@@ -1302,6 +1332,8 @@ def main() -> None:
     b = sub.add_parser("build"); b.add_argument("--env", default=DEFAULT_ENV); b.add_argument("--project")
     b.add_argument("--strict", action="store_true", help="fail when the shell-stack estimate is over budget")
     b.set_defaults(fn=cmd_build)
+    sz = sub.add_parser("size", help="memory budgets of the last device build (IRAM, internal DRAM, PSRAM, app slot)")
+    sz.add_argument("--env", default=DEFAULT_ENV); sz.set_defaults(fn=cmd_size)
     st = sub.add_parser("stack", help="static worst-case shell-task stack from the device build (ELF + GCC call graphs)")
     st.add_argument("--env", default=DEFAULT_ENV); st.add_argument("--top", type=int, default=5)
     st.add_argument("--budget", type=int, help="bytes (default: SHELL_STACK_BYTES - --margin)")

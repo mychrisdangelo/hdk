@@ -19,6 +19,7 @@
 #include <esp_random.h>
 #include "core/core.h"
 #include "core/frame.h"
+#include "core/perf.h"
 #include "core/padmap.h"
 #include "core/router.h"
 #include <cJSON.h>
@@ -56,6 +57,7 @@ EXT_RAM_BSS_ATTR static app_t s_app;  // owned by the shell task only
 EXT_RAM_BSS_ATTR static fb_t s_fb;
 EXT_RAM_BSS_ATTR static frame_dedupe_t s_shown;  // last frame handed to the panel
 static frame_pacer_t s_pacer;
+EXT_RAM_BSS_ATTR static perf_hist_t s_perf;  // each loop pass's CPU work (events + tick + render + push, minus the flip's sleep)
 static uint32_t s_render_us_max;  // app_render + compare, max since the last health update
 static inflight_t s_inflight[MAX_INFLIGHT];
 static transport_reply_fn s_reply[TRANSPORT_COUNT];
@@ -498,7 +500,39 @@ static void sync_tls(void) {
   a->https_sockets = t.https_sockets;
 }
 
+// Every task's stack high-water mark (bytes never used), as JSON: {"shell":8280,"btstack":1940,...}. The lowest
+// one is logged when it changes, so a task creeping towards overflow shows up in the log before it crashes.
+static int task_stacks_json(char* out, size_t cap, uint32_t* lowest, char* lowest_name, size_t name_cap) {
+  enum { MAX_TASKS = 24 };
+  static TaskStatus_t st[MAX_TASKS];  // ~1 KB, the shell task's only (not on its stack)
+  UBaseType_t n = uxTaskGetSystemState(st, MAX_TASKS, NULL);
+  int len = snprintf(out, cap, "{");
+  *lowest = UINT32_MAX;
+  for (UBaseType_t i = 0; i < n && len < (int)cap - 40; i++) {
+    uint32_t free_b = (uint32_t)st[i].usStackHighWaterMark;  // ESP-IDF: bytes
+    len += snprintf(out + len, cap - len, "%s\"%.15s\":%u", i ? "," : "", st[i].pcTaskName, (unsigned)free_b);
+    if (free_b < *lowest && strcmp(st[i].pcTaskName, "IDLE0") && strcmp(st[i].pcTaskName, "IDLE1")) {
+      *lowest = free_b;
+      snprintf(lowest_name, name_cap, "%s", st[i].pcTaskName);
+    }
+  }
+  if (n == 0) ESP_LOGW(TAG, "uxTaskGetSystemState: no tasks (more than %d?)", MAX_TASKS);
+  len += snprintf(out + len, cap - len, "}");
+  return (int)n;
+}
+
 static void update_health(void) {
+  static char stacks[640];
+  static uint32_t logged_lowest = UINT32_MAX;
+  uint32_t lowest;
+  char lowest_name[16] = "";
+  int ntasks = task_stacks_json(stacks, sizeof(stacks), &lowest, lowest_name, sizeof(lowest_name));
+  if (lowest + 256 < logged_lowest) {  // a new low (by a margin, so it doesn't chatter)
+    ESP_LOGI(TAG, "lowest task stack headroom: %s %u B free (%d tasks)", lowest_name, (unsigned)lowest, ntasks);
+    logged_lowest = lowest;
+  }
+  perf_summary_t ps;
+  perf_window(&s_perf, &ps);
   pad_info_t pi;
   pad_info(&pi);
   tether_stats_t ts;
@@ -519,7 +553,10 @@ static void update_health(void) {
            "\"http_busy\":%u,\"http_send_fail\":%u,\"http_trimmed\":%u,"
            "\"frames_pushed\":%u,\"frames_unchanged\":%u,\"frames_late\":%u,"
            "\"render_us_max\":%u,\"push_us_max\":%u,\"flip_us_max\":%u,\"panel_hz\":%u,\"stack_free_shell\":%u,"
-           "\"mac\":\"%s\",\"flash_size\":%u,\"app_size\":%u,\"app_slot\":%u}",
+           "\"mac\":\"%s\",\"flash_size\":%u,\"app_size\":%u,\"app_slot\":%u,"
+           "\"heap_largest_internal\":%u,\"heap_dma\":%u,\"heap_largest_dma\":%u,\"heap_largest_psram\":%u,"
+           "\"panel_dma\":%u,\"frame_us\":{\"n\":%u,\"p50\":%u,\"p99\":%u,\"max\":%u,\"total\":%u,"
+           "\"over_25ms\":%u,\"worst\":%u},\"tasks\":%d,\"stacks\":%s}",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), pi.state.connected ? "true" : "false",
            pi.state.battery, (unsigned)pi.report_hz, (unsigned)pi.max_gap_ms, (unsigned)ts.rx_requests,
@@ -530,7 +567,13 @@ static void update_health(void) {
            (unsigned)s_shown.pushed, (unsigned)s_shown.unchanged, (unsigned)s_pacer.skipped,
            (unsigned)s_render_us_max, (unsigned)ds.draw_us_max, (unsigned)ds.flip_us_max, (unsigned)ds.refresh_hz,
            (unsigned)uxTaskGetStackHighWaterMark(NULL), s_dev.mac, (unsigned)s_dev.flash_size, (unsigned)s_dev.app_size,
-           (unsigned)s_dev.app_slot);
+           (unsigned)s_dev.app_slot, (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM), (unsigned)ds.dma_bytes, (unsigned)ps.count,
+           (unsigned)ps.p50_us, (unsigned)ps.p99_us, (unsigned)ps.max_us, (unsigned)ps.total, (unsigned)ps.over_budget,
+           (unsigned)ps.worst_us, ntasks, stacks);
+  if (strlen(s_app.health_extra) + 1 >= sizeof(s_app.health_extra))
+    ESP_LOGE(TAG, "health JSON truncated at %u bytes: grow app_t.health_extra", (unsigned)sizeof(s_app.health_extra));
   s_render_us_max = 0;
   sync_tls();
   s_dev.heap_internal = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -551,7 +594,10 @@ static void shell_task(void* arg) {
     uint32_t t = now_ms();
     TickType_t wait = pdMS_TO_TICKS(frame_pacer_wait_ms(&s_pacer, t));
     shell_ev_t ev;
-    if (xQueueReceive(s_q, &ev, wait) == pdTRUE) {
+    bool got = xQueueReceive(s_q, &ev, wait) == pdTRUE;
+    int64_t work0 = esp_timer_get_time();  // the pass's work starts after the wait…
+    uint32_t flip0 = display_flip_us_total();  // …and the panel flip's sleep (waiting for the scan) isn't work
+    if (got) {
       handle(&ev);
       while (xQueueReceive(s_q, &ev, 0) == pdTRUE) handle(&ev);
     }
@@ -566,9 +612,13 @@ static void shell_task(void* arg) {
     }
     uint32_t frame_t;
     if (frame_pacer_due(&s_pacer, t, &frame_t)) render(frame_t);  // grid time: animation phase never jitters
+    perf_add(&s_perf, (uint32_t)(esp_timer_get_time() - work0) - (display_flip_us_total() - flip0));
     if ((int32_t)(t - next_stats) >= 0) {
       pad_info_t pi;
       pad_info(&pi);
+      ESP_LOGI(TAG, "stats: frame work since boot: %u passes, %u over 25 ms, worst %u us; largest internal block %u",
+               (unsigned)s_perf.total, (unsigned)s_perf.over_budget, (unsigned)s_perf.worst_us,
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
       ESP_LOGI(TAG, "stats: sessions=%d pending=%d frames=%u (pushed %u, late %u) dropped_events=%u heap_int=%u "
                "(min %u) psram=%u wifi=%s ip=%s pad=%s %uHz max_gap=%ums",
                app_session_count(&s_app), app_pending_count(&s_app), (unsigned)s_frames, (unsigned)s_shown.pushed,

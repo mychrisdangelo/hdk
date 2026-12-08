@@ -19,7 +19,7 @@ static char* dup_str(const char* s) {
 }
 
 char* api_health_json(const app_t* app, uint32_t now, bool authed) {
-  CORE_PSRAM_BSS static char buf[2304];  // static: the core runs on one task, whose stack is small (device: shell, 8-10 KB)
+  CORE_PSRAM_BSS static char buf[3584];  // static: the core runs on one task, whose stack is small (device: shell, 8-10 KB)
   if (!authed) {  // anyone on the LAN may ask "are you there?" — nothing more
     // "unit" too: with two Tidbyts on one network, a computer can tell which one answered before pairing.
     // Tidbyt name too (A-Z 0-9 space - . only: safe in JSON as is), and the build, so a glance tells units apart.
