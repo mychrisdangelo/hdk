@@ -37,7 +37,7 @@ static const char* TAG = "shell";
 #define STATS_MS 30000     // periodic health log
 #define MAX_INFLIGHT 24    // parked (APP_MAX_PENDING) + requests being answered right now
 
-typedef enum { EV_PRESS, EV_REQUEST, EV_CLOSED, EV_RESET } ev_type_t;
+typedef enum { EV_PRESS, EV_REQUEST, EV_CLOSED, EV_RESET, EV_PRESS2 } ev_type_t;
 typedef struct {
   uint8_t type, transport, kind;  // kind: EV_PRESS controller kind (pad_kind_t)
   uint32_t a, b;     // press: button, held · request/closed: tag
@@ -92,6 +92,11 @@ bool shell_post_reset(transport_id_t t) {
 }
 bool shell_post_press(uint32_t button, uint32_t held, uint8_t kind) {
   shell_ev_t ev = {.type = EV_PRESS, .kind = kind, .a = button, .b = held};
+  return post(&ev);
+}
+
+bool shell_post_press2(uint32_t button, uint32_t held, uint8_t kind) {
+  shell_ev_t ev = {.type = EV_PRESS2, .kind = kind, .a = button, .b = held};
   return post(&ev);
 }
 
@@ -291,6 +296,10 @@ static void run_effects(fx_list_t* fx) {
       pad_feedback(f->r, f->g, f->b, app_rumble_ms(&s_app, f->rumble_ms));  // RUMBLE off: light only
       continue;
     }
+    if (f->kind == FX_PAD2) {
+      pad_feedback2(f->r, f->g, f->b, app_rumble_ms(&s_app, f->rumble_ms));
+      continue;
+    }
     if (f->kind == FX_CLIENTS_SAVE) {
       clients_save();
       continue;
@@ -433,6 +442,9 @@ static void handle(const shell_ev_t* ev) {
     case EV_PRESS:
       app_on_pad_press(&s_app, (pad_kind_t)ev->kind, ev->a, ev->b, now_ms(), fx);
       break;
+    case EV_PRESS2:
+      app_on_pad2_press(&s_app, (pad_kind_t)ev->kind, ev->a, ev->b, now_ms(), fx);
+      break;
     case EV_REQUEST:
       on_request(ev, fx);
       break;
@@ -462,6 +474,9 @@ static void render(uint32_t t) {
   pad_info_t pi;  // the core's Controller test reads the latest pad state from app_t
   pad_info(&pi);
   app_set_pad(&s_app, &pi.state, pi.name, pi.report_hz);
+  pad_info_t p2;
+  pad_info2(&p2);
+  app_set_pad2(&s_app, &p2.state, p2.name);
   app_set_pad_link(&s_app, pi.max_gap_ms, pi.found);  // the page's Controller section
   int64_t t0 = esp_timer_get_time();
   app_render(&s_app, &s_fb, t);
@@ -546,7 +561,7 @@ static void update_health(void) {
   net_poll();  // lost claude-tidbyt.local to another Tidbyt? (mDNS)
   sync_net();
   snprintf(s_app.health_extra, sizeof(s_app.health_extra),
-           "{\"heap_internal\":%u,\"heap_psram\":%u,\"heap_min_internal\":%u,\"pad\":%s,\"battery\":%u,"
+           "{\"heap_internal\":%u,\"heap_psram\":%u,\"heap_min_internal\":%u,\"pad\":%s,\"pad2\":%s,\"battery\":%u,"
            "\"pad_hz\":%u,\"pad_gap_ms\":%u,\"usb_rx\":%u,\"usb_bad\":%u,\"usb_tx\":%u,\"frames\":%u,\"diag\":%s,"
            "\"rssi\":%d,\"wifi_connects\":%u,\"wifi_disconnects\":%u,\"wifi_reason\":%u,"
            "\"http_req\":%u,\"http_parked\":%u,\"http_parked_max\":%u,\"http_hangups\":%u,\"http_413\":%u,"
@@ -559,6 +574,7 @@ static void update_health(void) {
            "\"over_25ms\":%u,\"worst\":%u},\"tasks\":%d,\"stacks\":%s}",
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL), pi.state.connected ? "true" : "false",
+           s_app.pad2.connected ? "true" : "false",
            pi.state.battery, (unsigned)pi.report_hz, (unsigned)pi.max_gap_ms, (unsigned)ts.rx_requests,
            (unsigned)ts.rx_bad, (unsigned)ts.tx_answers, (unsigned)s_frames, s_app.view == VIEW_DIAG ? "true" : "false",
            ni.state == NET_UP ? ni.rssi : 0, (unsigned)ni.connects, (unsigned)ni.disconnects, ni.last_reason,

@@ -276,6 +276,32 @@ static void test_https_only_revokes_a_key_sent_in_cleartext(void) {
   TEST_ASSERT_EQUAL_INT(1, pair_client_count(&app));
 }
 
+static void test_turning_https_only_on_revokes_keys_already_sent_in_cleartext(void) {
+  with_key();
+  client_t c[3] = {{.used = true, .name = "old-mac", .token = "0123456789abcdef0123456789abcdef", .seq = 1},
+                   {.used = true, .name = "new-mac", .token = "fedcba9876543210fedcba9876543210", .seq = 2},
+                   {.used = true, .name = "quiet-mac", .token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", .seq = 3}};
+  pair_load(&app, c, 3);
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "0123456789abcdef0123456789abcdef", false, false, false));
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "fedcba9876543210fedcba9876543210", true, false, false));
+  // new-mac turns HTTPS ONLY on over HTTPS: old-mac's key already crossed the WiFi readable → revoked at once
+  TEST_ASSERT_EQUAL_INT(200, call("POST", "/api/v1/tls", "{\"https_only\":true}", "fedcba9876543210fedcba9876543210", true, false, false));
+  TEST_ASSERT_EQUAL_INT(401, call("GET", "/api/v1/state", NULL, "0123456789abcdef0123456789abcdef", true, false, false));
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "fedcba9876543210fedcba9876543210", true, false, false));
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true, false, false));  // never seen in clear
+  TEST_ASSERT_EQUAL_INT(2, pair_client_count(&app));
+}
+
+static void test_the_computer_turning_https_only_on_is_never_locked_out(void) {
+  with_key();
+  client_t c[1] = {{.used = true, .name = "mac", .token = "0123456789abcdef0123456789abcdef", .seq = 1}};
+  pair_load(&app, c, 1);
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "0123456789abcdef0123456789abcdef", false, false, false));
+  TEST_ASSERT_EQUAL_INT(200, call("POST", "/api/v1/tls", "{\"https_only\":true}", "0123456789abcdef0123456789abcdef", true, false, false));
+  TEST_ASSERT_EQUAL_INT(1, pair_client_count(&app));
+  TEST_ASSERT_EQUAL_INT(200, call("GET", "/api/v1/state", NULL, "0123456789abcdef0123456789abcdef", true, false, false));
+}
+
 static void test_rotation_revokes_every_computer(void) {
   with_key();
   client_t c[2] = {{.used = true, .name = "mac-a", .token = "0123456789abcdef0123456789abcdef", .seq = 1},
@@ -302,6 +328,8 @@ int main(void) {
   RUN_TEST(test_connect_screen_waits_for_the_code);
   RUN_TEST(test_the_computer_can_withdraw_its_request);
   RUN_TEST(test_https_only_revokes_a_key_sent_in_cleartext);
+  RUN_TEST(test_turning_https_only_on_revokes_keys_already_sent_in_cleartext);
+  RUN_TEST(test_the_computer_turning_https_only_on_is_never_locked_out);
   RUN_TEST(test_rotation_revokes_every_computer);
   return UNITY_END();
 }

@@ -16,6 +16,7 @@
 #include "core/dustrun.h"
 #include "core/prism.h"
 #include "core/digdash.h"
+#include "core/puck.h"
 #include "core/screensaver.h"
 
 #define APP_MAX_SESSIONS 12
@@ -191,7 +192,7 @@ typedef struct {
 // VIEW_HOME = the focused session (terminal-style). VIEW_MENU = PS button: sessions + apps list.
 // VIEW_SETUP = WiFi setup: the Tidbyt's own network + password + address in big text (§4c).
 // VIEW_STOP = "STOP CLAUDE?" confirm (✕ on a working session); ○ is always "back", never stop.
-typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT, VIEW_PRISM, VIEW_NAME_KEYS, VIEW_NAME_LIST, VIEW_SETTINGS, VIEW_DIGDASH } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
+typedef enum { VIEW_HOME, VIEW_PROMPT, VIEW_MENU, VIEW_DIAG, VIEW_SETUP, VIEW_STOP, VIEW_SNAKE, VIEW_PAIR, VIEW_NET, VIEW_BOOT, VIEW_COMPUTERS, VIEW_PADSET, VIEW_LANDER, VIEW_DUSTRUN, VIEW_NEXT, VIEW_SAVER, VIEW_WIFI_PICK, VIEW_WIFI_KEYS, VIEW_ABOUT, VIEW_PRISM, VIEW_NAME_KEYS, VIEW_NAME_LIST, VIEW_SETTINGS, VIEW_DIGDASH, VIEW_PUCK } view_t;  // VIEW_BOOT: power-on pairing window; VIEW_COMPUTERS: approved computers; VIEW_PADSET: controller settings; VIEW_LANDER / VIEW_DUSTRUN: the games; VIEW_NEXT: DONE - NEXT? replies
 
 // The PS menu is a stack of levels (core/menu.c). Top (HOME): every Claude session is a row, then the apps.
 // ✕ on a session drills into its submenu (OPEN · STOP · MODE · NAME); MODE and NAME (MENU_LEVEL_WORD) drill once more.
@@ -200,7 +201,7 @@ typedef enum {
   MENU_NONE = -1,
   // top level
   MENU_SESSION, MENU_APP_CONTROLLER, MENU_APP_PAIR, MENU_APP_SNAKE, MENU_APP_COMPUTERS, MENU_INFO_NETWORK, MENU_APP_PADSET,
-  MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_PRISM, MENU_APP_SAVER, MENU_APP_ABOUT, MENU_APP_SETTINGS, MENU_APP_DIGDASH,
+  MENU_APP_LANDER, MENU_APP_DUSTRUN, MENU_APP_PRISM, MENU_APP_SAVER, MENU_APP_ABOUT, MENU_APP_SETTINGS, MENU_APP_DIGDASH, MENU_APP_PUCK,
   // a session's submenu
   MENU_SESSION_OPEN, MENU_SESSION_OPEN_BIG /* straight into READ */, MENU_SESSION_STOP, MENU_SESSION_MODE,
   MENU_SESSION_WORD,
@@ -280,6 +281,7 @@ typedef struct {
   dustrun_t dustrun;   // the DUSTRUN app (PS menu)
   prism_t prism;       // the PRISM app (PS menu)
   digdash_t digdash;   // the DIGDASH app (PS menu)
+  puck_t puck;         // HOCKEY (two players: app->pad2, or the computer)
   saver_t saver;       // the SCREENSAVER app (PS menu)
   // SETTINGS (core/settings.h, apps/settings_app.c): brightness, colour gains, idle screensaver / screen off,
   // READ text speed (set.text_speed: READ's ↑/↓ changes the same value), rumble. The shell loads them at boot
@@ -348,6 +350,11 @@ typedef struct {
   bool computers_armed;  // VIEW_COMPUTERS: △ once; △ again removes the selected computer
   uint32_t (*rng)(void);  // shell's random source (esp_random / arc4random); NULL = weak fallback (tests)
   pad_state_t pad;     // latest controller state (shell keeps it fresh) for Diagnostics → Controller
+  // PLAYER 2: a second controller (the shell keeps it fresh). Its presses reach only apps with press2 (two-player
+  // games): it can never answer Claude or drive the menus. The web Remote / API can stand in ({"player": 2}).
+  pad_state_t pad2;
+  char pad2_name[24];
+  uint32_t remote2_held, remote2_until;
   // Face-button layout per controller kind (face_layout_t), CONTROLLER SETTINGS app; the shell loads the saved
   // ones at boot (app_set_face_layout) and saves changes (FX_PAD_LAYOUT). Defaults: padmap_default_layout().
   uint8_t face_layout[PAD_KIND_COUNT];
@@ -444,6 +451,14 @@ const char* app_button_label(const app_t* app, button_t role);
 // Shell → app: the controller's latest state (every frame on the device), its Bluetooth name and reports/s.
 // Screens and the power-on window read it; logs connects / disconnects / kind changes.
 void app_set_pad(app_t* app, const pad_state_t* st, const char* name, uint32_t report_hz);
+// Shell → app: the SECOND controller (player 2); st->connected false when there's none.
+void app_set_pad2(app_t* app, const pad_state_t* st, const char* name);
+// A button went down on player 2's controller (raw, by position): roles through ITS kind + layout, then the
+// on-screen app's press2 (two-player games); everything else ignores player 2.
+void app_on_pad2_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_held, uint32_t now_ms, fx_list_t* fx);
+// Player 2's held roles (its controller, or the web Remote's press-and-hold for player 2).
+uint32_t app_held2_roles(const app_t* app, uint32_t now);
+bool app_has_player2(const app_t* app);  // a second controller is connected
 // Shell: link details the page shows (worst report gap, the name of a controller seen while searching).
 void app_set_pad_link(app_t* app, uint32_t gap_ms, const char* found);
 

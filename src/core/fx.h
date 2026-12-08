@@ -9,6 +9,7 @@
 //   FX_REPLY         req_id status content_type     answers the parked/live request via    writes the HTTP
 //                    body/body_len (owned)          its transport (USB tether / WiFi)      response / tether line
 //   FX_PAD           r g b rumble_ms                lightbar colour (+ rumble) on the pad  logs it
+//   FX_PAD2          r g b rumble_ms                the same on player 2's controller      logs it
 //   FX_WIFI          wifi_op ssid body=password     net_setup / net_join (NVS on success)  fake network
 //                    (WIFI_ON/OFF/FORGET)           net_enable / net_forget (NVS)
 //   FX_BT_PAIR       on (rumble_ms != 0)            PAIR CONTROLLER open/closed → sync_net  logs it
@@ -37,7 +38,7 @@
 
 #include "core/settings.h"
 
-typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT, FX_DISPLAY, FX_TIDBYT_NAME, FX_RESET_ALL, FX_SETTINGS, FX_TLS } fx_kind_t;
+typedef enum { FX_REPLY, FX_PAD, FX_WIFI, FX_BT_PAIR, FX_BT_FORGET, FX_CLIENTS_SAVE, FX_PAD_LAYOUT, FX_DISPLAY, FX_TIDBYT_NAME, FX_RESET_ALL, FX_SETTINGS, FX_TLS, FX_PAD2 } fx_kind_t;
 // FX_TLS: TLS_SAVE_ONLY saves https_only (NVS "cttls"/"only"); TLS_ROTATE makes a new key and restarts HTTPS.
 typedef enum { TLS_SAVE_ONLY, TLS_ROTATE } tls_op_t;
 // WIFI_ON / WIFI_OFF: the NETWORK menu's WIFI ON/OFF (saved; off = USB only, radio off). WIFI_FORGET: erase the
@@ -81,6 +82,7 @@ typedef struct {
 void fx_push_reply(fx_list_t* fx, uint32_t req_id, int status, const char* content_type, char* body, size_t len);
 void fx_reply_json(fx_list_t* fx, uint32_t req_id, int status, char* body);  // body may be NULL (empty reply)
 void fx_pad(fx_list_t* fx, uint32_t rgb, uint16_t rumble_ms);
+void fx_pad2(fx_list_t* fx, uint32_t rgb, uint16_t rumble_ms);  // FX_PAD2: the same, on player 2's controller
 void fx_bt_pair(fx_list_t* fx, bool on);
 void fx_bt_forget(fx_list_t* fx);
 void fx_clients_save(fx_list_t* fx);

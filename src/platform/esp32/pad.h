@@ -18,6 +18,10 @@ typedef struct {
 } pad_info_t;
 
 void pad_info(pad_info_t* out);  // any task
+// PLAYER 2 (a second controller; state.connected false when there's none). Any task.
+void pad_info2(pad_info_t* out);
+// Player 2's lightbar colour + rumble (any task); Switch pads show two player LEDs instead of a colour.
+void pad_feedback2(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms);
 // Search for new controllers on/off (any task). Off by default once any controller has paired: a paired one
 // reconnects with PS without searching, and the radio (shared with WiFi) stays free. PAIR CONTROLLER turns it on.
 void pad_set_search(bool on);

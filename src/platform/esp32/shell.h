@@ -30,3 +30,4 @@ bool shell_post_closed(transport_id_t t, uint32_t tag);
 bool shell_post_reset(transport_id_t t);
 // A physical press (by position) from a controller of `kind` (pad_kind_t); the core maps it to a role.
 bool shell_post_press(uint32_t button, uint32_t held, uint8_t kind);
+bool shell_post_press2(uint32_t button, uint32_t held, uint8_t kind);  // a press on player 2's controller

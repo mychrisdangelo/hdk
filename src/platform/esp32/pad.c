@@ -20,14 +20,23 @@ static const char* TAG = "pad";
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static pad_info_t s_info;          // published snapshot (guarded by s_mux)
-static uni_hid_device_t* s_dev;    // BT thread only
+static uni_hid_device_t* s_dev;    // BT thread only: PLAYER 1 (drives everything)
 static uint32_t s_prev_buttons;    // BT thread only
+// PLAYER 2: a second controller. Its presses go to the shell marked player 2 (two-player games only). When player 1
+// leaves, player 2 is promoted (the Tidbyt is never left without its main controller).
+static pad_info_t s_info2;         // published snapshot (guarded by s_mux)
+static uni_hid_device_t* s_dev2;   // BT thread only
+static uint32_t s_prev2, s_stick_prev2;  // BT thread only
 static int64_t s_last_report_us, s_window_start_us;
 static uint32_t s_window_reports, s_window_gap;
 
 // feedback requested from other tasks, applied on the BT thread
 static uint8_t s_r = 0x14, s_g = 0x40, s_b = 0xff;  // idle blue until the app says otherwise
 static uint16_t s_rumble_ms;
+static uint8_t s_r2 = 0x3c, s_g2 = 0x8c, s_b2 = 0xff;  // player 2: blue
+static uint16_t s_rumble2_ms;
+static volatile bool s_fb2_scheduled;
+static btstack_context_callback_registration_t s_fb2_reg;
 static volatile bool s_fb_scheduled;
 static volatile bool s_bt_ready;  // BTstack run loop exists (set in on_init, called from uni_init)
 static btstack_context_callback_registration_t s_fb_reg;
@@ -46,11 +55,11 @@ static pad_kind_t kind_of(const uni_hid_device_t* d) {
 
 static uint32_t s_stick_prev;  // BT thread only: the d-pad bits the left stick produced last report
 
-static uint32_t to_core(const uni_gamepad_t* gp) {
+static uint32_t to_core(const uni_gamepad_t* gp, uint32_t* stick_prev) {
   uint32_t b = 0;
-  uint32_t stick = padmap_stick_dirs(gp->axis_x, gp->axis_y, s_stick_prev);  // the stick navigates too
-  if (stick != s_stick_prev && stick) ESP_LOGD(TAG, "stick → %s", stick == BTN_UP ? "up" : stick == BTN_DOWN ? "down" : stick == BTN_LEFT ? "left" : "right");
-  s_stick_prev = stick;
+  uint32_t stick = padmap_stick_dirs(gp->axis_x, gp->axis_y, *stick_prev);  // the stick navigates too
+  if (stick != *stick_prev && stick) ESP_LOGD(TAG, "stick → %s", stick == BTN_UP ? "up" : stick == BTN_DOWN ? "down" : stick == BTN_LEFT ? "left" : "right");
+  *stick_prev = stick;
   b |= stick;
   if (gp->dpad & DPAD_UP) b |= BTN_UP;
   if (gp->dpad & DPAD_DOWN) b |= BTN_DOWN;
@@ -113,6 +122,40 @@ void pad_feedback(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms) {
     btstack_run_loop_execute_on_main_thread(&s_fb_reg);
   }
   ESP_LOGI(TAG, "lightbar #%02x%02x%02x%s", r, g, b, rumble_ms ? " + rumble" : "");
+}
+
+static void apply_feedback2(void* ctx) {  // BT thread: player 2's lightbar + rumble
+  (void)ctx;
+  s_fb2_scheduled = false;
+  taskENTER_CRITICAL(&s_mux);
+  uint8_t r = s_r2, g = s_g2, b = s_b2;
+  uint16_t ms = s_rumble2_ms;
+  s_rumble2_ms = 0;
+  taskEXIT_CRITICAL(&s_mux);
+  if (!s_dev2) return;
+  if (s_dev2->report_parser.set_lightbar_color) s_dev2->report_parser.set_lightbar_color(s_dev2, r, g, b);
+  if (ms && s_dev2->report_parser.play_dual_rumble) s_dev2->report_parser.play_dual_rumble(s_dev2, 0, ms, 160, 60);
+}
+
+void pad_feedback2(uint8_t r, uint8_t g, uint8_t b, uint16_t rumble_ms) {
+  taskENTER_CRITICAL(&s_mux);
+  s_r2 = r;
+  s_g2 = g;
+  s_b2 = b;
+  if (rumble_ms) s_rumble2_ms = rumble_ms;
+  taskEXIT_CRITICAL(&s_mux);
+  if (s_bt_ready && !s_fb2_scheduled) {
+    s_fb2_scheduled = true;
+    s_fb2_reg.callback = apply_feedback2;
+    btstack_run_loop_execute_on_main_thread(&s_fb2_reg);
+  }
+  ESP_LOGD(TAG, "player 2 lightbar #%02x%02x%02x%s", r, g, b, rumble_ms ? " + rumble" : "");
+}
+
+void pad_info2(pad_info_t* out) {
+  taskENTER_CRITICAL(&s_mux);
+  *out = s_info2;
+  taskEXIT_CRITICAL(&s_mux);
 }
 
 void pad_info(pad_info_t* out) {
@@ -214,6 +257,7 @@ static void apply_pause(void* arg) {  // BT thread
       ESP_LOGI(TAG, "pause: disconnecting '%s' (CONTROLLER OFF chosen for WiFi setup)", s_dev->name);
       uni_hid_device_disconnect(s_dev);
     }
+    if (s_dev2) uni_hid_device_disconnect(s_dev2);
   } else {
     uni_bt_allow_incoming_connections(true);
   }
@@ -276,6 +320,7 @@ static void apply_quiet(void* arg) {  // BT thread
   coex_prefer(q);
   if (q) uni_bt_stop_scanning_unsafe();  // the search (inquiry) is the heaviest thing BT does
   if (s_dev) sniff_apply(s_dev, q);
+  if (s_dev2) sniff_apply(s_dev2, q);
   ESP_LOGI(TAG, "bluetooth %s", q ? "QUIET for WiFi setup: controller stays connected (sniff), no searching"
                                  : "back to normal (controller at full rate)");
 }
@@ -318,6 +363,7 @@ static void apply_forget(void* arg) {  // BT thread
   s_forget_queued = false;
   s_forget_wanted = false;
   if (s_dev) uni_hid_device_disconnect(s_dev);
+  if (s_dev2) uni_hid_device_disconnect(s_dev2);
   uni_bt_del_keys_unsafe();
   nvs_handle_t h;
   if (nvs_open("ctpad", NVS_READWRITE, &h) == ESP_OK) {
@@ -426,8 +472,40 @@ static uni_error_t on_discovered(bd_addr_t addr, const char* name, uint16_t cod,
 
 static void on_connected(uni_hid_device_t* d) { ESP_LOGI(TAG, "connected %s", bd_addr_to_str(d->conn.btaddr)); }
 
+static void clear_info(pad_info_t* in, bool keep_kind) {  // caller holds s_mux
+  uint8_t kind = in->state.kind;
+  memset(&in->state, 0, sizeof(in->state));
+  in->state.battery = PAD_BATTERY_UNKNOWN;
+  if (keep_kind) in->state.kind = kind;
+  in->name[0] = 0;
+}
+
 static void on_disconnected(uni_hid_device_t* d) {
-  ESP_LOGW(TAG, "disconnected '%s'", d->name);
+  ESP_LOGW(TAG, "disconnected '%s'%s", d->name, d == s_dev2 ? " (player 2)" : "");
+  if (d == s_dev2) {
+    s_dev2 = NULL;
+    s_prev2 = s_stick_prev2 = 0;
+    taskENTER_CRITICAL(&s_mux);
+    clear_info(&s_info2, false);
+    taskEXIT_CRITICAL(&s_mux);
+    return;
+  }
+  if (d == s_dev && s_dev2) {  // player 1 left: player 2 becomes player 1 (never without a main controller)
+    s_dev = s_dev2;
+    s_dev2 = NULL;
+    s_prev_buttons = s_prev2;
+    s_stick_prev = s_stick_prev2;
+    s_prev2 = s_stick_prev2 = 0;
+    taskENTER_CRITICAL(&s_mux);
+    s_info.state = s_info2.state;
+    memcpy(s_info.name, s_info2.name, sizeof(s_info.name));
+    clear_info(&s_info2, false);
+    taskEXIT_CRITICAL(&s_mux);
+    ESP_LOGW(TAG, "player 1 left: '%s' (was player 2) is player 1 now", s_dev->name);
+    if (s_dev->report_parser.set_player_leds) s_dev->report_parser.set_player_leds(s_dev, 0x01);
+    apply_feedback(NULL);  // player 1's colour
+    return;
+  }
   if (d == s_dev) s_dev = NULL;
   s_prev_buttons = 0;
   taskENTER_CRITICAL(&s_mux);
@@ -440,8 +518,26 @@ static void on_disconnected(uni_hid_device_t* d) {
 
 static uni_error_t on_ready(uni_hid_device_t* d) {
   if (s_dev && s_dev != d) {
-    ESP_LOGW(TAG, "second controller '%s' ignored (one at a time)", d->name);
-    return UNI_ERROR_IGNORE_DEVICE;
+    if (s_dev2 && s_dev2 != d) {
+      ESP_LOGW(TAG, "third controller '%s' ignored (two at most)", d->name);
+      return UNI_ERROR_IGNORE_DEVICE;
+    }
+    s_dev2 = d;  // PLAYER 2
+    s_prev2 = s_stick_prev2 = 0;
+    pad_kind_t kind2 = kind_of(d);
+    ESP_LOGI(TAG, "READY player 2 '%s' (%s): two-player games only", d->name, padmap_kind_id(kind2));
+    mark_paired();
+    taskENTER_CRITICAL(&s_mux);
+    s_info2.state.connected = true;
+    s_info2.state.kind = (uint8_t)kind2;
+    s_info2.state.battery = PAD_BATTERY_UNKNOWN;
+    strncpy(s_info2.name, d->name, sizeof(s_info2.name) - 1);
+    s_rumble2_ms = 150;  // hello rumble
+    taskEXIT_CRITICAL(&s_mux);
+    if (d->report_parser.set_player_leds) d->report_parser.set_player_leds(d, 0x03);  // two LEDs: player 2
+    apply_feedback2(NULL);
+    if (s_quiet) sniff_apply(d, true);
+    return UNI_ERROR_SUCCESS;
   }
   s_dev = d;
   s_prev_buttons = 0;
@@ -464,8 +560,40 @@ static uni_error_t on_ready(uni_hid_device_t* d) {
   return UNI_ERROR_SUCCESS;
 }
 
+static void on_controller_data2(uni_hid_device_t* d, uni_controller_t* ctl) {  // player 2's reports
+  const uni_gamepad_t* gp = &ctl->gamepad;
+  uint32_t buttons = to_core(gp, &s_stick_prev2);
+  uint32_t down = buttons & ~s_prev2;
+  s_prev2 = buttons;
+  taskENTER_CRITICAL(&s_mux);
+  pad_state_t* p = &s_info2.state;
+  p->connected = true;
+  p->buttons = buttons;
+  p->lx = (int16_t)gp->axis_x;
+  p->ly = (int16_t)gp->axis_y;
+  p->rx = (int16_t)gp->axis_rx;
+  p->ry = (int16_t)gp->axis_ry;
+  p->l2 = (uint16_t)gp->brake;
+  p->r2 = (uint16_t)gp->throttle;
+  p->battery = ctl->battery;
+  uint8_t kind = p->kind;
+  taskEXIT_CRITICAL(&s_mux);
+  for (uint32_t bit = 1; down; bit <<= 1) {
+    if (!(down & bit)) continue;
+    down &= ~bit;
+    s_info2.presses++;
+    ESP_LOGI(TAG, "player 2 press 0x%05x (held 0x%05x) '%s'", (unsigned)bit, (unsigned)buttons, d->name);
+    shell_post_press2(bit, buttons, kind);
+  }
+}
+
 static void on_controller_data(uni_hid_device_t* d, uni_controller_t* ctl) {
-  if (ctl->klass != UNI_CONTROLLER_CLASS_GAMEPAD || d != s_dev) return;
+  if (ctl->klass != UNI_CONTROLLER_CLASS_GAMEPAD) return;
+  if (d == s_dev2) {
+    on_controller_data2(d, ctl);
+    return;
+  }
+  if (d != s_dev) return;
   const uni_gamepad_t* gp = &ctl->gamepad;
   int64_t now = esp_timer_get_time();
   if (s_last_report_us) {
@@ -475,7 +603,7 @@ static void on_controller_data(uni_hid_device_t* d, uni_controller_t* ctl) {
   s_last_report_us = now;
   s_window_reports++;
 
-  uint32_t buttons = to_core(gp);
+  uint32_t buttons = to_core(gp, &s_stick_prev);
   uint32_t down = buttons & ~s_prev_buttons;
   s_prev_buttons = buttons;
 

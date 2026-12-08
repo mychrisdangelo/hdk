@@ -10,6 +10,7 @@
 #include "core/app_internal.h"
 #include "core/apps/apps.h"
 #include "core/log.h"
+#include "core/pairing.h"
 #include "core/util.h"
 
 static const char* TAG = "app";
@@ -97,6 +98,38 @@ void app_on_pad_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_he
     if (b & bit) {
       b &= ~bit;
       app_on_press(app, (button_t)bit, held, now, fx);
+    }
+}
+
+bool app_has_player2(const app_t* app) { return app->pad2.connected; }
+
+uint32_t app_held2_roles(const app_t* app, uint32_t now) {
+  uint32_t held = 0;
+  if (app->pad2.connected) {
+    pad_kind_t k = (pad_kind_t)(app->pad2.kind < PAD_KIND_COUNT ? app->pad2.kind : PAD_KIND_OTHER);
+    held = padmap_to_roles(k, app_face_layout(app, k), app->pad2.buttons);
+  }
+  if (app->remote2_held && !app_time_reached(now, app->remote2_until)) held |= app->remote2_held;
+  return held;
+}
+
+void app_on_pad2_press(app_t* app, pad_kind_t kind, uint32_t raw, uint32_t raw_held, uint32_t now, fx_list_t* fx) {
+  if ((unsigned)kind >= PAD_KIND_COUNT) kind = PAD_KIND_OTHER;
+  face_layout_t layout = app_face_layout(app, kind);
+  uint32_t b = padmap_to_roles(kind, layout, raw), held = padmap_to_roles(kind, layout, raw_held) | b;
+  const app_def_t* a = apps_by_view(app->view);
+  // Player 2 never answers a prompt or a CONNECT request, never opens the menu: only two-player games hear it.
+  if (pair_waiting(app) || app->rst.screen || !a || !a->press2) {
+    LOG_D(TAG, "player 2 press 0x%05x ignored (view %s has no player 2)", (unsigned)b, app_view_name(app->view));
+    return;
+  }
+  LOG_I(TAG, "player 2 press 0x%05x held=0x%05x view=%s", (unsigned)b, (unsigned)held, app_view_name(app->view));
+  app->now_ms = now;
+  app->last_input_ms = now;  // a two-player game in progress: no screensaver
+  for (uint32_t bit = 1; b; bit <<= 1)
+    if (b & bit) {
+      b &= ~bit;
+      a->press2(app, (button_t)bit, held, now, fx);
     }
 }
 

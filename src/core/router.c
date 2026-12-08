@@ -2,6 +2,8 @@
 // core/api_json.c. Pages: core/web.c (browser pages, tried first), core/status_page.c (/status),
 // core/setup_page.c. Handlers here only parse the request, call the core module that owns the state, and reply.
 #include "core/router.h"
+
+#include "core/apps/apps.h"
 #include "core/api_json.h"
 #include "core/auth.h"
 #include "core/names.h"
@@ -91,7 +93,7 @@ static void handle_next(app_t* app, const http_req_t* req, uint32_t now, fx_list
   hook_free(&h);
 }
 
-// POST /api/v1/input {"button": "cross", "hold": ["r2"], "action": "press"|"down"|"hold"|"up"} (token / USB): a
+// POST /api/v1/input {"button": "cross", "hold": ["r2"], "action": "press"|"down"|"hold"|"up", "player": 2} (token / USB): a
 // button by ROLE name (router BUTTONS). "press" (the default) is one momentary press. The web page's Remote holds a
 // button: "down" presses it and keeps it held, "hold" keeps it held (no new press; the page re-sends it while the
 // button stays down), "up" lets go. Holds let go by themselves APP_REMOTE_HOLD_MS after the last down/hold, so a
@@ -107,6 +109,8 @@ static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_lis
     if (cJSON_IsString(h)) held |= router_button_from_name(h->valuestring);
   }
   const char* action = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "action"));
+  const cJSON* pl = cJSON_GetObjectItemCaseSensitive(root, "player");
+  const bool p2 = cJSON_IsNumber(pl) && pl->valueint == 2;  // player 2 (two-player games only)
   char act[8], name[12];
   str_copy(act, sizeof(act), action ? action : "press");
   str_copy(name, sizeof(name), bname ? bname : "?");
@@ -118,6 +122,26 @@ static void handle_input(app_t* app, const http_req_t* req, uint32_t now, fx_lis
   }
   if (app->remote_held && app_time_reached(now, app->remote_until)) app->remote_held = 0;  // timed-out holds are gone
   const char* from = req->trusted ? "USB" : "token";
+  if (p2) {  // player 2: the same actions, its own hold set; presses go through the two-player route
+    if (app->remote2_held && app_time_reached(now, app->remote2_until)) app->remote2_held = 0;
+    const app_def_t* a = apps_by_view(app->view);
+    if (!strcmp(act, "press") || !strcmp(act, "down")) {
+      LOG_I(TAG, "req %u input: player 2 %s %s (from %s)", (unsigned)req->req_id, name, act, from);
+      if (!strcmp(act, "down")) app->remote2_held |= bit, app->remote2_until = now + APP_REMOTE_HOLD_MS;
+      if (a && a->press2 && !pair_waiting(app)) a->press2(app, (button_t)bit, held | app->remote2_held, now, fx);
+      else LOG_D(TAG, "req %u: player 2 press ignored on %s", (unsigned)req->req_id, app_view_name(app->view));
+    } else if (!strcmp(act, "hold")) {
+      app->remote2_held |= bit;
+      app->remote2_until = now + APP_REMOTE_HOLD_MS;
+    } else if (!strcmp(act, "up")) {
+      app->remote2_held &= ~bit;
+    } else {
+      reply_error(fx, req->req_id, 400, "action must be press, down, hold or up");
+      return;
+    }
+    reply_json(fx, req->req_id, 200, dup_str("{\"ok\":true,\"player\":2}"));
+    return;
+  }
   if (!strcmp(act, "press")) {
     LOG_I(TAG, "req %u input: %s pressed (from %s)", (unsigned)req->req_id, name, from);
     app_on_press(app, (button_t)bit, held | app->remote_held, now, fx);
@@ -447,6 +471,24 @@ static void handle_tls(app_t* app, const http_req_t* req, bool post, uint32_t no
     if (app->tls.https_only != (bool)on) {
       app->tls.https_only = on;
       fx_tls(fx, TLS_SAVE_ONLY, app->tls.https_only);
+      if (on) {  // keys already seen crossing the WiFi in cleartext (since restart) are readable: revoke them now
+        int self = req->token ? pair_client_for_token(app, req->token) : -1;
+        int revoked = 0;
+        for (int i = 0; i < APP_MAX_CLIENTS; i++) {
+          if (!app->clients[i].used || !(app->client_used[i] & CLIENT_VIA_HTTP)) continue;
+          if (i == self) {  // never lock out the computer turning it on (it's on HTTPS right now, or USB)
+            LOG_W(TAG, "req %u: '%s' (asking) also used plain HTTP: kept; pair it again over HTTPS to be sure",
+                  (unsigned)req->req_id, app->clients[i].name);
+            continue;
+          }
+          LOG_W(TAG, "req %u: HTTPS ONLY: '%s' sent its key over plain HTTP since restart → revoked", (unsigned)req->req_id,
+                app->clients[i].name);
+          pair_forget(app, i, fx);
+          revoked++;
+        }
+        LOG_I(TAG, "HTTPS ONLY on: %d cleartext key(s) revoked (keys used in cleartext before the last restart can't "
+              "be told apart: rotate the key for a clean slate)", revoked);
+      }
       LOG_I(TAG, "HTTPS ONLY %s (from %s)", on ? "ON: plain HTTP from the LAN is refused" : "OFF: plain HTTP allowed again",
             req->trusted ? "USB" : req->secure ? "HTTPS" : "HTTP");
     } else {

@@ -48,6 +48,14 @@ void app_set_pad(app_t* app, const pad_state_t* st, const char* name, uint32_t r
   app->pad_hz = report_hz;
 }
 
+void app_set_pad2(app_t* app, const pad_state_t* st, const char* name) {
+  if (st->connected != app->pad2.connected)
+    LOG_I(TAG, "player 2 controller %s%s%s", st->connected ? "connected" : "gone", name && name[0] ? ": " : "",
+          name ? name : "");
+  app->pad2 = *st;
+  str_copy(app->pad2_name, sizeof(app->pad2_name), st->connected && name ? name : "");
+}
+
 void app_set_pad_link(app_t* app, uint32_t gap_ms, const char* found) {
   if (found && found[0] && strcmp(found, app->pad_found)) LOG_I(TAG, "controller seen while searching: '%s'", found);
   str_copy(app->pad_found, sizeof(app->pad_found), found ? found : "");

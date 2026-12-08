@@ -31,9 +31,11 @@ typedef struct {
   void (*hidden_tick)(app_t* app, uint32_t now);           // NULL ok: every tick while another screen is up
                                                            // (games pause here: a prompt or PS took the screen)
   void (*render)(const app_t* app, fb_t* fb, uint32_t now);
+  // NULL ok: a button on PLAYER 2's controller (roles via its own layout). Only two-player games set it.
+  void (*press2)(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx);
 } app_def_t;
 
-extern const app_def_t APP_CONTROLLER_TEST, APP_PAIR_CONTROLLER, APP_SNAKE, APP_LANDER, APP_DUSTRUN, APP_PRISM, APP_DIGDASH, APP_SAVER, APP_WIFI_PICK, APP_WIFI_KEYS, APP_COMPUTERS, APP_NETWORK,
+extern const app_def_t APP_CONTROLLER_TEST, APP_PAIR_CONTROLLER, APP_SNAKE, APP_LANDER, APP_DUSTRUN, APP_PRISM, APP_DIGDASH, APP_PUCK, APP_SAVER, APP_WIFI_PICK, APP_WIFI_KEYS, APP_COMPUTERS, APP_NETWORK,
     APP_CONTROLLER_SETTINGS, APP_WIFI_SETUP, APP_ABOUT, APP_NAME_KEYS, APP_NAME_LIST, APP_SETTINGS;
 
 int apps_count(void);

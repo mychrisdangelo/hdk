@@ -54,6 +54,15 @@ void fx_pad(fx_list_t* fx, uint32_t rgb, uint16_t rumble_ms) {
   f->rumble_ms = rumble_ms;
 }
 
+void fx_pad2(fx_list_t* fx, uint32_t rgb, uint16_t rumble_ms) {
+  fx_t* f = fx_slot(fx, FX_PAD2);
+  if (!f) return;
+  f->r = (uint8_t)(rgb >> 16);
+  f->g = (uint8_t)(rgb >> 8);
+  f->b = (uint8_t)rgb;
+  f->rumble_ms = rumble_ms;
+}
+
 void fx_bt_pair(fx_list_t* fx, bool on) {  // search for new controllers on/off
   fx_t* f = fx_slot(fx, FX_BT_PAIR);
   if (f) f->rumble_ms = on ? 1 : 0;

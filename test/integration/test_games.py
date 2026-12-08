@@ -1,5 +1,6 @@
 """The games in the PS menu, driven through the HTTP API like a controller: LANDER sits right under SNAKE, DUSTRUN under LANDER,
 OPTIONS pauses in-game, ○ goes back to the menu (the game pauses), PS too."""
+import json
 
 
 def open_row(sim, row: str):
@@ -115,7 +116,8 @@ def test_digdash_opens_from_the_menu_plays_and_comes_back(sim):
     sim.press("cross")    # start
     sim.press("cross")    # jump
     sim.press("down")     # shovel down
-    sim.press("circle")   # the shovel swipe: ○ / B never leaves the game
+    sim.press("square")   # the shovel swipe
+    sim.press("circle")   # ○ / B never leaves the game
     assert sim.state()["view"] == "digdash"
     sim.press("options")  # pause in-game: stays on the game
     assert sim.state()["view"] == "digdash"
@@ -125,4 +127,30 @@ def test_digdash_opens_from_the_menu_plays_and_comes_back(sim):
     open_row(sim, "digdash")
     assert sim.state()["view"] == "digdash"
     sim.press("ps")
+    assert sim.state()["view"] == "menu"
+
+
+def test_puck_duel_player_two_from_the_api_only_reaches_the_game(sim):
+    """HOCKEY sits after DIGDASH. Player 2 ({"player": 2} on /api/v1/input, the second controller's stand-in) can
+    start and pause the match, but on the menu its presses do nothing: it never drives the Tidbyt."""
+    def p2(button, action="press"):
+        st, body = sim.request("POST", "/api/v1/input",
+                               json.dumps({"button": button, "player": 2, "action": action}).encode())
+        assert st == 200 and json.loads(body)["player"] == 2
+
+    sim.press("ps")
+    assert sim.state()["view"] == "menu"
+    row = sim.state()["menu_row"]
+    p2("down")
+    p2("cross")
+    assert sim.state()["view"] == "menu" and sim.state()["menu_row"] == row  # player 2 can't move the menu
+    open_row(sim, "hockey")
+    assert sim.state()["view"] == "hockey"
+    p2("cross")    # player 2 starts the match
+    p2("up", "down")  # and holds ↑ (a person, not the computer)
+    p2("options")  # pauses
+    p2("ps")       # its PS doesn't leave
+    assert sim.state()["view"] == "hockey"
+    p2("up", "up")
+    sim.press("ps")  # player 1's does
     assert sim.state()["view"] == "menu"

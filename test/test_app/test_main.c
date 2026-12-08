@@ -454,7 +454,7 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
   menu_item_t items[APP_MENU_MAX];
   int n = app_menu_items(&app, items, APP_MENU_MAX);
-  TEST_ASSERT_EQUAL_INT(14, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Prism + Digdash + Screensaver + Computers + Controller settings + Settings + About
+  TEST_ASSERT_EQUAL_INT(15, n);  // 2 sessions + Controller test + Pair + Snake + Lander + Dustrun + Prism + Digdash + Puck duel + Screensaver + Computers + Controller settings + Settings + About
   TEST_ASSERT_EQUAL(MENU_SESSION, items[0].kind);
   TEST_ASSERT_EQUAL(MENU_SESSION, items[1].kind);
   TEST_ASSERT_EQUAL(MENU_APP_CONTROLLER, items[2].kind);
@@ -464,14 +464,15 @@ static void test_ps_menu_lists_sessions_then_apps(void) {
   TEST_ASSERT_EQUAL(MENU_APP_DUSTRUN, items[6].kind);
   TEST_ASSERT_EQUAL(MENU_APP_PRISM, items[7].kind);
   TEST_ASSERT_EQUAL(MENU_APP_DIGDASH, items[8].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_SAVER, items[9].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[10].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_PUCK, items[9].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_SAVER, items[10].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_COMPUTERS, items[11].kind);
   app_set_network(&app, "up", "192.168.1.42", "claude-tidbyt.local");
-  TEST_ASSERT_EQUAL_INT(15, app_menu_items(&app, items, APP_MENU_MAX));
-  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[11].kind);  // NETWORK (only on a build with WiFi), Controller settings,
-  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[12].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_SETTINGS, items[13].kind);
-  TEST_ASSERT_EQUAL(MENU_APP_ABOUT, items[14].kind);  // ABOUT last
+  TEST_ASSERT_EQUAL_INT(16, app_menu_items(&app, items, APP_MENU_MAX));
+  TEST_ASSERT_EQUAL(MENU_INFO_NETWORK, items[12].kind);  // NETWORK (only on a build with WiFi), Controller settings,
+  TEST_ASSERT_EQUAL(MENU_APP_PADSET, items[13].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_SETTINGS, items[14].kind);
+  TEST_ASSERT_EQUAL(MENU_APP_ABOUT, items[15].kind);  // ABOUT last
   TEST_ASSERT_EQUAL_INT(3, app_menu_items(&app, items, 3));  // never writes past `max`
 }
 
@@ -483,7 +484,7 @@ static void test_menu_cursor_moves_wraps_and_remembers_the_session(void) {
   app_menu_items(&app, items, APP_MENU_MAX);
   app.menu_cursor = 0;
   press(BTN_UP, 0);  // wraps to the last row: About
-  TEST_ASSERT_EQUAL_INT(13, app.menu_cursor);
+  TEST_ASSERT_EQUAL_INT(14, app.menu_cursor);
   press(BTN_DOWN, 0);  // wrap → first session
   press(BTN_DOWN, 0);  // → second session
   press(BTN_CROSS, 0);  // its submenu
@@ -518,13 +519,13 @@ static void test_menu_survives_a_session_ending_under_the_cursor(void) {
   post("/hooks", "session_start", "mac-a");
   post("/hooks", "session_start", "mac-b");
   press(BTN_PS, 0);
-  app.menu_cursor = 13;  // About, the last row
-  post("/hooks", "session_end", "mac-b");  // 13 rows now: the cursor points past the end
+  app.menu_cursor = 14;  // About, the last row
+  post("/hooks", "session_end", "mac-b");  // 14 rows now: the cursor points past the end
   fb_t fb;
   app_render(&app, &fb, now);  // must not read past the list
   press(BTN_DOWN, 0);
-  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 13);
-  app.menu_cursor = 12;
+  TEST_ASSERT_TRUE(app.menu_cursor >= 0 && app.menu_cursor < 14);
+  app.menu_cursor = 13;
   press(BTN_CROSS, 0);  // clamped to the last row (About), not garbage
   TEST_ASSERT_EQUAL(VIEW_ABOUT, app.view);
 }
@@ -2156,6 +2157,59 @@ static void test_digdash_from_the_menu_plays_pauses_and_comes_back(void) {
   TEST_ASSERT_EQUAL(DIGDASH_PLAYING, g->state);
 }
 
+// HOCKEY: player 1 = the main controller, player 2 = the second one (press2) or the computer. Player 2 only ever
+// reaches a two-player game: on the menu, a prompt or another app its presses do nothing.
+static void pad2_press(button_t raw) { app_on_pad2_press(&app, PAD_KIND_DUALSENSE, (uint32_t)raw, (uint32_t)raw, now, &fx); }
+
+static void test_puck_duel_two_players_and_player2_reaches_only_the_game(void) {
+  int row = menu_index(MENU_APP_PUCK);
+  TEST_ASSERT_EQUAL_INT(menu_index(MENU_APP_DIGDASH) + 1, row);
+  pad_state_t p2 = {.connected = true, .kind = PAD_KIND_DUALSENSE, .battery = 80};
+  app_set_pad2(&app, &p2, "DualSense 2");
+  TEST_ASSERT_TRUE(app_has_player2(&app));
+  // on the PS menu, player 2's ✕ / ↓ do nothing
+  press(BTN_PS, 0);
+  int cur = app.menu_cursor;
+  pad2_press(BTN_DOWN);
+  pad2_press(BTN_CROSS);
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  TEST_ASSERT_EQUAL_INT(cur, app.menu_cursor);
+  open_app(MENU_APP_PUCK);
+  TEST_ASSERT_EQUAL(VIEW_PUCK, app.view);
+  puck_t* g = &app.puck;
+  TEST_ASSERT_FALSE(g->cpu);  // a second controller: a person plays blue
+  TEST_ASSERT_TRUE(count_fx(FX_PAD2) >= 1);  // player 2's controller lights blue
+  pad2_press(BTN_CROSS);  // either player starts
+  TEST_ASSERT_EQUAL(PUCK_PLAYING, g->state);
+  // player 2 holds ↑ on its controller: the blue paddle moves, the red one doesn't
+  p2.buttons = BTN_UP;
+  app_set_pad2(&app, &p2, "DualSense 2");
+  int32_t y1 = g->pad[0].y, y2 = g->pad[1].y;
+  for (int i = 1; i <= 4; i++) app_on_tick(&app, now + 25u * i, &fx);
+  now += 100;
+  TEST_ASSERT_EQUAL_INT32(y1, g->pad[0].y);
+  TEST_ASSERT_TRUE(g->pad[1].y < y2);
+  pad2_press(BTN_OPTIONS);  // either pauses
+  TEST_ASSERT_EQUAL(PUCK_PAUSED, g->state);
+  pad2_press(BTN_PS);  // player 2's PS doesn't open the menu
+  TEST_ASSERT_EQUAL(VIEW_PUCK, app.view);
+  press(BTN_PS, 0);  // player 1's does; the match stays paused
+  TEST_ASSERT_EQUAL(VIEW_MENU, app.view);
+  // a Claude prompt: player 2 can't answer it
+  post("/hooks/decide", "permission_request_bash", "mac-a");
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  pad2_press(BTN_CROSS);
+  TEST_ASSERT_EQUAL(VIEW_PROMPT, app.view);
+  TEST_ASSERT_EQUAL_INT(1, app_pending_count(&app));
+  // the second controller leaves: blue is the computer again
+  p2.connected = false;
+  app_set_pad2(&app, &p2, "");
+  press(BTN_CIRCLE, 0);
+  open_app(MENU_APP_PUCK);
+  TEST_ASSERT_TRUE(g->cpu);
+  app.menu_cursor = row;
+}
+
 static void test_digdash_pauses_when_a_prompt_or_ps_takes_the_screen(void) {
   open_app(MENU_APP_DIGDASH);
   press(BTN_CROSS, 0);
@@ -3077,6 +3131,7 @@ int main(void) {
   RUN_TEST(test_prism_pauses_when_a_prompt_or_ps_takes_the_screen);
   RUN_TEST(test_digdash_from_the_menu_plays_pauses_and_comes_back);
   RUN_TEST(test_digdash_pauses_when_a_prompt_or_ps_takes_the_screen);
+  RUN_TEST(test_puck_duel_two_players_and_player2_reaches_only_the_game);
   RUN_TEST(test_prism_fires_on_the_held_switch_a_and_buzzes_at_game_over);
   RUN_TEST(test_prism_is_playable_from_the_web_remote_hold);
   RUN_TEST(test_network_row_opens_the_network_level);
