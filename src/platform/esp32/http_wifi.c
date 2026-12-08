@@ -47,8 +47,12 @@ static const char* TAG = "http";
 #define MAX_ASYNC 16        // per server: > APP_MAX_PENDING parked + in-flight quick requests
 #define RECV_CHUNK 4096
 #define HTTPS_START_DELAY_MS 4000    // after boot: WiFi + Bluetooth are up (true RNG), the screen is running
-#define HTTPS_MIN_INTERNAL (28 * 1024)  // checked with the tls task (6 KB) alive: HTTPS takes ~12 KB, leaves >= 16 KB
-#define HTTPS_STACK 10240           // esp_https_server's default: an ECDHE-ECDSA handshake runs on this task
+// Checked from the tls task, whose 6 KB stack is still allocated then and comes back when it exits right after.
+// HTTPS takes ~9 KB (its 7 KB task stack + state), so free - 9 + 6 >= 16 KB once running. (Was 28 KB, which
+// double-counted the tls task: 2478 on WiFi had 23.5 KB at this point and never started HTTPS.)
+#define HTTPS_KEEP_INTERNAL (16 * 1024)
+#define HTTPS_MIN_INTERNAL (HTTPS_KEEP_INTERNAL + 9 * 1024 - 6 * 1024)
+#define HTTPS_STACK 7168            // an ECDHE-ECDSA handshake runs on this task: 3.3 KB peak measured on 2478 (6 handshakes; tls.stack_free_min), was the 10 KB default
 
 typedef struct {
   bool used;
