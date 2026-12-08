@@ -440,7 +440,7 @@ static void test_the_shovel_swipe_kills_a_slime_in_front_not_behind(void) {
   int front = digdash_spawn(&g, THING_SLIME, hx() + DIGDASH_HERO_W + 3, 0);
   int behind = digdash_spawn(&g, THING_SLIME, hx() - 8, 0);
   g.things[front].vx = g.things[behind].vx = 0;
-  TEST_ASSERT_TRUE(digdash_press(&g, BTN_CIRCLE, t));  // the swipe button (bottom face button on the controller)
+  TEST_ASSERT_TRUE(digdash_press(&g, BTN_SQUARE, t));  // the swipe button (left face button: □ / Y)
   int ev = steps(3, 0);
   TEST_ASSERT_TRUE(ev & DIGDASH_EV_SWIPE);
   TEST_ASSERT_EQUAL(THING_NONE, g.things[front].kind);
@@ -586,7 +586,7 @@ static uint32_t autopilot(digdash_t* p, uint32_t now) {
       if (dx >= 8 && dx <= 11) jump = true;
       if (dx >= -5 && dx < 8) bat_over = true;
     } else if (th->kind == THING_SPITTER || (th->kind == THING_BEETLE && !th->stun)) {
-      if (dx > DIGDASH_HERO_W - 1 && dx < DIGDASH_HERO_W + 7) digdash_press(p, BTN_CIRCLE, now);  // swipe it
+      if (dx > DIGDASH_HERO_W - 1 && dx < DIGDASH_HERO_W + 7) digdash_press(p, BTN_SQUARE, now);  // swipe it
     } else if (dx > DIGDASH_HERO_W && dx < DIGDASH_HERO_W + 6) {
       jump = true;  // mounds, crates, a stunned beetle: pogo them
     }
@@ -594,7 +594,7 @@ static uint32_t autopilot(digdash_t* p, uint32_t now) {
   for (int i = 0; i < DIGDASH_SEEDS; i++)
     if (p->seeds[i].used && !p->seeds[i].friendly) {
       int dx = (int)((int32_t)(p->seeds[i].x - (int32_t)p->scroll_q) >> 8) - x;
-      if (dx > 0 && dx < DIGDASH_HERO_W + 7) digdash_press(p, BTN_CIRCLE, now);
+      if (dx > 0 && dx < DIGDASH_HERO_W + 7) digdash_press(p, BTN_SQUARE, now);
     }
   bool pit_now = !digdash_floor_at(p, x + DIGDASH_HERO_W) || !digdash_floor_at(p, x + DIGDASH_HERO_W + 1);
   if (jump && (!bat_over || pit_now)) {

@@ -25,15 +25,14 @@ static void open(app_t* app, uint32_t now, fx_list_t* fx) {
         g->best);
 }
 
-// Buttons by POSITION, the classic platformer layout: the bottom face button swipes the shovel, the right one jumps —
-// ✕ swipe / ○ jump on PlayStation, B swipe / A jump on Switch. Roles already follow the controller's layout
-// (padmap), so on a confirm-right pad (Nintendo) right = BTN_CROSS and bottom = BTN_CIRCLE, which is what the game
-// wants (BTN_CROSS = jump, BTN_CIRCLE = swipe); on a confirm-bottom pad (PlayStation) ✕ and ○ swap. Keyboard / web
-// Remote with no controller: no swap (cross = jump, circle = swipe).
+// Buttons by POSITION: the bottom face button jumps, the left one swings the shovel — ✕ jump / □ swing on
+// PlayStation, B jump / Y swing on Switch (the right button, ○ / A, swings too). Roles follow the controller's
+// layout (padmap): on a confirm-bottom pad (PlayStation) bottom = BTN_CROSS already, which is the game's jump; on a
+// confirm-right pad (Nintendo) bottom = BTN_CIRCLE, so ✕ and ○ swap. Keyboard / web Remote: no swap.
 static bool swap_face(const app_t* app) {
   if (!app->pad.connected) return false;
   pad_kind_t k = app_pad_kind(app);
-  return app_face_layout(app, k) == FACE_CONFIRM_BOTTOM;
+  return app_face_layout(app, k) == FACE_CONFIRM_RIGHT;
 }
 static uint32_t to_game(const app_t* app, uint32_t roles) {
   if (!swap_face(app)) return roles;
@@ -43,7 +42,7 @@ static uint32_t to_game(const app_t* app, uint32_t roles) {
   return r;
 }
 
-// Every button goes to the game: ○ / B is the swipe here, not "back". Only PS / Home leaves (app.c opens the menu
+// Every button goes to the game: ○ / B is not "back" in here. Only PS / Home leaves (app.c opens the menu
 // and hidden_tick pauses the run).
 static void press(app_t* app, button_t b, uint32_t held, uint32_t now, fx_list_t* fx) {
   (void)held;
@@ -81,7 +80,7 @@ static void render(const app_t* app, fb_t* fb, uint32_t now) {
                  (digdash_labels_t){.kind = k,
                                     .layout = app_face_layout(app, k),
                                     .jump_role = swap ? BTN_CIRCLE : BTN_CROSS,
-                                    .swipe_role = swap ? BTN_CROSS : BTN_CIRCLE});
+                                    .swipe_role = BTN_SQUARE});
 }
 
 const app_def_t APP_DIGDASH = {

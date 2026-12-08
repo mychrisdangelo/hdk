@@ -11,11 +11,10 @@
 //   (the whole blade, "from above" within 2 rows): near misses count. Coyote time and a jump buffer forgive timing.
 //
 // Controls (roles, so every controller works the same; the screen draws the controller's own buttons):
-//   ←/→ or the stick = walk; the right face button (○ on PlayStation, A on Switch) = jump (hold for height) — the app
-//   maps buttons by position, so the game sees jump as BTN_CROSS and the swipe as BTN_CIRCLE; ↓ in the air = shovel
-//   down (it stays down,
-//   bounce after bounce, until you land; ↑ lifts it); the bottom face button (✕ on PlayStation, B on Switch) or □ =
-//   SHOVEL SWIPE (the way you face): knocks seeds back (they
+//   ←/→ or the stick = walk; the bottom face button (✕ on PlayStation, B on Switch) = jump (hold for height) — the
+//   app maps buttons by position, so the game sees jump as BTN_CROSS; ↓ in the air = shovel down (it stays down,
+//   bounce after bounce, until you land; ↑ lifts it); the left face button (□ on PlayStation, Y on Switch; ○ / A
+//   too) = SHOVEL SWIPE (the way you face): knocks seeds back (they
 //   then hit enemies), breaks crates, kills slimes and bats, flips a beetle onto its back (then a pogo finishes it
 //   for 5 coins); OPTIONS = pause; only PS / Home leaves (the run pauses).
 //   Keyboard / API presses carry no release: ←/→ walk DIGDASH_PULSE_MS; a ✕ press is a full jump.
@@ -1066,7 +1065,7 @@ static void draw_coins(const digdash_t* g, fb_t* fb, uint32_t now) {
 }
 
 // The hero. Frames are 10 wide; the body is columns 1..5 (facing right), the shovel to the right of it. Legend:
-//   H hard hat  L lamp  S skin  E eye  T tunic  t tunic shade  D backpack  B belt  P trousers  K boots
+//   H hard hat (+ two horns, HORNS: N bone, n tip)  L lamp  S skin  E eye  T tunic  t tunic shade  D backpack  B belt  P trousers  K boots
 //   W shovel handle  M shovel blade  m blade shade  G grip
 // Standing, the big shovel is held upright beside you, blade up (4 rows of steel); pogo, it points straight down
 // under your boots (a 5-wide blade); swiping, it comes from SWIPE_UP / SWIPE_OUT.
@@ -1103,6 +1102,8 @@ static rgb_t hero_colour(char ch) {
     case 'G': return rgb(110, 70, 35);
     case 'M': return rgb(225, 235, 250);
     case 'm': return rgb(130, 140, 175);
+    case 'N': return rgb(245, 232, 200);
+    case 'n': return rgb(190, 160, 115);
     default: return rgb(0, 0, 0);
   }
 }
@@ -1121,6 +1122,8 @@ static const hero_px_t SWIPE_OUT[] = {
     {6, 4, 'G'}, {7, 4, 'W'}, {8, 4, 'W'}, {9, 4, 'W'}, {10, 3, 'M'}, {10, 4, 'M'}, {10, 5, 'M'}, {11, 3, 'M'},
     {11, 4, 'M'}, {11, 5, 'm'}, {12, 4, 'M'},
 };
+// Two horns on the hard hat (every frame): bone, curving up and out from both sides of the hat, darker at the tips.
+static const hero_px_t HORNS[] = {{1, 0, 'N'}, {0, -1, 'N'}, {0, -2, 'n'}, {5, 0, 'N'}, {6, -1, 'N'}, {6, -2, 'n'}};
 static const hero_px_t SWIPE_ARC[] = {{9, -1, '*'}, {11, 0, '*'}, {12, 1, '*'}, {13, 2, '*'}, {13, 3, '*'}, {12, 6, '*'}};
 
 static void hero_px(fb_t* fb, const digdash_t* g, int x, int y, int c, int r, rgb_t col) {
@@ -1161,6 +1164,13 @@ static void draw_hero(const digdash_t* g, fb_t* fb, uint32_t now) {
         else
           hero_px(fb, g, x, y, c, dy, hero_colour(ch));
       }
+    }
+    for (int i = 0; i < (int)(sizeof(HORNS) / sizeof(HORNS[0])); i++) {
+      int hr = HORNS[i].r + (g->squash ? 1 : 0);  // they ride down with the squashed head
+      if (pass == 0)
+        for (int k = 0; k < 4; k++) hero_px(fb, g, x + N[k][0] * g->facing, y + N[k][1], HORNS[i].c, hr, C_OUTLINE);
+      else
+        hero_px(fb, g, x, y, HORNS[i].c, hr, hero_colour(HORNS[i].ch));
     }
     for (int i = 0; i < nsw; i++) {
       if (pass == 0)
@@ -1257,7 +1267,7 @@ void digdash_render(const digdash_t* g, fb_t* fb, uint32_t now, bool prompt_wait
   draw_hero(g, fb, now);
   draw_puffs(g, fb);
   button_t jump_role = labels.jump_role ? labels.jump_role : BTN_CROSS;     // the controller's own button for jump…
-  button_t swipe_role = labels.swipe_role ? labels.swipe_role : BTN_CIRCLE;  // …and for the swipe
+  button_t swipe_role = labels.swipe_role ? labels.swipe_role : BTN_SQUARE;  // …and for the swipe
   const char* jump = padmap_button_name(labels.kind, labels.layout, jump_role);
   const char* swipe = padmap_button_name(labels.kind, labels.layout, swipe_role);
   switch (g->state) {

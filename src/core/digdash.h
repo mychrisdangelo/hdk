@@ -64,7 +64,7 @@ enum {
 typedef struct {
   pad_kind_t kind;
   face_layout_t layout;
-  button_t jump_role, swipe_role;  // which role the controller's jump / swipe buttons print as (0 = ✕ / ○)
+  button_t jump_role, swipe_role;  // which role the controller's jump / swipe buttons print as (0 = ✕ / □)
 } digdash_labels_t;
 
 typedef struct {
@@ -141,7 +141,7 @@ typedef struct {
 void digdash_reset(digdash_t* g, uint32_t seed);
 // A button went down (a role). Returns true if the game used it. BTN_CROSS jumps, BTN_CIRCLE or BTN_SQUARE swipes
 // the shovel (either starts / restarts), ↓ in the air points the shovel down, ↑ lifts it, ←/→ walk, OPTIONS pauses.
-// The app maps the controller's buttons by position first (bottom = swipe, right = jump).
+// The app maps the controller's buttons by position first (bottom = jump, left = swipe).
 bool digdash_press(digdash_t* g, button_t b, uint32_t now);
 // What the real controller holds (roles) + the left stick x (-512..511). Keyboard / API: 0, 0.
 void digdash_set_held(digdash_t* g, uint32_t held_roles, int lx, uint32_t now);
